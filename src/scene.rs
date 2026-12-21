@@ -15,15 +15,46 @@ mod tests {
         }
     }
 }
-#[derive(PartialEq, Eq, Hash, Clone, Copy, Default)]
+#[derive(PartialEq, Eq, Hash, Clone, Copy)]
 pub enum Figure {
-    #[default]
-    BaseMesh,
     Local(u32),
-    Static(u32, usize),
+    Static(u32),
+}
+pub const MAX_FIGURES: usize = 8;
+
+#[derive(PartialEq, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Mannequin {
+    pub model: String,
+    pub position: glam::Vec3,
+    pub scale: f32,
+    pub is_visible: bool,
+    pub poses: std::collections::BTreeMap<String, crate::rig::Pose>,
+}
+impl Mannequin {
+    pub fn new(model: &str) -> Self {
+        Self {
+            model: model.to_owned(),
+            position: glam::Vec3::ZERO,
+            scale: 1.,
+            is_visible: true,
+            poses: std::collections::BTreeMap::from([(model.to_owned(), Default::default())]),
+        }
+    }
+    pub fn pose(&self) -> &crate::rig::Pose {
+        &self.poses[&self.model]
+    }
+    pub fn pose_mut(&mut self) -> &mut crate::rig::Pose {
+        self.poses.get_mut(&self.model).unwrap()
+    }
+    pub fn select(&mut self, model: &str) {
+        self.model = model.to_owned();
+        self.poses.entry(self.model.clone()).or_default();
+    }
 }
 #[derive(PartialEq, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Scene {
+    #[serde(default)]
+    pub figures: Vec<Mannequin>,
     #[serde(default)]
     pub figure_position: glam::Vec3,
     #[serde(default = "static_materials")]
@@ -37,8 +68,6 @@ pub struct Scene {
     pub lighting: crate::lighting::Lighting,
     pub is_study: bool,
     pub is_figure_visible: bool,
-    #[serde(skip)]
-    pub figure: Figure,
     pub is_optical: bool,
     #[serde(default = "crate::material::glass_index")]
     pub demo_ior: f32,
@@ -59,7 +88,7 @@ impl Default for Scene {
             lighting: Default::default(),
             is_study: false,
             is_figure_visible: true,
-            figure: Figure::BaseMesh,
+            figures: Vec::new(),
             is_optical: false,
             demo_ior: crate::material::glass_index(),
             depth: 2,

@@ -33,12 +33,38 @@ fn rest_angle(i: usize) -> Vec3 {
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SavedRig {
+    pub human: std::sync::Arc<str>,
+    #[serde(flatten)]
+    pub pose: Pose,
+}
+
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Pose {
     #[serde(default = "Material::original_figure")]
     pub material: Material,
-    pub human: std::sync::Arc<str>,
     pub angles: [Vec3; N],
     pub translation: Vec3,
     pub limits: bool,
+}
+impl Default for Pose {
+    fn default() -> Self {
+        Self {
+            material: Material::FIGURE,
+            angles: std::array::from_fn(rest_angle),
+            translation: Vec3::ZERO,
+            limits: true,
+        }
+    }
+}
+impl Pose {
+    pub fn is_valid(&self) -> bool {
+        self.material.is_valid()
+            && self.translation.is_finite()
+            && self
+                .angles
+                .iter()
+                .all(|v| v.is_finite() && v.abs().max_element() <= 180.)
+    }
 }
 
 pub struct Rig {
@@ -62,15 +88,19 @@ pub struct Rig {
 impl Rig {
     pub fn snapshot(&self) -> SavedRig {
         SavedRig {
-            material: self.material,
             human: self.surface.asset.clone(),
+            pose: self.pose(),
+        }
+    }
+    pub fn pose(&self) -> Pose {
+        Pose {
+            material: self.material,
             angles: self.angles,
             translation: self.translation,
             limits: self.limits,
         }
     }
-
-    pub fn restore(&mut self, state: &SavedRig) {
+    pub fn restore(&mut self, state: &Pose) {
         self.material = state.material;
         self.angles = state.angles;
         self.translation = state.translation;
@@ -102,6 +132,11 @@ impl Rig {
             translation: Vec3::ZERO,
             applied_translation: Vec3::ZERO,
         }
+    }
+    pub fn posed_records(&mut self, pose: &Pose) -> &[Record] {
+        self.restore(pose);
+        self.update();
+        &self.posed
     }
     pub fn records(&self) -> &[Record] {
         &self.original
@@ -264,6 +299,17 @@ impl Rig {
         if !self.limits {
             return (-180., 180.);
         }
+        if matches!(self.selected, 5 | 11) && self.axis != 1 {
+            // Limit combined wrist flexion and sideways bend without
+            // restricting either motion when the other is neutral.
+            let (range, other) = if self.axis == 0 {
+                (25., self.angles[self.selected].z / 75.)
+            } else {
+                (75., self.angles[self.selected].x / 25.)
+            };
+            let extent = range * (1. - other.powi(4)).max(0.).sqrt().sqrt();
+            return (-extent, extent);
+        }
         let [(x1, x2), (y1, y2), (z1, z2)] = match self.selected {
             0 => [(-25., 25.), (-180., 180.), (0., 0.)],
             1 => [(-25., 55.), (-50., 50.), (-35., 35.)],
@@ -410,6 +456,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn wrist_limits_reduce_sideways_motion_at_full_flexion() {
+        let mut rig = crate::models::test_rigs().next().unwrap();
+        for joint in [5, 11] {
+            rig.selected = joint;
+            rig.axis = 2;
+            rig.set_angle(75.);
+            rig.axis = 0;
+            rig.set_angle(25.);
+            assert_eq!(rig.angles[joint].x, 0.);
+            rig.axis = 2;
+            rig.set_angle(0.);
+            rig.axis = 0;
+            rig.set_angle(25.);
+            assert_eq!(rig.angles[joint].x, 25.);
+        }
+    }
     #[test]
     fn limits_allow_recovery_from_exaggerated_pose() {
         let mut rig = crate::models::test_rigs().next().unwrap();

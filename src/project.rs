@@ -5,7 +5,7 @@ use crate::{
     lighting::{Emitter, MAX_LAMPS},
     models::Models,
     rig::SavedRig,
-    scene::{Figure, Scene},
+    scene::{Mannequin, Scene},
     shapes::Shape,
 };
 use serde::{Deserialize, Serialize};
@@ -15,7 +15,7 @@ use std::{
     path::Path,
 };
 
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
 const BODY_CREDITS: &str = "BodyChan - BodyKun Posable Drawing Figures, supplied as CC0 1.0 https://creativecommons.org/publicdomain/zero/1.0/ . Converted to a T-pose and mapped to Light Study pose controls.";
 
@@ -56,25 +56,28 @@ pub mod pixels {
 
 impl Project {
     pub fn capture(app: &App) -> Self {
+        // Each model has one embedded asset. The renderer reuses its rig
+        // to deform different instances, whose poses live in scene.figures.
         let rigs: BTreeMap<_, _> = app
             .r
             .models
             .iter()
-            .filter_map(|(name, id)| app.r.rigs.get(id).map(|rig| (name.clone(), rig.snapshot())))
+            .filter_map(|(name, id)| {
+                app.r.rigs.get(id).map(|rig| {
+                    (
+                        name.clone(),
+                        SavedRig {
+                            pose: Default::default(),
+                            ..rig.snapshot()
+                        },
+                    )
+                })
+            })
             .collect();
-        let active_model = app
-            .r
-            .models
-            .iter()
-            .find(|(_, id)| *id == app.s.figure)
-            .map(|(name, _)| name.clone());
-        // GPU offsets depend on the other meshes loaded and cannot identify a saved model.
-        let mut scene = app.s.clone();
-        scene.figure = Figure::BaseMesh;
         Self {
             version: VERSION,
-            scene,
-            active_model,
+            scene: app.s.clone(),
+            active_model: None,
             credits: Some(BODY_CREDITS.to_owned()),
             rigs,
             stages: app.editors.each_ref().map(|e| e.shapes().to_vec()),
@@ -97,11 +100,17 @@ impl Project {
                 !self.rigs.contains_key(n)
                     && !crate::models::STATIC.iter().any(|(label, _)| label == n)
             })
-            || self.rigs.values().any(|r| {
-                !r.translation.is_finite()
-                    || r.angles
-                        .iter()
-                        .any(|v| !v.is_finite() || v.abs().max_element() > 180.)
+            || self.rigs.values().any(|r| !r.pose.is_valid())
+            || self.scene.figures.len() > crate::scene::MAX_FIGURES
+            || self.scene.figures.iter().any(|f| {
+                !f.position.is_finite()
+                    || !(0.1..=3.).contains(&f.scale)
+                    || !f.poses.contains_key(&f.model)
+                    || f.poses.iter().any(|(n, p)| {
+                        !p.is_valid()
+                            || (!self.rigs.contains_key(n)
+                                && !crate::models::STATIC.iter().any(|(label, _)| label == n))
+                    })
             })
         {
             return Err("Invalid mannequin or pose.".into());
@@ -111,7 +120,6 @@ impl Project {
             || self.scene.static_materials.iter().any(|m| !m.is_valid())
             || !self.scene.floor.is_valid()
             || !self.scene.base_mesh.is_valid()
-            || self.rigs.values().any(|r| !r.material.is_valid())
         {
             return Err("Invalid surface material.".into());
         }
@@ -219,16 +227,31 @@ impl Project {
     pub fn apply(mut self, app: &mut App) -> Result<(), String> {
         let limit = app.r.gpu.device.limits().max_storage_buffer_binding_size as usize;
         let models = Models::build(Some(&self.rigs), limit)?;
-        if let Some(name) = self.active_model {
-            self.scene.figure = models
-                .labels
-                .iter()
-                .find(|(n, _)| *n == name)
-                .ok_or_else(|| {
-                    format!("Missing {name}. Install the matching local OBJ file in models/.")
-                })?
-                .1;
+        if self.scene.figures.is_empty() {
+            let mut first = Mannequin::new(self.active_model.as_deref().unwrap_or("BodyChan"));
+            first.position = self.scene.figure_position;
+            for (name, r) in self.rigs {
+                first.poses.insert(name, r.pose);
+            }
+            for (i, (name, _)) in crate::models::STATIC.iter().enumerate() {
+                first.poses.entry(name.to_string()).or_default().material =
+                    self.scene.static_materials[i];
+            }
+            self.scene.figures.push(first);
         }
+        if self.scene.figures.len() > models.capacity(limit) {
+            return Err("This scene needs more GPU mannequin storage.".into());
+        }
+        for f in &self.scene.figures {
+            if !models.labels.iter().any(|(name, _)| name == &f.model) {
+                return Err(format!(
+                    "Missing {}. Install the matching local OBJ file in models/.",
+                    f.model
+                ));
+            }
+        }
+        app.selected = 0;
+        app.history = Default::default();
         app.r.install(models);
         app.s = self.scene;
         app.editors = self.stages.map(Editor::from_shapes);
@@ -277,14 +300,16 @@ mod tests {
         let mut angles = [Vec3::ZERO; 15];
         angles[3].z = 72.3;
         let rig = SavedRig {
-            material: Material {
-                roughness: 0.4,
-                ..Material::new([0.3; 3])
-            },
             human: crate::models::test_rigs().next().unwrap().snapshot().human,
-            angles,
-            translation: vec3(0.06, -0.45, 0.2),
-            limits: false,
+            pose: crate::rig::Pose {
+                material: Material {
+                    roughness: 0.4,
+                    ..Material::new([0.3; 3])
+                },
+                angles,
+                translation: vec3(0.06, -0.45, 0.2),
+                limits: false,
+            },
         };
         Project {
             version: VERSION,
@@ -354,10 +379,39 @@ mod tests {
         );
         assert_eq!(restored.scene.floor.record(), [0.46, 0.48, 0.52, 1.]);
         assert_eq!(
-            restored.rigs["BodyChan"].material.record(),
+            restored.rigs["BodyChan"].pose.material.record(),
             [0.39, 0.58, 0.74, 1.]
         );
-        assert_eq!(restored.scene.base_mesh, restored.rigs["BodyChan"].material);
+        assert_eq!(
+            restored.scene.base_mesh,
+            restored.rigs["BodyChan"].pose.material
+        );
+    }
+
+    #[test]
+    fn copies_keep_separate_poses_sizes_and_materials() {
+        let mut project = example();
+        let first = Mannequin::new("BodyChan");
+        let mut second = first.clone();
+        second.scale = 0.82;
+        second.position = Vec3::X;
+        second.pose_mut().angles[3].z = 40.;
+        second.pose_mut().limits = false;
+        second.pose_mut().material = Material::new([0.2, 0.4, 0.6]);
+        second.select("CG Female");
+        second.select("BodyChan");
+        project.scene.figures = vec![first, second];
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("group.lightstudy");
+        project.write(&path).unwrap();
+        let restored = Project::read(&path).unwrap();
+        let figures = &restored.scene.figures;
+        assert!(figures == &project.scene.figures);
+        assert!(figures[0].pose().limits && !figures[1].pose().limits);
+        assert_ne!(figures[0].pose().angles, figures[1].pose().angles);
+        assert_ne!(figures[0].pose().material, figures[1].pose().material);
+        project.scene.figures[0].scale = 0.;
+        assert!(project.write(&path).is_err());
     }
 
     #[test]

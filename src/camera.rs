@@ -82,8 +82,9 @@ impl Camera {
         let pos = view.center() + vec2(v.dot(self.right()), -v.dot(self.up())) * scale;
         Some((pos, scale))
     }
-    pub fn relative_to(mut self, origin: Vec3) -> Self {
-        self.position -= origin;
+    pub fn relative_to(mut self, origin: Vec3, scale: f32) -> Self {
+        self.position = (self.position - origin) / scale;
+        self.height /= scale;
         self
     }
     pub fn drag(self, delta: Vec2, scale: f32) -> Vec3 {
@@ -296,6 +297,10 @@ mod tests {
             };
             let light = vec3(0.5, 1.8, 1.5);
             let (pixel, scale) = c.project(view, light).unwrap();
+            let offset = vec3(0.8, 0.3, -0.9);
+            let local = c.relative_to(offset, 0.7);
+            let joint = (light - offset) / 0.7;
+            assert!(local.project(view, joint).unwrap().0.distance(pixel) < 0.001);
             let (eye, ray) = c.ray(view, pixel);
             assert!((light - eye).cross(ray).length() < 1e-5);
             let drag = vec2(43., -17.);

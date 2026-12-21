@@ -128,6 +128,7 @@ impl Rig {
             if ui
                 .add(
                     egui::Slider::new(&mut angle, lo.min(old)..=hi.max(old))
+                        .clamping(egui::SliderClamping::Edits)
                         .suffix("°")
                         .fixed_decimals(0),
                 )

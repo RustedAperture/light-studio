@@ -48,8 +48,17 @@ impl Benchmark {
         });
         if self.index == 0 {
             println!(
-                "{:?} / 1920x1080 target, 960x540 internal",
-                r.gpu.adapter.get_info()
+                "{:?} / 1920x1080 target, 960x540 internal / {}",
+                r.gpu.adapter.get_info(),
+                if r.gpu
+                    .device
+                    .features()
+                    .contains(eframe::wgpu::Features::EXPERIMENTAL_RAY_QUERY)
+                {
+                    "Vulkan ray queries"
+                } else {
+                    "compute BVH"
+                },
             );
             for offset in [0, RUN] {
                 for i in 0..RUN {
@@ -69,7 +78,7 @@ impl Benchmark {
                         self.times.push(start.elapsed().as_secs_f64() * 1000.);
                     }
                 }
-                report(&mut self.times, offset > 0, "compute");
+                report(&mut self.times, offset > 0, "render");
                 self.times.clear();
             }
         }

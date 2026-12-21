@@ -1,6 +1,8 @@
 mod benchmark;
 mod camera;
 mod editor;
+mod figures;
+mod history;
 mod light_ui;
 mod lighting;
 mod mask;
@@ -9,13 +11,14 @@ mod models;
 mod pose_ui;
 mod project;
 mod project_ui;
+mod ray_query;
 mod renderer;
 mod rig;
 mod scene;
 mod shapes;
 use eframe::egui::{self, Color32, RichText, vec2};
 use renderer::Renderer;
-use scene::{Figure, Scene};
+use scene::{Mannequin, Scene};
 const GOLD: Color32 = Color32::from_rgb(255, 191, 104);
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -25,6 +28,8 @@ enum Tab {
 }
 
 struct App {
+    selected: usize,
+    history: history::History,
     is_placing: bool,
     tab: Tab,
     files: project_ui::Files,
@@ -39,38 +44,52 @@ struct App {
 }
 fn main() -> eframe::Result {
     let args: Vec<_> = std::env::args().collect();
-    let options = eframe::NativeOptions {
+    let is_benchmark = args.iter().any(|a| a == "--benchmark");
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_fullscreen(is_benchmark)
             .with_inner_size([1240., 760.])
             .with_min_inner_size([760., 520.]),
         ..Default::default()
     };
+    let is_ray_query = args.iter().any(|a| a == "--ray-query");
+    if is_ray_query {
+        ray_query::enable(&mut options);
+    }
     eframe::run_native(
         "Light Study",
         options,
         Box::new(move |cc| {
+            cc.egui_ctx.set_theme(egui::Theme::Dark);
             cc.egui_ctx.set_zoom_factor(1.18);
-            let mut r = Renderer::new(cc.wgpu_render_state.clone().unwrap());
-            let bench = args
-                .iter()
-                .any(|a| a == "--benchmark")
-                .then(benchmark::Benchmark::default);
+            let gpu = cc.wgpu_render_state.clone().unwrap();
+            if is_ray_query
+                && !gpu
+                    .device
+                    .features()
+                    .contains(eframe::wgpu::Features::EXPERIMENTAL_RAY_QUERY)
+            {
+                return Err(
+                    "Vulkan ray queries unavailable. Start without --ray-query for compute.".into(),
+                );
+            }
+            let mut r = Renderer::new(gpu);
+            let bench = is_benchmark.then(benchmark::Benchmark::default);
             let capture = args
                 .windows(2)
                 .find(|w| w[0] == "--capture")
                 .map(|w| w[1].clone());
             let mut s = Scene::default();
             let requested = args.windows(2).find(|w| w[0] == "--model").map(|w| &w[1]);
-            if let Some(name) = requested {
-                s.figure = r
+            let (model, id) = match requested {
+                Some(name) => r
                     .models
                     .iter()
                     .find(|(label, _)| label.eq_ignore_ascii_case(name))
-                    .ok_or_else(|| format!("Unknown or unavailable model {name}."))?
-                    .1;
-            } else if let Some((_, figure)) = r.models.first() {
-                s.figure = *figure;
-            }
+                    .ok_or_else(|| format!("Unknown or unavailable model {name}."))?,
+                None => &r.models[0],
+            };
+            let mut figure = Mannequin::new(model);
             let preset = pose_ui::PRESETS.iter().find(|(name, _)| {
                 args.iter().any(|a| {
                     a.strip_prefix("--")
@@ -85,14 +104,18 @@ fn main() -> eframe::Result {
                 s.depth = 0;
             }
             if let Some(&(name, apply)) = preset {
-                if let Some(rig) = r.rigs.get_mut(&s.figure) {
+                if let Some(rig) = r.rigs.get_mut(id) {
                     apply(rig);
+                    *figure.pose_mut() = rig.pose();
                     rig.editing = name == "Wave";
                 } else if name != "T-pose" {
                     return Err(format!("{name} requires a mannequin").into());
                 }
             }
+            s.figures.push(figure);
             let mut app = App {
+                selected: 0,
+                history: Default::default(),
                 is_placing: false,
                 tab: Tab::Stage,
                 files: Default::default(),
@@ -124,6 +147,7 @@ impl App {
         ui.add_space(8.);
         ui.label(RichText::new("LIGHT  STUDY").size(21.).strong().color(GOLD));
         self.project_controls(ui);
+        self.history_buttons(ui);
         ui.separator();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 5.;
@@ -136,17 +160,15 @@ impl App {
             Tab::Stage => self.stage(ui),
             Tab::Lighting => self.lights.controls(ui, &mut self.s.lighting),
             Tab::Materials => {
-                let material = self.r.rigs.get_mut(&self.s.figure).map_or_else(
-                    || match self.s.figure {
-                        Figure::Static(_, i) => &mut self.s.static_materials[i],
-                        _ => &mut self.s.base_mesh,
-                    },
-                    |rig| &mut rig.material,
-                );
+                if self.s.is_figure_visible {
+                    self.select_figure(ui);
+                }
+                let f = &mut self.s.figures[self.selected];
                 self.editors[self.s.is_study as usize].materials(
                     ui,
                     &mut self.s.floor,
-                    self.s.is_figure_visible.then_some(material),
+                    (self.s.is_figure_visible && f.is_visible)
+                        .then_some(&mut f.pose_mut().material),
                 );
             }
         }
@@ -178,36 +200,10 @@ impl App {
         ui.separator();
         ui.strong("Scene");
         ui.horizontal(|ui| {
-            ui.selectable_value(
-                &mut self.s.is_study,
-                false,
-                if !matches!(self.s.figure, Figure::BaseMesh) {
-                    " Studio "
-                } else {
-                    " T-pose "
-                },
-            );
+            ui.selectable_value(&mut self.s.is_study, false, " Studio ");
             ui.selectable_value(&mut self.s.is_study, true, " Colour study ");
         });
-        ui.checkbox(&mut self.s.is_figure_visible, "Mannequin");
-        if self.s.is_figure_visible {
-            for pair in self.r.models.chunks(2) {
-                ui.horizontal(|ui| {
-                    for (name, model) in pair {
-                        ui.selectable_value(&mut self.s.figure, *model, name);
-                    }
-                });
-            }
-            if matches!(self.s.figure, Figure::Static(..)) {
-                ui.small("Static · local CGTrader OBJ");
-            }
-            ui.checkbox(&mut self.is_placing, "Move mannequin");
-            if self.is_placing {
-                editor::figure_controls(ui, &mut self.s.figure_position);
-            } else if let Some(rig) = self.r.rigs.get_mut(&self.s.figure) {
-                rig.controls(ui);
-            }
-        }
+        self.figure_controls(ui);
         self.editors[self.s.is_study as usize].controls(ui);
         ui.checkbox(&mut self.s.is_optical, "Mirror + glass");
         if self.s.is_optical {
@@ -222,6 +218,7 @@ impl eframe::App for App {
             bench.show(ui, &mut self.r);
             return;
         }
+        self.begin_edit();
         if self.capture.is_none() {
             self.file_events(&ctx);
         }
@@ -272,34 +269,28 @@ impl eframe::App for App {
                 if is_editable && self.tab == Tab::Materials {
                     editor.pick_material(ui, view, camera);
                 } else if is_editable && !self.nav.is_clean {
-                    let placing =
-                        self.tab == Tab::Stage && self.s.is_figure_visible && self.is_placing;
-                    if placing {
-                        let anchor = self
-                            .r
-                            .rigs
-                            .get(&self.s.figure)
-                            .map_or(glam::Vec3::Y, |r| r.position(0));
-                        moving |= editor::move_figure(
-                            ui,
-                            view,
-                            camera,
-                            &mut self.s.figure_position,
-                            anchor,
-                        );
+                    let f = &mut self.s.figures[self.selected];
+                    let is_visible =
+                        self.s.is_figure_visible && f.is_visible && self.tab == Tab::Stage;
+                    let rig = self.r.rig_for(&f.model);
+                    if is_visible && self.is_placing {
+                        let anchor = rig.map_or(glam::Vec3::Y, |r| {
+                            r.restore(f.pose());
+                            r.position(0)
+                        }) * f.scale;
+                        moving |= editor::move_figure(ui, view, camera, &mut f.position, anchor);
                     } else if self.tab == Tab::Stage {
                         moving |= editor.overlay(ui, view, camera);
+                        if is_visible && let Some(rig) = rig {
+                            rig.restore(f.pose());
+                            moving |=
+                                rig.overlay(ui, view, camera.relative_to(f.position, f.scale));
+                            *f.pose_mut() = rig.pose();
+                        }
                     }
                     moving |=
                         self.lights
                             .overlay(ui, view, camera, &mut self.s.lighting, &mut self.tab);
-                    if self.tab == Tab::Stage
-                        && !placing
-                        && self.s.is_figure_visible
-                        && let Some(rig) = self.r.rigs.get_mut(&self.s.figure)
-                    {
-                        moving |= rig.overlay(ui, view, camera.relative_to(self.s.figure_position));
-                    }
                 }
                 moving |= ctx.dragged_id().is_some() && ctx.input(|i| i.pointer.primary_down());
                 let size = view.size() * ctx.pixels_per_point();
@@ -347,5 +338,6 @@ impl eframe::App for App {
                     ctx.request_repaint();
                 }
             });
+        self.end_edit(&ctx);
     }
 }

@@ -15,13 +15,10 @@ struct Objects {
     selected: Option<usize>,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Editor {
     is_floor_selected: bool,
     objects: Objects,
-    undo: Vec<Objects>,
-    redo: Vec<Objects>,
-    drag: Option<Objects>,
 }
 
 impl Editor {
@@ -40,22 +37,6 @@ impl Editor {
     pub fn shapes(&self) -> &[Shape] {
         &self.objects.items
     }
-    fn record(&mut self, before: Objects) {
-        if before.items != self.objects.items {
-            self.redo.clear();
-            self.undo.push(before);
-        }
-    }
-    fn undo(&mut self) {
-        if let Some(prev) = self.undo.pop() {
-            self.redo.push(std::mem::replace(&mut self.objects, prev));
-        }
-    }
-    fn redo(&mut self) {
-        if let Some(next) = self.redo.pop() {
-            self.undo.push(std::mem::replace(&mut self.objects, next));
-        }
-    }
     fn add(&mut self, kind: Kind) {
         let i = self.objects.items.len();
         let mut shape = Shape::new(kind, i);
@@ -69,23 +50,6 @@ impl Editor {
         self.objects.items.push(shape);
         self.objects.selected = Some(i);
     }
-    fn history(&mut self, ui: &mut Ui) {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .add_enabled(!self.redo.is_empty(), egui::Button::new("Redo"))
-                .clicked()
-            {
-                self.redo();
-            }
-            if ui
-                .add_enabled(!self.undo.is_empty(), egui::Button::new("Undo"))
-                .clicked()
-            {
-                self.undo();
-            }
-        });
-    }
-
     pub fn materials(&mut self, ui: &mut Ui, floor: &mut Material, figure: Option<&mut Material>) {
         ui.spacing_mut().item_spacing = vec2(6., 8.);
         ui.strong("Surfaces");
@@ -131,18 +95,10 @@ impl Editor {
             }
         }
         ui.separator();
-        if self.objects.selected.is_some() {
-            ui.horizontal(|ui| {
-                ui.strong("Object");
-                self.history(ui);
-            });
-        }
         if let Some(i) = self.objects.selected {
-            let before = self.objects.clone();
             self.objects.items[i]
                 .material
                 .controls(ui, Material::OBJECT);
-            self.change(before, ui);
         } else if !self.is_floor_selected
             && let Some(mat) = figure
         {
@@ -165,11 +121,7 @@ impl Editor {
 
     pub fn controls(&mut self, ui: &mut Ui) {
         ui.separator();
-        ui.horizontal(|ui| {
-            ui.strong("Objects");
-            self.history(ui);
-        });
-        let before = self.objects.clone();
+        ui.strong("Objects");
         ui.horizontal_wrapped(|ui| {
             for kind in [Kind::Block, Kind::Sphere, Kind::Cylinder, Kind::Plane] {
                 if ui.button(format!("+ {kind:?}")).clicked() {
@@ -263,17 +215,6 @@ impl Editor {
                 }
             });
         }
-        self.change(before, ui);
-    }
-    fn change(&mut self, before: Objects, ui: &Ui) {
-        if ui.input(|i| i.pointer.primary_down()) {
-            if before.items != self.objects.items {
-                self.drag.get_or_insert(before);
-            }
-        } else {
-            let previous = self.drag.take().unwrap_or(before);
-            self.record(previous);
-        }
     }
     fn pick(&self, view: Rect, pos: Pos2, camera: Camera) -> Option<usize> {
         let (origin, dir) = camera.ray(view, pos);
@@ -288,7 +229,7 @@ impl Editor {
         if self.shapes().is_empty() {
             return false;
         }
-        let before = self.objects.clone();
+
         let surface = ui.interact(view, ui.id().with("pick"), Sense::click_and_drag());
         if (surface.clicked() || surface.drag_started())
             && let Some(pos) = ui
@@ -301,11 +242,12 @@ impl Editor {
             && let Some((center, scale)) = camera.project(view, self.objects.items[i].center)
         {
             let s = &mut self.objects.items[i];
+            let before = s.center;
             translate(ui, view, camera, &mut s.center, center, scale, surface);
             s.constrain();
+            return before != s.center;
         }
-        self.change(before, ui);
-        self.drag.is_some()
+        false
     }
 }
 
@@ -375,7 +317,7 @@ pub fn move_figure(
     before != *position
 }
 
-pub fn figure_controls(ui: &mut Ui, p: &mut glam::Vec3) {
+pub fn figure_controls(ui: &mut Ui, p: &mut glam::Vec3, bottom: f32) {
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing = vec2(4., 6.);
         ui.small("Drag the white centre or an axis tip");
@@ -387,7 +329,7 @@ pub fn figure_controls(ui: &mut Ui, p: &mut glam::Vec3) {
         });
         ui.horizontal(|ui| {
             if ui.button("Floor").clicked() {
-                p.y = 0.;
+                p.y = -bottom;
             }
             if ui.button("Reset position").clicked() {
                 *p = glam::Vec3::ZERO;
@@ -440,7 +382,7 @@ mod tests {
     }
 
     #[test]
-    fn viewport_drags_select_move_and_undo_once() {
+    fn viewport_drags_select_and_move_on_axes() {
         let view = Rect::from_min_size(pos2(0., 0.), vec2(1200., 650.));
         let ctx = Context::default();
         let mut editor = Editor::study();
@@ -462,7 +404,6 @@ mod tests {
             pressed,
             modifiers: Modifiers::NONE,
         };
-        let start = editor.shapes()[0].center;
         let project = |p: glam::Vec3| view.center() + vec2(p.x, 1.14 - p.y) * 1000. / (5. - p.z);
         for (offset, axis) in [
             (Vec2::ZERO, None),
@@ -488,13 +429,6 @@ mod tests {
                 assert!(after.x < before.x && after.y > before.y);
                 assert_eq!(after.z, before.z);
             }
-            editor.undo();
-            assert_eq!(editor.shapes()[0].center, before);
-            editor.redo();
-            assert_eq!(editor.shapes()[0].center, after);
         }
-        editor.undo();
-        editor.undo();
-        assert_eq!(editor.shapes()[0].center, start);
     }
 }

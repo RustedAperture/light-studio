@@ -19,11 +19,12 @@ BodyChan and BodyKun travel with the project, including both meshes and their cr
 
 ## Stage objects
 
-- Use **+ Block**, **+ Sphere**, **+ Cylinder** or **+ Plane**. Clear **Mannequin** for a still life.
+- Use **+ Block**, **+ Sphere**, **+ Cylinder** or **+ Plane**. Clear **Mannequins** for a still life.
 - Click a shape or use the object list. Drag its surface to move across the view. Drag the red X, green Y or blue Z arrowhead for one axis. The blue arrow controls world depth.
 - Drag or type the position and size values. Resizing keeps the base at its current height. **Floor** places the object on the ground.
 - Use the swatch to edit colour or tint. **Deselect** hides the arrows.
-- **Undo** and **Redo** cover object edits, including a whole drag. Studio and Colour study keep separate objects and histories. Lights and the mannequin are shared.
+- **Undo** (Ctrl+Z) and **Redo** (Ctrl+Shift+Z or Ctrl+Y) cover objects, figures, poses, materials, lights, masks, bounce settings and saved view edits. Each drag takes one step. History keeps the last 100 edits. Flying and recalling views stay out of history.
+- Studio and Colour study have separate objects. They share the figures, lights, floor and history.
 - Planes are two-sided rectangles with no thickness. Set width and height, then drag or type the X, Y and Z rotations in degrees. The other shapes stay aligned with the world axes.
 
 ## Materials
@@ -31,11 +32,11 @@ BodyChan and BodyKun travel with the project, including both meshes and their cr
 - Choose the floor, mannequin or an object in **Materials**. Click a primitive in the viewport to select it without moving it.
 - **Standard** uses a base colour. Roughness 0 gives sharp highlights and 1 is matte. Try a red floor under a white sphere and compare 0 and 2 diffuse bounces.
 - **Mirror** and **Glass** share a tint and roughness setting. Start at 0 for a sharp reflection or clear glass. Switching back to Standard restores the painted colour and roughness.
-- Each mannequin has one material. Both stages share the floor and mannequin. **Reset material** restores neutral matte shading.
+- Each mannequin has one material. Choose a figure by number in **Materials**. **Reset material** restores neutral matte shading.
 - For glass, drag **Index of refraction** or click its number and type a value from 1 to 4. Compare 1.333 for water with 1.5 for glass. Solid glass absorbs more colour over longer paths. A glass plane acts as a thin sheet.
 - **Mirror + glass** on Stage adds the demo props. Reflections and refraction work at zero diffuse bounces.
 
-New saves use project version 2. Projects using the retired Female and Male rigs are unsupported.
+New saves use version 4. Compatible older projects reopen with a single mannequin. Projects using the retired Female and Male rigs are unsupported.
 
 ## Lighting
 
@@ -68,7 +69,12 @@ cargo run --release -- --mask stripes.png
 cargo run --release -- --capture study.png
 cargo run --release -- --direct --capture direct.png
 cargo run --release -- --benchmark
+cargo run --release -- --benchmark --ray-query
 ```
+
+On Windows, install stable Rust with the Visual Studio C++ build tools and a current GPU driver, then run `cargo build --locked --release`. Launch `target\release\light-study.exe` from the project root.
+
+The default renderer uses compute. Add `--ray-query` to opt into experimental Vulkan ray queries for mannequin triangles. The other shapes use the same analytic intersections in both modes. If the GPU or driver lacks ray-query support, launch without this option. The full-screen benchmark exits automatically.
 
 New scenes start with BodyChan in a T-pose. Choose BodyKun in **Stage** or launch with `--model bodykun`. Add `--t-pose` to the capture command for the initial pose.
 
@@ -76,12 +82,15 @@ Capture mode opens the posed study with optics enabled, saves the window after 1
 
 Dragging uses half resolution per axis and one diffuse bounce unless disabled. Releasing returns to the selected depth and refines up to 128 samples at viewport resolution capped at 3840 × 2160.
 
-Glass bends viewing rays. Shadows approximate absorption and interface losses along straight light paths. Spheres also approximate light focusing. Nested glass and general caustics are unsupported. Live samples can be noisy.
+On a Standard floor, glass spheres, cylinders and blocks focus direct light into bright patterns called caustics. The renderer traces light from the sun and local lights through the glass onto the central 12 × 12 units of floor. It uses fewer rays during motion. Outside this region and on other surfaces, glass shadows use an approximation. Nested media and general caustics are unsupported.
 
 ## Mannequins
 
 BodyChan and BodyKun are built into the app. Each figure keeps its own pose, joint limits and material. The benchmark continues to use BaseMesh.
 
+- In **Stage**, click **+ Add** beside **Mannequins**. Up to eight figures can share a scene, depending on GPU storage. You can use the same model more than once.
+- Use the numbered list to select a figure. **Visible** hides one figure and **Remove** deletes it. Clear **Mannequins** to hide the whole group.
+- Drag **Scale** or enter **Standing height** in scene units. The height refers to the standing model, so sitting down keeps its proportions.
 - Enable **Move mannequin** in Stage to drag the white centre or an axis tip. You can also enter X, Y and Z offsets, drop the figure to the floor or reset its position. The placement stays the same when switching models or poses.
 
 ### Optional CGTrader mannequins
@@ -116,7 +125,7 @@ Choose **T-pose**, **Wave**, **Seated**, **Balance** or **Spear** in the scene p
 3. Use **Reset joint** for one joint or **Reset pose** to return to the supplied stance.
 4. Turn off **Pose joints** to hide the handles while keeping the pose.
 
-Each bundled mannequin has 15 editable joints. Both collarbones follow arm movement automatically. Joint limits are approximate. Re-enabling limits preserves existing angles and lets you move back into range. Extreme rotations can pinch the mesh, and feet can pass through the floor. There is no collision detection.
+Each bundled mannequin has 15 editable joints. Both collarbones follow arm movement automatically. Dual quaternion skinning helps preserve volume at bent joints. Wrist limits reduce sideways movement near full flexion. Joint limits are approximate. Re-enabling limits preserves existing angles and lets you move back into range. Extreme rotations can pinch the mesh, and feet can pass through the floor. There is no collision detection.
 
 ## Benchmark asset
 
@@ -130,13 +139,15 @@ blender -b --factory-startup --disable-autoexec /path/to/BaseMeshRig.blend --pyt
 
 ## Local measurement
 
-Linux Wayland, RX 9070 XT, Mesa 26.3.2 RADV, Vulkan compute. The driver emitted a non-conformance warning. The benchmark moves a striped spotlight over the same pose for 30 warm-up and 180 measured frames per configuration. The BaseMesh run used a 960 × 540 preview scaled to a 1920 × 1080 rectangle inside a 2523 × 1368 window. The scene used the default sun and sky with one masked spotlight.
+Tested on Linux Wayland with an RX 9070 XT, Mesa 26.3.2 RADV and Vulkan. The driver emitted a non-conformance warning. Each run moved the same striped spotlight over the BaseMesh pose with sun and sky, using 30 warm-up frames and 180 measured frames per configuration. The preview rendered at 960 × 540 and filled a 1920 × 1080 display at 60 Hz.
 
-| Scene | Mean compute including submit and wait | Mean window interval | Window p95 | Window FPS |
-| --- | ---: | ---: | ---: | ---: |
-| Matte | 1.168 ms | 4.166 ms | 4.191 ms | 240.1 |
-| Mirror and glass | 1.147 ms | 4.168 ms | 4.338 ms | 239.9 |
+| Renderer | Scene | Mean render | Render p95 | Mean window interval | Window p95 | Window FPS |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Compute | Matte | 1.628 ms | 1.691 ms | 16.679 ms | 17.111 ms | 60.0 |
+| Compute | Mirror and glass | 1.693 ms | 1.735 ms | 16.677 ms | 17.127 ms | 60.0 |
+| Vulkan ray queries | Matte | 0.561 ms | 0.585 ms | 16.686 ms | 16.837 ms | 59.9 |
+| Vulkan ray queries | Mirror and glass | 0.753 ms | 0.770 ms | 16.675 ms | 16.726 ms | 60.0 |
 
-Window timing measures application frame intervals during scripted movement. Compute timing excludes presentation. Windows, the RTX 3070 hardware comparison and entry-level GPUs remain untested.
+Render times include submission and waiting for GPU completion. Window intervals include presentation. The Windows x64 executable opened a multi-figure project under Wine. Native Windows, RTX 3070 and entry-level GPU measurements remain open.
 
 [Design](docs/superpowers/specs/2026-12-20-light-study-design.md) · [GNU GPL v3.0](LICENSE)

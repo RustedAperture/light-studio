@@ -143,18 +143,31 @@ impl Human {
 
     pub fn pose(&mut self, pivots: &[Vec3; N], angles: &[Vec3; N], translation: Vec3) -> f32 {
         let transforms = self.transforms(pivots, angles, translation);
+        // Linear blends collapse the cross section at a bent joint. Blend
+        // rigid motions as dual quaternions and keep single-bone parts rigid.
+        let bones = transforms.map(|t| {
+            let q = Quat::from_mat3a(&t.matrix3).normalize();
+            let delta = Quat::from_xyzw(t.translation.x, t.translation.y, t.translation.z, 0.);
+            (q, delta * q * 0.5)
+        });
         self.posed.clear();
         let mut bottom = f32::INFINITY;
         for v in &self.vertices {
-            let mut p = Vec3::ZERO;
-            let mut n = Vec3::ZERO;
+            let mut rotation = Quat::IDENTITY * 0.;
+            let mut dual = rotation;
             for (joint, w) in v.joints.into_iter().zip(v.weights) {
                 if w > 0. {
-                    let t = transforms[joint as usize];
-                    p += t.transform_point3(v.vertex.pos) * w;
-                    n += t.transform_vector3(v.vertex.normal) * w;
+                    let (q, d) = bones[joint as usize];
+                    let signed = if rotation.dot(q) < 0. { -w } else { w };
+                    rotation += q * signed;
+                    dual += d * signed;
                 }
             }
+            let norm = rotation.length_recip();
+            let q = rotation * norm;
+            let offset = (dual * q.conjugate()).xyz() * (2. * norm);
+            let p = q * v.vertex.pos + offset;
+            let n = q * v.vertex.normal;
             bottom = bottom.min(p.y);
             self.posed.push((p, n.normalize_or_zero()));
         }
@@ -192,7 +205,9 @@ fn skin_blends_bind_weights_and_resets_to_t_pose() {
     assert!(wrist.distance(pivots[4] + Vec3::Z) < 1e-5);
     let records = rig.update().unwrap();
     assert_eq!(records[0][3], 24.);
-    assert!(Vec3::from_slice(&records[2]).distance(pivots[5].lerp(wrist, 0.75)) < 1e-5);
+    let blended = Vec3::from_slice(&records[2]);
+    assert!((blended.distance(pivots[4]) - 1.).abs() < 1e-5);
+    assert!(blended.distance(wrist) < blended.distance(pivots[5]));
     rig.reset_pose();
     assert!(Vec3::from_slice(&rig.update().unwrap()[2]).distance(pivots[5]) < 1e-5);
     data.pop();

@@ -2,13 +2,14 @@ struct Lamp {
     position:vec4f, power:vec4f, axis:vec4f,
     horizontal:vec4f, vertical:vec4f, stencil:vec4f,
 }
+struct Figure { placement:vec4f, surface:vec4f, finish:f32, ior:f32, root:f32, offset:f32 }
 struct Settings {
     lamp_count:f32, depth: f32, sample_id: f32, pose: f32,
-    optics: f32, mesh_root: f32, count:f32, show_figure:f32,
+    optics: f32, demo_ior: f32, count:f32, figure_count:f32,
     camera:vec4f, forward:vec4f, right:vec4f, up:vec4f,
     sun:vec4f, sun_direction:vec4f, sky:vec4f,
-    floor_surface:vec4f, figure_surface:vec4f, finishes:vec4f, figure_position:vec3f, demo_ior:f32,
-    lamps:array<Lamp,8>,
+    floor_surface:vec4f, finishes:vec4f,
+    lamps:array<Lamp,8>, figures:array<Figure,8>,
 }
 @group(0) @binding(0) var<uniform> cfg: Settings;
 @group(0) @binding(1) var output: texture_storage_2d<rgba8unorm,write>;
@@ -23,6 +24,8 @@ fn random()->f32{
 }
 struct Hit { t:f32, n:vec3f, surface:vec4f, kind:u32, ior:f32, radius:f32 }
 var<private> hit:Hit;
+// 0 is the backdrop or a mesh, 1 the floor, 2+ a primitive or the demo sphere.
+var<private> object_id:u32;
 var<private> o:vec3f;
 var<private> d:vec3f;
 fn ball(c:vec3f,r:f32,col:vec4f,k:u32,ior:f32){
@@ -36,47 +39,14 @@ fn ball(c:vec3f,r:f32,col:vec4f,k:u32,ior:f32){
 }
 @group(0) @binding(4) var<storage,read> mannequin: array<vec4f>;
 
-fn triangle(i:u32){
-    let a=mannequin[i].xyz;
-    let ab=mannequin[i+2].xyz-a;
-    let ac=mannequin[i+4].xyz-a;
-    let p=cross(d,ac);
-    let det=dot(ab,p);
-    if abs(det)<1e-10{return;}
-    let v=o-a;
-    let u=dot(v,p)/det;
-    if u<0. || u>1.{return;}
-    let q=cross(v,ab);
-    let w=dot(d,q)/det;
-    if w<0. || u+w>1.{return;}
-    let t=dot(ac,q)/det;
-    if t<=.0001 || t>=hit.t{return;}
+fn shade_triangle(i:u32,figure:Figure,t:f32,u:f32,w:f32){
     let n=normalize((1.-u-w)*mannequin[i+1].xyz+u*mannequin[i+3].xyz+w*mannequin[i+5].xyz);
-    let finish=u32(cfg.finishes.y);
+    let finish=u32(figure.finish);
     // Refraction needs the outward normal to distinguish entry from exit.
-    hit=Hit(t,select(n,-n,finish!=2u && dot(n,d)>0.),cfg.figure_surface,finish,cfg.finishes.w,0.);
+    object_id=0u;
+    hit=Hit(t,select(n,-n,finish!=2u && dot(n,d)>0.),figure.surface,finish,figure.ior,0.);
 }
 
-fn base_mesh(){
-    // The first root's escape index points at the second pose.
-    var node=select(0u,u32(mannequin[0].w),cfg.pose>0.);
-    if cfg.mesh_root>0.{node=u32(cfg.mesh_root);}
-    let end=u32(mannequin[node].w);
-    let inv=1./select(d,vec3f(1e-12),abs(d)<vec3f(1e-12));
-    while node<end{
-        let lo=mannequin[node];
-        let hi=mannequin[node+1];
-        let a=(lo.xyz-o)*inv;
-        let b=(hi.xyz-o)*inv;
-        let near=min(a,b);
-        let far=max(a,b);
-        if max(max(near.x,near.y),max(near.z,.0001))<=min(min(far.x,far.y),min(far.z,hit.t)){
-            if hi.w==0.{node+=2;continue;}
-            for(var j=0u;j<u32(hi.w);j++){triangle(node+2+6*j);}
-        }
-        node=u32(lo.w);
-    }
-}
 struct Primitive {center:vec3f,kind:f32,half_size:vec3f,finish:f32,color:vec4f,u:vec4f,v:vec4f}
 @group(0) @binding(5) var<storage,read> shapes:array<Primitive>;
 fn primitive(shape:Primitive){
@@ -130,25 +100,31 @@ fn primitive(shape:Primitive){
     }
 }
 fn trace(origin:vec3f,dir:vec3f)->Hit{
-    o=origin;d=dir;
+    o=origin;d=dir;object_id=0u;
     hit=Hit(1000.,vec3f(0),vec4f(0),0u,1.,0.);
-    if d.y<0. && o.y>0.{hit=Hit(-o.y/d.y,vec3f(0,1,0),cfg.floor_surface,select(u32(cfg.finishes.x),3u,cfg.finishes.x==2.),cfg.finishes.z,0.);}
+    if d.y<0. && o.y>0.{object_id=1u;hit=Hit(-o.y/d.y,vec3f(0,1,0),cfg.floor_surface,select(u32(cfg.finishes.x),3u,cfg.finishes.x==2.),cfg.finishes.y,0.);}
     if d.z<0. && o.z> -1.7{
         let t=(-1.7-o.z)/d.z;
-        if t<hit.t{hit=Hit(t,vec3f(0,0,1),vec4f(.32,.36,.42,1),0u,1.,0.);}
+        if t<hit.t{object_id=0u;hit=Hit(t,vec3f(0,0,1),vec4f(.32,.36,.42,1),0u,1.,0.);}
     }
-    for(var i=0u;i<u32(cfg.count);i++){primitive(shapes[i]);}
+    for(var i=0u;i<u32(cfg.count);i++){
+        let old=hit.t;
+        primitive(shapes[i]);
+        if hit.t<old{object_id=2u+i;}
+    }
     if cfg.optics>0.{
         let n=normalize(vec3f(-.59,0,.81));
         let v=vec3f(1.27,1.13,-.59)-o;
         let t=dot(v,n)/dot(d,n);
         let q=t*d-v;
         if t>.0001 && t<hit.t && abs(q.y)<1.13 && abs(dot(q,vec3f(n.z,0,-n.x)))<.65{
-            hit=Hit(t,n,vec4f(vec3f(.93),0),1u,1.,0.);
+            object_id=0u;hit=Hit(t,n,vec4f(vec3f(.93),0),1u,1.,0.);
         }
+        let previous=hit.t;
         ball(vec3f(.85,.365,.51),.365,vec4f(.98,1,1,0),2u,cfg.demo_ior);
+        if hit.t<previous{object_id=2u+u32(cfg.count);}
     }
-    if cfg.show_figure>0.{o=origin-cfg.figure_position.xyz;base_mesh();}
+    figures(origin,dir);
     return hit;
 }
 fn sunlight()->vec3f{
@@ -228,6 +204,8 @@ fn visibility(p:vec3f,dir:vec3f,distance:f32,focus:bool)->vec3f{
         travelled+=h.t;
         if travelled>=distance{return transmission;}
         if h.kind<2u{return vec3f(0);}
+        // The forward pass already transported this solid's light to the floor.
+        if focus && receiver && h.kind==2u && object_id>=2u{return vec3f(0);}
         let cosine=dot(h.n,dir);
         if focus && h.radius>0. && cosine<0.{
             transmission*=sphere_gain(h,dir,distance-travelled+h.t);
@@ -263,17 +241,7 @@ fn response(surface:vec4f,n:vec3f,v:vec3f,l:vec3f,kind:u32,ior:f32)->vec3f{
     return surface.rgb*(1.-f)+vec3f(f*spec);
 }
 
-fn lighting(p:vec3f,n:vec3f,view:vec3f,h:Hit)->vec3f{
-    var l=vec3f(0.);
-    if any(cfg.sun.rgb>vec3f(0.)){
-        let sun=sunlight();
-        if dot(n,sun)>0.{
-            l+=cfg.sun.rgb*dot(n,sun)*visibility(p,sun,1000.,true)*response(h.surface,n,view,sun,h.kind,h.ior);
-        }
-    }
-    for(var i=0u;i<u32(cfg.lamp_count);i++){
-        let lamp=cfg.lamps[i];
-        if all(lamp.power.rgb==vec3f(0.)){continue;}
+fn sample_lamp(lamp:Lamp)->vec3f{
         var source=lamp.position.xyz;
         let area=lamp.position.w==0.;
         if area {
@@ -285,6 +253,24 @@ fn lighting(p:vec3f,n:vec3f,view:vec3f,h:Hit)->vec3f{
             let phi=6.283185*random();
             source+=radius*(cos(phi)*lamp.horizontal.xyz+sin(phi)*lamp.vertical.xyz);
         }
+        return source;
+}
+var<private> receiver:bool;
+fn lighting(p:vec3f,n:vec3f,view:vec3f,h:Hit)->vec3f{
+    var l=vec3f(0.);
+    receiver=object_id==1u && cfg.finishes.z>0. && all(abs(p.xz)<vec2f(5.98));
+    if receiver {l+=floor_flux(p.xz)*h.surface.rgb;}
+    if any(cfg.sun.rgb>vec3f(0.)){
+        let sun=sunlight();
+        if dot(n,sun)>0.{
+            l+=cfg.sun.rgb*dot(n,sun)*visibility(p,sun,1000.,true)*response(h.surface,n,view,sun,h.kind,h.ior);
+        }
+    }
+    for(var i=0u;i<u32(cfg.lamp_count);i++){
+        let lamp=cfg.lamps[i];
+        if all(lamp.power.rgb==vec3f(0.)){continue;}
+        let source=sample_lamp(lamp);
+        let area=lamp.position.w==0.;
         let d=source-p;
         let r2=dot(d,d);
         if r2<1e-8{continue;}

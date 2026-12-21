@@ -22,6 +22,18 @@ pub struct Models {
 }
 
 impl Models {
+    pub fn stride(&self) -> usize {
+        self.rigs
+            .values()
+            .map(|rig| rig.records().len())
+            .max()
+            .unwrap()
+    }
+    pub fn capacity(&self, limit: usize) -> usize {
+        let available = limit.min(1 << 28).saturating_sub(self.data.len());
+        (1 + available / (16 * self.stride())).min(crate::scene::MAX_FIGURES)
+    }
+
     pub fn build(saved: Option<&BTreeMap<String, SavedRig>>, limit: usize) -> Result<Self, String> {
         let mut bank = Self {
             data: include_bytes!("../assets/mannequin.bin").to_vec(),
@@ -44,7 +56,7 @@ impl Models {
                 return Err("Models exceed GPU buffer limit".into());
             }
             if let Some(state) = state {
-                rig.restore(state);
+                rig.restore(&state.pose);
             }
             bank.data
                 .extend_from_slice(bytemuck::cast_slice(rig.records()));
@@ -52,7 +64,7 @@ impl Models {
             bank.rigs.insert(figure, rig);
             bank.labels.push((name.to_owned(), figure));
         }
-        for (i, (name, path)) in STATIC.into_iter().enumerate() {
+        for (name, path) in STATIC {
             let offset = bank.data.len() / 16;
             let file = match std::fs::File::open(path) {
                 Ok(file) => file,
@@ -75,7 +87,7 @@ impl Models {
             }
             bank.data.extend_from_slice(bytemuck::cast_slice(&records));
             bank.labels
-                .push((name.into(), Figure::Static(offset as u32, i)));
+                .push((name.into(), Figure::Static(offset as u32)));
         }
         Ok(bank)
     }
@@ -108,5 +120,5 @@ fn bundled_figures_reopen_with_independent_poses() {
     {
         assert!(restored.rigs[&id].snapshot() == saved[&name]);
     }
-    assert_ne!(saved["BodyKun"].angles, saved["BodyChan"].angles);
+    assert_ne!(saved["BodyKun"].pose.angles, saved["BodyChan"].pose.angles);
 }

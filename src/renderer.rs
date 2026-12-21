@@ -1,34 +1,60 @@
 use crate::lighting::{LAMP_FLOATS, MASK_PIXELS, MAX_LAMPS};
-const UNIFORM_FLOATS: usize = 52 + MAX_LAMPS * LAMP_FLOATS;
+const FIGURE_START: usize = 44 + MAX_LAMPS * LAMP_FLOATS;
+const UNIFORM_FLOATS: usize = FIGURE_START + 12 * crate::scene::MAX_FIGURES;
 use crate::scene::{Figure, Scene};
 use crate::shapes::Shape;
 use eframe::{egui, egui_wgpu::RenderState, wgpu::*};
 pub struct Renderer {
     pub gpu: RenderState,
     pipeline: ComputePipeline,
+    caustics: ComputePipeline,
+    flux: Buffer,
+    photon_group: Option<BindGroup>,
+    hardware: Option<crate::ray_query::RayScene>,
     params: Buffer,
     mask: Buffer,
     mannequin: Buffer,
+    pub capacity: usize,
+    stride: usize,
+    extra_start: usize,
     shapes: Buffer,
     uploaded: Vec<Shape>,
     pub rigs: std::collections::HashMap<Figure, crate::rig::Rig>,
     pub models: Vec<(String, Figure)>,
     output: Option<(BindGroup, egui::TextureId, [u32; 2], Texture)>,
-    last: Option<(Scene, bool, crate::material::Material)>,
+    last: Option<(Scene, bool)>,
     pub samples: u32,
 }
 impl Renderer {
     pub fn new(gpu: RenderState) -> Self {
         let d = &gpu.device;
-        let shader = d.create_shader_module(include_wgsl!("study.wgsl"));
-        let pipeline = d.create_compute_pipeline(&ComputePipelineDescriptor {
-            label: None,
-            layout: None,
-            module: &shader,
-            entry_point: None,
-            compilation_options: Default::default(),
-            cache: None,
+        let mesh = if d.features().contains(Features::EXPERIMENTAL_RAY_QUERY) {
+            include_str!("ray_query.wgsl")
+        } else {
+            include_str!("mesh.wgsl")
+        };
+        let shader = d.create_shader_module(ShaderModuleDescriptor {
+            label: Some("Lighting"),
+            source: ShaderSource::Wgsl(
+                format!(
+                    "{}\n{}\n{}",
+                    mesh,
+                    include_str!("study.wgsl"),
+                    include_str!("photons.wgsl")
+                )
+                .into(),
+            ),
         });
+        let pipeline = |entry| {
+            d.create_compute_pipeline(&ComputePipelineDescriptor {
+                label: None,
+                layout: None,
+                module: &shader,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
         let buffer = |size, usage| {
             d.create_buffer(&BufferDescriptor {
                 label: None,
@@ -48,16 +74,27 @@ impl Renderer {
         let models =
             crate::models::Models::build(None, d.limits().max_storage_buffer_binding_size as usize)
                 .expect("Cannot load bundled drawing figures");
-        let mannequin = Self::model_buffer(d, &models.data);
+        let hardware = crate::ray_query::RayScene::new(d, &models.data);
+        let (mannequin, capacity) = Self::model_buffer(&gpu, &models);
         let shapes = buffer(80 * 16, BufferUsages::STORAGE | BufferUsages::COPY_DST);
         Self {
             shapes,
             uploaded: Vec::new(),
+            pipeline: pipeline("main"),
+            caustics: pipeline("photons"),
+            flux: buffer(
+                768 * 768 * 12,
+                BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            ),
+            photon_group: None,
+            hardware,
             gpu,
-            pipeline,
             params,
             mask,
             mannequin,
+            capacity,
+            stride: models.stride(),
+            extra_start: models.data.len() / 16,
             rigs: models.rigs,
             models: models.labels,
             output: None,
@@ -65,19 +102,38 @@ impl Renderer {
             samples: 0,
         }
     }
-    fn model_buffer(device: &Device, data: &[u8]) -> Buffer {
-        util::DeviceExt::create_buffer_init(
-            device,
-            &util::BufferInitDescriptor {
-                label: Some("Mannequins"),
-                contents: data,
-                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-            },
-        )
+    fn model_buffer(gpu: &RenderState, models: &crate::models::Models) -> (Buffer, usize) {
+        let capacity =
+            models.capacity(gpu.device.limits().max_storage_buffer_binding_size as usize);
+        let buffer = gpu.device.create_buffer(&BufferDescriptor {
+            label: Some("Mannequins"),
+            size: (models.data.len() + 16 * (capacity - 1) * models.stride()) as u64,
+            usage: BufferUsages::STORAGE
+                | BufferUsages::COPY_DST
+                | if gpu
+                    .device
+                    .features()
+                    .contains(Features::EXPERIMENTAL_RAY_QUERY)
+                {
+                    BufferUsages::BLAS_INPUT
+                } else {
+                    BufferUsages::empty()
+                },
+            mapped_at_creation: false,
+        });
+        gpu.queue.write_buffer(&buffer, 0, &models.data);
+        (buffer, capacity)
+    }
+    pub fn rig_for(&mut self, name: &str) -> Option<&mut crate::rig::Rig> {
+        let (_, id) = self.models.iter().find(|(label, _)| label == name)?;
+        self.rigs.get_mut(id)
     }
 
     pub fn install(&mut self, models: crate::models::Models) {
-        self.mannequin = Self::model_buffer(&self.gpu.device, &models.data);
+        (self.mannequin, self.capacity) = Self::model_buffer(&self.gpu, &models);
+        self.hardware = crate::ray_query::RayScene::new(&self.gpu.device, &models.data);
+        self.stride = models.stride();
+        self.extra_start = models.data.len() / 16;
         self.rigs = models.rigs;
         self.models = models.labels;
         self.last = None;
@@ -94,7 +150,7 @@ impl Renderer {
             let prev = self
                 .last
                 .as_ref()
-                .and_then(|(s, _, _)| s.lighting.lamps.get(i))
+                .and_then(|(s, _)| s.lighting.lamps.get(i))
                 .and_then(|l| l.stencil());
             if prev.is_none_or(|old| !std::sync::Arc::ptr_eq(&old.pixels, &mask.pixels)) {
                 self.gpu.queue.write_buffer(
@@ -131,36 +187,57 @@ impl Renderer {
             usage: BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
+        let mut entries = vec![
+            BindGroupEntry {
+                binding: 0,
+                resource: self.params.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 1,
+                resource: BindingResource::TextureView(&view),
+            },
+            BindGroupEntry {
+                binding: 2,
+                resource: history.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 3,
+                resource: self.mask.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 4,
+                resource: self.mannequin.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 5,
+                resource: self.shapes.as_entire_binding(),
+            },
+        ];
+        if let Some(hw) = &self.hardware {
+            entries.push(BindGroupEntry {
+                binding: 6,
+                resource: hw.tlas.as_binding(),
+            });
+            entries.push(BindGroupEntry {
+                binding: 7,
+                resource: hw.indices.as_entire_binding(),
+            });
+        }
+        entries.push(BindGroupEntry {
+            binding: 8,
+            resource: self.flux.as_entire_binding(),
+        });
         let group = d.create_bind_group(&BindGroupDescriptor {
             label: None,
             layout: &self.pipeline.get_bind_group_layout(0),
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: self.params.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: BindingResource::TextureView(&view),
-                },
-                BindGroupEntry {
-                    binding: 2,
-                    resource: history.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 3,
-                    resource: self.mask.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 4,
-                    resource: self.mannequin.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 5,
-                    resource: self.shapes.as_entire_binding(),
-                },
-            ],
+            entries: &entries,
         });
+        entries.retain(|e| e.binding != 1 && e.binding != 2);
+        self.photon_group = Some(d.create_bind_group(&BindGroupDescriptor {
+            label: Some("Floor caustics"),
+            layout: &self.caustics.get_bind_group_layout(0),
+            entries: &entries,
+        }));
         let mut ui = self.gpu.renderer.write();
         if let Some((_, id, _, _)) = self.output.take() {
             ui.free_texture(&id);
@@ -224,6 +301,72 @@ impl Renderer {
         std::io::Write::flush(&mut writer)?;
         Ok(path)
     }
+    fn prepare_figures(&mut self, s: &Scene, data: &mut [f32], changed: &mut [bool]) -> usize {
+        if !s.is_figure_visible {
+            return 0;
+        }
+        if s.figures.is_empty() {
+            data[3] = 1.;
+            data[4..8].copy_from_slice(&s.base_mesh.record());
+            data[8] = s.base_mesh.kind();
+            data[9] = s.base_mesh.ior;
+            return 1;
+        }
+        let mut count = 0;
+        for (i, figure) in s.figures.iter().enumerate() {
+            if !figure.is_visible {
+                continue;
+            }
+            let (_, id) = self
+                .models
+                .iter()
+                .find(|(name, _)| name == &figure.model)
+                .unwrap();
+            let pose = figure.pose();
+            let (base, root) = match *id {
+                Figure::Static(root) => (root as usize, root as usize),
+                Figure::Local(base) => {
+                    let base = base as usize;
+                    let root = if i == 0 {
+                        base
+                    } else {
+                        self.extra_start + (i - 1) * self.stride
+                    };
+                    let previous = self.last.as_ref().and_then(|(prev, _)| prev.figures.get(i));
+                    if previous.is_none_or(|old| {
+                        !old.is_visible
+                            || old.model != figure.model
+                            || old.pose().angles != pose.angles
+                            || old.pose().translation != pose.translation
+                    }) || self
+                        .last
+                        .as_ref()
+                        .is_some_and(|(prev, _)| !prev.is_figure_visible)
+                    {
+                        changed[count] = true;
+                        let records = self.rigs.get_mut(id).unwrap().posed_records(pose);
+                        self.gpu.queue.write_buffer(
+                            &self.mannequin,
+                            root as u64 * 16,
+                            bytemuck::cast_slice(records),
+                        );
+                    }
+                    (base, root)
+                }
+            };
+            let slot = &mut data[12 * count..][..12];
+            slot[..4].copy_from_slice(&figure.position.extend(figure.scale).to_array());
+            slot[4..8].copy_from_slice(&pose.material.record());
+            slot[8..].copy_from_slice(&[
+                pose.material.kind(),
+                pose.material.ior,
+                root as f32,
+                (root - base) as f32,
+            ]);
+            count += 1;
+        }
+        count
+    }
     pub fn render(
         &mut self,
         s: &Scene,
@@ -231,15 +374,17 @@ impl Renderer {
         size: [u32; 2],
         moving: bool,
     ) -> egui::TextureId {
-        if let Figure::Local(offset) = s.figure
-            && let Some(records) = self.rigs.get_mut(&s.figure).and_then(|rig| rig.update())
-        {
-            self.gpu.queue.write_buffer(
+        let mut data = [0.; UNIFORM_FLOATS];
+        let mut changed = [false; crate::scene::MAX_FIGURES];
+        let count = self.prepare_figures(s, &mut data[FIGURE_START..], &mut changed);
+        if let Some(hw) = &mut self.hardware {
+            hw.prepare(
+                &self.gpu,
                 &self.mannequin,
-                u64::from(offset) * 16,
-                bytemuck::cast_slice(records),
+                &mut data[FIGURE_START..FIGURE_START + 12 * count],
+                s.is_study,
+                &changed,
             );
-            self.samples = 0;
         }
         let (extent, depth) = s.preview(size, moving);
         let grow = shapes.len() as u64 * 80 > self.shapes.size();
@@ -265,29 +410,20 @@ impl Renderer {
         if grow || self.output.as_ref().is_none_or(|o| o.2 != extent) {
             self.resize(extent);
         }
-        let figure = self.rigs.get(&s.figure).map_or_else(
-            || match s.figure {
-                Figure::Static(_, i) => s.static_materials[i],
-                _ => s.base_mesh,
-            },
-            |rig| rig.material,
-        );
         if self
             .last
             .as_ref()
-            .is_none_or(|(prev, was_moving, material)| {
-                prev != s || *was_moving != moving || *material != figure
-            })
+            .is_none_or(|(prev, was_moving)| prev != s || *was_moving != moving)
         {
             self.upload_masks(s);
             self.samples = 0;
-            self.last = Some((s.clone(), moving, figure));
+            self.last = Some((s.clone(), moving));
         }
         let (group, id, [w, h], _) = self.output.as_ref().unwrap();
         if self.samples >= 128 {
             return *id;
         }
-        let mut data = [0.; UNIFORM_FLOATS];
+
         let lights = &s.lighting;
         data[..8].copy_from_slice(&[
             lights.lamps.len() as f32,
@@ -295,13 +431,9 @@ impl Renderer {
             self.samples as f32,
             s.is_study as u8 as f32,
             s.is_optical as u8 as f32,
-            if let Figure::Local(offset) | Figure::Static(offset, _) = s.figure {
-                offset as f32
-            } else {
-                0.
-            },
+            s.demo_ior,
             shapes.len() as f32,
-            s.is_figure_visible as u8 as f32,
+            count as f32,
         ]);
         data[8..24].copy_from_slice(&s.camera.uniforms(s.is_greyscale));
         data[24..28].copy_from_slice(
@@ -314,14 +446,22 @@ impl Renderer {
         data[28..31].copy_from_slice(&lights.sun_direction().to_array());
         data[32..35].copy_from_slice(&lights.sky.emission().to_array());
         data[36..40].copy_from_slice(&s.floor.record());
-        data[40..44].copy_from_slice(&figure.record());
-        data[44] = s.floor.kind();
-        data[45] = figure.kind();
-        data[46] = s.floor.ior;
-        data[47] = figure.ior;
-        data[48..51].copy_from_slice(&s.figure_position.to_array());
-        data[51] = s.demo_ior;
-        for (slot, lamp) in data[52..]
+        data[40] = s.floor.kind();
+        data[41] = s.floor.ior;
+        let glass = shapes
+            .iter()
+            .filter(|shape| {
+                shape.kind != crate::shapes::Kind::Plane
+                    && shape.material.finish == crate::material::Finish::Glass
+            })
+            .count()
+            + usize::from(s.is_optical);
+        let rays = if moving { 32768u32 } else { 131072 };
+        if glass > 0 && s.floor.finish == crate::material::Finish::Standard {
+            data[42] = rays as f32;
+            data[43] = glass as f32;
+        }
+        for (slot, lamp) in data[44..FIGURE_START]
             .as_chunks_mut::<LAMP_FLOATS>()
             .0
             .iter_mut()
@@ -333,6 +473,13 @@ impl Renderer {
             .queue
             .write_buffer(&self.params, 0, bytemuck::cast_slice(&data));
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+        if data[42] > 0. {
+            enc.clear_buffer(&self.flux, 0, None);
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&self.caustics);
+            pass.set_bind_group(0, self.photon_group.as_ref().unwrap(), &[]);
+            pass.dispatch_workgroups(rays / 64, 1, 1);
+        }
         {
             let mut pass = enc.begin_compute_pass(&Default::default());
             pass.set_pipeline(&self.pipeline);

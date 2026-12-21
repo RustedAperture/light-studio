@@ -13,6 +13,7 @@ enum Selection {
     Lamp(usize),
 }
 
+#[derive(Clone)]
 pub struct LightEditor {
     selected: Selection,
     is_aiming: bool,

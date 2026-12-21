@@ -98,9 +98,11 @@ impl App {
                 let models =
                     Models::build(None, limit).expect("Cannot load bundled drawing figures");
                 self.s = Scene::default();
-                if let Some((_, id)) = models.labels.first() {
-                    self.s.figure = *id;
-                }
+                self.s
+                    .figures
+                    .push(crate::scene::Mannequin::new(&models.labels[0].0));
+                self.selected = 0;
+                self.history = Default::default();
                 self.r.install(models);
                 self.editors = [Editor::default(), Editor::study()];
                 self.nav = Default::default();
@@ -210,6 +212,9 @@ impl App {
         }
         if !ctx.input(|i| i.modifiers.command || i.key_down(Key::S)) {
             self.files.is_shortcut = false;
+        }
+        if ctx.input(|i| i.modifiers.command && (i.key_pressed(Key::Z) || i.key_pressed(Key::Y))) {
+            self.files.is_shortcut = true;
         }
         if !self.files.is_busy() {
             if let Some(path) =
