@@ -1,4 +1,4 @@
-mod bvh;
+pub(crate) mod bvh;
 use crate::material::Material;
 mod human;
 use glam::{Vec3, vec3};
@@ -287,6 +287,25 @@ impl Rig {
         let old = self.angles[self.selected][self.axis];
         self.angles[self.selected][self.axis] = angle.clamp(lo.min(old), hi.max(old));
     }
+    pub fn rotation_axes(&self) -> [Vec3; 3] {
+        let i = self.selected;
+        // The shoulder, elbow and wrist have different bind frames. Derive each
+        // axis from the same joint transform that actually moves the mesh.
+        let orientation = |angles: &[Vec3; N]| {
+            let joint = self
+                .surface
+                .transforms(&self.pivots, angles, self.translation)[i];
+            glam::Quat::from_mat3a(&joint.matrix3)
+        };
+        let start = orientation(&self.angles);
+        std::array::from_fn(|axis| {
+            let mut angles = self.angles;
+            angles[i][axis] += 1.;
+            let change = orientation(&angles) * start.inverse();
+            (change.xyz() * change.w.signum()).normalize()
+        })
+    }
+
     pub fn position(&self, i: usize) -> Vec3 {
         self.surface
             .transforms(&self.pivots, &self.angles, self.translation)[i]

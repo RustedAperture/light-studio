@@ -19,12 +19,12 @@ BodyChan and BodyKun travel with the project, including both meshes and their cr
 
 ## Stage objects
 
-- Use **+ Block**, **+ Sphere** or **+ Cylinder**. Clear **Mannequin** for a still life.
+- Use **+ Block**, **+ Sphere**, **+ Cylinder** or **+ Plane**. Clear **Mannequin** for a still life.
 - Click a shape or use the object list. Drag its surface to move across the view. Drag the red X, green Y or blue Z arrowhead for one axis. The blue arrow controls world depth.
 - Drag or type the position and size values. Resizing keeps the base at its current height. **Floor** places the object on the ground.
 - Use the swatch to edit colour or tint. **Deselect** hides the arrows.
 - **Undo** and **Redo** cover object edits, including a whole drag. Studio and Colour study keep separate objects and histories. Lights and the mannequin are shared.
-- Shapes stay aligned with the world axes.
+- Planes are two-sided rectangles with no thickness. Set width and height, then drag or type the X, Y and Z rotations in degrees. The other shapes stay aligned with the world axes.
 
 ## Materials
 
@@ -32,6 +32,7 @@ BodyChan and BodyKun travel with the project, including both meshes and their cr
 - **Standard** uses a base colour. Roughness 0 gives sharp highlights and 1 is matte. Try a red floor under a white sphere and compare 0 and 2 diffuse bounces.
 - **Mirror** and **Glass** share a tint and roughness setting. Start at 0 for a sharp reflection or clear glass. Switching back to Standard restores the painted colour and roughness.
 - Each mannequin has one material. Both stages share the floor and mannequin. **Reset material** restores neutral matte shading.
+- For glass, drag **Index of refraction** or click its number and type a value from 1 to 4. Compare 1.333 for water with 1.5 for glass. Solid glass absorbs more colour over longer paths. A glass plane acts as a thin sheet.
 - **Mirror + glass** on Stage adds the demo props. Reflections and refraction work at zero diffuse bounces.
 
 New saves use project version 2. Projects using the retired Female and Male rigs are unsupported.
@@ -42,7 +43,7 @@ New saves use project version 2. Projects using the retired Female and Male rigs
 - Set the sun’s azimuth around the stage, elevation above the horizon and softness in degrees. Zero softness makes sharp shadows. Sky provides independent fill.
 - Add up to eight local lights in any combination of **+ Spot** and **+ Area**. Drag a numbered circle or rectangle to move it parallel to the camera. Type or drag the X, Y and Z fields for precise placement.
 - Turn on **Show aim handle** and drag the crosshair, or change the aim target coordinates. **Reset aim** points back to the centre of the figure’s starting position.
-- Set the spot’s full cone angle with **Spread**. For area lights, change the panel width, height and roll. Larger panels soften shadows while keeping total power constant.
+- Set the spot’s full cone angle with **Spread**. Increase **Source radius** for softer shadows or use zero for a point source. For area lights, change the panel width, height and roll. Larger panels soften shadows while keeping total power constant.
 - Select a spot and drop a PNG onto the window. Black blocks its beam and white transmits it. Adjust the stencil’s offset, scale and rotation. Uncheck **Stencil** to bypass it or drop another image to replace it. Each spotlight has its own mask.
 
 Intensity uses relative units. Colour temperature approximates blackbody colour. The area panels emit from one side and their outlines are viewport guides.
@@ -50,6 +51,7 @@ Intensity uses relative units. Colour temperature approximates blackbody colour.
 ## Frame a reference
 
 - Point inside the viewport. Hold right-click to look and release it to edit. **WASD** follows your horizontal heading. **Space** rises and **Ctrl** descends. You can fly through objects.
+- Adjust **Fly speed** for fine positioning or faster travel. Scroll over the viewport to change perspective field of view or orthographic height.
 - **Home** restores the initial view. **Lock** prevents flight and reframing while you edit the scene.
 - **Perspective** uses vertical field of view. **Orthographic** uses the visible height in scene units. Lower the height to zoom in.
 - Under **Saved views**, enter a unique name and click **Save**. Click a name to recall its framing or **Update** to replace it. Save the project to keep the views. Camera changes stay out of object undo.
@@ -74,11 +76,14 @@ Capture mode opens the posed study with optics enabled, saves the window after 1
 
 Dragging uses half resolution per axis and one diffuse bounce unless disabled. Releasing returns to the selected depth and refines up to 128 samples at viewport resolution capped at 3840 × 2160.
 
-Spotlights cast hard shadows. Glass refracts viewing rays. Shadows approximate tinted transmission along straight rays, without focused caustics. Live samples can be noisy.
+Glass bends viewing rays. Shadows approximate absorption and interface losses along straight light paths. Spheres also approximate light focusing. Nested glass and general caustics are unsupported. Live samples can be noisy.
 
 ## Mannequins
 
 BodyChan and BodyKun are built into the app. Each figure keeps its own pose, joint limits and material. The benchmark continues to use BaseMesh.
+
+- Enable **Move mannequin** in Stage to drag the white centre or an axis tip. You can also enter X, Y and Z offsets, drop the figure to the floor or reset its position. The placement stays the same when switching models or poses.
+- For unrigged CGTrader figures, place your own OBJ files at `models/female.obj` and `models/male.obj` and start the app from the project root. **CG Female** and **CG Male** support movement and materials. Projects reference these local files by name. Opening one on another machine requires the matching OBJ.
 
 ### Rebuild the bundled models
 
@@ -99,11 +104,11 @@ Choose **T-pose**, **Wave**, **Seated**, **Balance** or **Spear** in the scene p
 - [**Spear**](https://www.posemaniacs.com/tools/viewer/poses/01HM418K96514ZRAKKEJQN7NFP) checks the staggered stance and raised arms. Hands have fixed fingers and there is no spear prop.
 
 1. Turn on **Pose joints** and select a dot or choose a joint by name.
-2. Drag the red X, green Y or blue Z ring around the joint. Use the matching slider for precise angles. The elbow’s Y control turns the palm around the forearm axis.
+2. Drag the red X, green Y or blue Z ring around the joint. Each ring follows its joint axis. Drag along the line when a ring appears edge-on. Use the matching slider for precise angles. The elbow’s Y control turns the palm around the forearm axis.
 3. Use **Reset joint** for one joint or **Reset pose** to return to the supplied stance.
 4. Turn off **Pose joints** to hide the handles while keeping the pose.
 
-Each mannequin has 15 editable joints. Both collarbones follow arm movement automatically. Joint limits are approximate. Re-enabling limits preserves existing angles and lets you move back into range. Extreme rotations can pinch the mesh, and feet can pass through the floor. There is no collision detection.
+Each bundled mannequin has 15 editable joints. Both collarbones follow arm movement automatically. Joint limits are approximate. Re-enabling limits preserves existing angles and lets you move back into range. Extreme rotations can pinch the mesh, and feet can pass through the floor. There is no collision detection.
 
 ## Benchmark asset
 

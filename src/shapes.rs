@@ -6,6 +6,7 @@ pub enum Kind {
     Block,
     Sphere,
     Cylinder,
+    Plane,
 }
 
 #[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -13,6 +14,8 @@ pub struct Shape {
     pub kind: Kind,
     pub center: Vec3,
     pub size: Vec3,
+    #[serde(default)]
+    pub rotation: Vec3,
     #[serde(flatten)]
     pub material: Material,
 }
@@ -22,12 +25,14 @@ pub const STUDY: [Shape; 2] = [
         kind: Kind::Block,
         center: vec3(-1.24, 0.43, 0.41),
         size: vec3(0.7, 0.86, 0.74),
+        rotation: Vec3::ZERO,
         material: Material::new([0.86, 0.055, 0.023]),
     },
     Shape {
         kind: Kind::Sphere,
         center: vec3(-0.63, 0.246, 0.61),
         size: Vec3::splat(0.492),
+        rotation: Vec3::ZERO,
         material: Material::new([0.9; 3]),
     },
 ];
@@ -36,28 +41,56 @@ impl Shape {
     pub fn new(kind: Kind, index: usize) -> Self {
         let x = [0.91, -0.91, 0.36, -0.36, 1.5, -1.5][index % 6];
         let z = 0.28 + 0.56 * ((index / 2) % 3) as f32;
+        if kind == Kind::Plane {
+            return Self {
+                kind,
+                center: vec3(x, 0.651, z),
+                size: vec3(1., 1.3, 0.),
+                rotation: Vec3::ZERO,
+                material: Material::OBJECT,
+            };
+        }
         let height = if kind == Kind::Cylinder { 0.88 } else { 0.56 };
         Self {
             kind,
             center: vec3(x, height * 0.5, z),
             size: vec3(0.56, height, 0.56),
+            rotation: Vec3::ZERO,
             material: Material::OBJECT,
         }
     }
-    pub fn record(&self) -> [[f32; 4]; 3] {
+    fn plane_axes(&self) -> (Vec3, Vec3) {
+        let a = self.rotation * (std::f32::consts::PI / 180.);
+        let q = glam::Quat::from_euler(glam::EulerRot::YXZ, a.y, a.x, a.z);
+        (q * Vec3::X, q * Vec3::Y)
+    }
+    pub fn half_height(&self) -> f32 {
+        if self.kind != Kind::Plane {
+            return self.size.y * 0.5;
+        }
+        let (u, v) = self.plane_axes();
+        (u.y.abs() * self.size.x + v.y.abs() * self.size.y) * 0.5
+    }
+    pub fn record(&self) -> [[f32; 4]; 5] {
         let kind = match self.kind {
             Kind::Block => 0.,
             Kind::Sphere => 1.,
             Kind::Cylinder => 2.,
+            Kind::Plane => 3.,
         };
+        let (u, v) = self.plane_axes();
         [
             self.center.extend(kind).to_array(),
             (self.size * 0.5).extend(self.material.kind()).to_array(),
             self.material.record(),
+            u.extend(self.material.ior).to_array(),
+            v.extend(0.).to_array(),
         ]
     }
     pub fn resize_from_base(&mut self, previous_height: f32) {
-        let height = if self.kind == Kind::Sphere {
+        let height = if self.kind == Kind::Plane {
+            2. * self.half_height()
+        } else if self.kind == Kind::Sphere {
             self.size.x
         } else {
             self.size.y
@@ -69,6 +102,14 @@ impl Shape {
         match self.kind {
             Kind::Sphere => self.size = Vec3::splat(self.size.x),
             Kind::Cylinder => self.size.z = self.size.x,
+            Kind::Plane => {
+                self.size.z = 0.;
+                let (u, v) = self.plane_axes();
+                let depth = (u.z.abs() * self.size.x + v.z.abs() * self.size.y) * 0.5;
+                self.center.y = self.center.y.max(self.half_height() + 0.001);
+                self.center.z = self.center.z.clamp(-1.699 + depth, 4.799);
+                return;
+            }
             Kind::Block => {}
         }
         let half = self.size * 0.5;
@@ -78,6 +119,18 @@ impl Shape {
     pub fn hit(&self, origin: Vec3, dir: Vec3) -> Option<f32> {
         let p = origin - self.center;
         let half = self.size * 0.5;
+        if self.kind == Kind::Plane {
+            let (u, v) = self.plane_axes();
+            let n = u.cross(v);
+            let den = dir.dot(n);
+            if den.abs() < 1e-7 {
+                return None;
+            }
+            let t = -p.dot(n) / den;
+            let q = p + t * dir;
+            return (t > 0.0001 && q.dot(u).abs() <= half.x && q.dot(v).abs() <= half.y)
+                .then_some(t);
+        }
         let mut near = f32::NEG_INFINITY;
         let mut far = f32::INFINITY;
         for i in 0..3 {
@@ -151,11 +204,33 @@ mod tests {
                 match kind {
                     Kind::Block => vec3(1.2, 0.7, 0.8),
                     Kind::Cylinder => vec3(1.2, 0.7, 1.2),
+                    Kind::Plane => vec3(1.2, 0.7, 0.),
                     Kind::Sphere => Vec3::splat(1.2),
                 }
             );
         }
     }
+    #[test]
+    fn rotated_plane_picks_both_faces_and_keeps_the_base_on_the_floor() {
+        let mut plane = Shape::new(Kind::Plane, 0);
+        let h = plane.size.y;
+        plane.rotation.x = 90.;
+        plane.resize_from_base(h);
+        assert!((plane.center.y - 0.001).abs() < 1e-5);
+        for dir in [Vec3::Y, Vec3::NEG_Y] {
+            assert_eq!(plane.hit(plane.center - dir, dir), Some(1.));
+            assert!(plane.hit(plane.center - dir + Vec3::X * 0.6, dir).is_none());
+        }
+        let [_, size, _, u, v] = plane.record();
+        assert_eq!(size[2], 0.);
+        assert!(
+            Vec3::from_slice(&u)
+                .cross(Vec3::from_slice(&v))
+                .distance(Vec3::NEG_Y)
+                < 1e-5
+        );
+    }
+
     #[test]
     fn picking_matches_caps_sides_and_empty_corners() {
         for kind in [Kind::Block, Kind::Sphere, Kind::Cylinder] {
@@ -163,6 +238,7 @@ mod tests {
                 kind,
                 center: Vec3::ZERO,
                 size: Vec3::splat(2.),
+                rotation: Vec3::ZERO,
                 material: Material::new([1.; 3]),
             };
             for axis in [Vec3::X, Vec3::Y, Vec3::Z] {

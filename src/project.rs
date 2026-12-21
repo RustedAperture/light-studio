@@ -15,7 +15,7 @@ use std::{
     path::Path,
 };
 
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
 const BODY_CREDITS: &str = "BodyChan - BodyKun Posable Drawing Figures, supplied as CC0 1.0 https://creativecommons.org/publicdomain/zero/1.0/ . Converted to a T-pose and mapped to Light Study pose controls.";
 
@@ -28,6 +28,8 @@ pub struct Project {
     credits: Option<String>,
     stages: [Vec<Shape>; 2],
     views: Vec<(String, Camera)>,
+    #[serde(default = "crate::camera::default_speed")]
+    fly_speed: f32,
     is_locked: bool,
     is_clean: bool,
 }
@@ -58,7 +60,7 @@ impl Project {
             .r
             .models
             .iter()
-            .map(|(name, id)| (name.clone(), app.r.rigs[id].snapshot()))
+            .filter_map(|(name, id)| app.r.rigs.get(id).map(|rig| (name.clone(), rig.snapshot())))
             .collect();
         let active_model = app
             .r
@@ -77,6 +79,7 @@ impl Project {
             rigs,
             stages: app.editors.each_ref().map(|e| e.shapes().to_vec()),
             views: app.nav.views.clone(),
+            fly_speed: app.nav.speed,
             is_locked: app.nav.is_locked,
             is_clean: app.nav.is_clean,
         }
@@ -90,10 +93,10 @@ impl Project {
             .rigs
             .keys()
             .any(|n| !crate::models::BUNDLED.iter().any(|(name, _)| name == n))
-            || self
-                .active_model
-                .as_ref()
-                .is_some_and(|n| !self.rigs.contains_key(n))
+            || self.active_model.as_ref().is_some_and(|n| {
+                !self.rigs.contains_key(n)
+                    && !crate::models::STATIC.iter().any(|(label, _)| label == n)
+            })
             || self.rigs.values().any(|r| {
                 !r.translation.is_finite()
                     || r.angles
@@ -103,14 +106,18 @@ impl Project {
         {
             return Err("Invalid mannequin or pose.".into());
         }
-        if !self.scene.floor.is_valid()
+        if !crate::material::IOR_RANGE.contains(&self.scene.demo_ior)
+            || !self.scene.figure_position.is_finite()
+            || self.scene.static_materials.iter().any(|m| !m.is_valid())
+            || !self.scene.floor.is_valid()
             || !self.scene.base_mesh.is_valid()
             || self.rigs.values().any(|r| !r.material.is_valid())
         {
             return Err("Invalid surface material.".into());
         }
         let mut names = std::collections::HashSet::new();
-        if !self.scene.camera.is_valid()
+        if !(0.1..=15.).contains(&self.fly_speed)
+            || !self.scene.camera.is_valid()
             || self
                 .views
                 .iter()
@@ -121,7 +128,10 @@ impl Project {
         for shape in self.stages.iter().flatten() {
             if !shape.center.is_finite()
                 || !shape.size.is_finite()
-                || shape.size.min_element() < 0.02
+                || !shape.rotation.is_finite()
+                || shape.rotation.abs().max_element() > 180.
+                || shape.size.x.min(shape.size.y) < 0.02
+                || (shape.kind != crate::shapes::Kind::Plane && shape.size.z < 0.02)
                 || shape.size.max_element() > 5.
                 || !shape.material.is_valid()
             {
@@ -165,7 +175,11 @@ impl Project {
                         })
                 }
             };
-            if !valid(lamp.source) || !lamp.position.is_finite() || !lamp.target.is_finite() || !ok
+            if !(0.0..=1.).contains(&lamp.radius)
+                || !valid(lamp.source)
+                || !lamp.position.is_finite()
+                || !lamp.target.is_finite()
+                || !ok
             {
                 return Err("Invalid spotlight or area light.".into());
             }
@@ -210,7 +224,9 @@ impl Project {
                 .labels
                 .iter()
                 .find(|(n, _)| *n == name)
-                .ok_or("Missing mannequin.")?
+                .ok_or_else(|| {
+                    format!("Missing {name}. Install the matching local OBJ file in models/.")
+                })?
                 .1;
         }
         app.r.install(models);
@@ -218,8 +234,10 @@ impl Project {
         app.editors = self.stages.map(Editor::from_shapes);
         app.nav = Default::default();
         app.nav.views = self.views;
+        app.nav.speed = self.fly_speed;
         app.nav.is_clean = self.is_clean;
         app.nav.is_locked = self.is_locked;
+        app.is_placing = false;
         app.tab = crate::Tab::Stage;
         app.lights = crate::light_ui::LightEditor::for_scene(&app.s.lighting);
         app.export_message.clear();
@@ -277,6 +295,7 @@ mod tests {
             stages: [vec![Shape::new(Kind::Cylinder, 0)], STUDY.to_vec()],
             views: vec![("Portrait".into(), Camera::default())],
             is_locked: true,
+            fly_speed: 4.25,
             is_clean: true,
         }
     }
@@ -287,11 +306,18 @@ mod tests {
         let path = directory.path().join("Portrait.lightstudy");
         let mut project = example();
         project.scene.floor = Material::new([0.8, 0.05, 0.05]);
+        project.scene.figure_position = vec3(0.2, 0.1, -0.3);
+        project.active_model = Some("CG Male".into());
+        project.scene.lighting.lamps[0].radius = 0.34;
+        let mut plane = Shape::new(Kind::Plane, 0);
+        plane.rotation.y = 35.;
+        project.stages[1].push(plane);
         project.stages[1][0].material.finish = Finish::Mirror;
         project.stages[0][0].material = Material {
             finish: Finish::Glass,
             tint: [0.3, 0.8, 1.],
             optical_roughness: 0.14,
+            ior: 1.333,
             ..Material::OBJECT
         };
         for depth in [6, 0] {
@@ -347,6 +373,9 @@ mod tests {
             ),
             ("/views/0/1/fov", serde_json::json!(0)),
             ("/scene/depth", serde_json::json!(15)),
+            ("/fly_speed", serde_json::json!(0)),
+            ("/scene/lighting/lamps/0/radius", serde_json::json!(-1)),
+            ("/stages/0/0/ior", serde_json::json!(0.0)),
             ("/scene/floor/roughness", serde_json::json!(1.1)),
             ("/rigs/BodyChan/material/tint/0", serde_json::json!(-0.01)),
             ("/stages/0/0/optical_roughness", serde_json::json!(2)),

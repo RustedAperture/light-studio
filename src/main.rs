@@ -25,6 +25,7 @@ enum Tab {
 }
 
 struct App {
+    is_placing: bool,
     tab: Tab,
     files: project_ui::Files,
     r: Renderer,
@@ -65,7 +66,7 @@ fn main() -> eframe::Result {
                     .models
                     .iter()
                     .find(|(label, _)| label.eq_ignore_ascii_case(name))
-                    .ok_or_else(|| format!("Unknown model {name}. Choose BodyChan or BodyKun."))?
+                    .ok_or_else(|| format!("Unknown or unavailable model {name}."))?
                     .1;
             } else if let Some((_, figure)) = r.models.first() {
                 s.figure = *figure;
@@ -92,6 +93,7 @@ fn main() -> eframe::Result {
                 }
             }
             let mut app = App {
+                is_placing: false,
                 tab: Tab::Stage,
                 files: Default::default(),
                 nav: Default::default(),
@@ -134,11 +136,13 @@ impl App {
             Tab::Stage => self.stage(ui),
             Tab::Lighting => self.lights.controls(ui, &mut self.s.lighting),
             Tab::Materials => {
-                let material = self
-                    .r
-                    .rigs
-                    .get_mut(&self.s.figure)
-                    .map_or(&mut self.s.base_mesh, |rig| &mut rig.material);
+                let material = self.r.rigs.get_mut(&self.s.figure).map_or_else(
+                    || match self.s.figure {
+                        Figure::Static(_, i) => &mut self.s.static_materials[i],
+                        _ => &mut self.s.base_mesh,
+                    },
+                    |rig| &mut rig.material,
+                );
                 self.editors[self.s.is_study as usize].materials(
                     ui,
                     &mut self.s.floor,
@@ -177,7 +181,7 @@ impl App {
             ui.selectable_value(
                 &mut self.s.is_study,
                 false,
-                if matches!(self.s.figure, Figure::Local(_)) {
+                if !matches!(self.s.figure, Figure::BaseMesh) {
                     " Studio "
                 } else {
                     " T-pose "
@@ -187,19 +191,28 @@ impl App {
         });
         ui.checkbox(&mut self.s.is_figure_visible, "Mannequin");
         if self.s.is_figure_visible {
-            ui.horizontal(|ui| {
-                for (name, model) in &self.r.models {
-                    ui.selectable_value(&mut self.s.figure, *model, name);
-                }
-            });
-        }
-        if self.s.is_figure_visible
-            && let Some(rig) = self.r.rigs.get_mut(&self.s.figure)
-        {
-            rig.controls(ui);
+            for pair in self.r.models.chunks(2) {
+                ui.horizontal(|ui| {
+                    for (name, model) in pair {
+                        ui.selectable_value(&mut self.s.figure, *model, name);
+                    }
+                });
+            }
+            if matches!(self.s.figure, Figure::Static(..)) {
+                ui.small("Static · local CGTrader OBJ");
+            }
+            ui.checkbox(&mut self.is_placing, "Move mannequin");
+            if self.is_placing {
+                editor::figure_controls(ui, &mut self.s.figure_position);
+            } else if let Some(rig) = self.r.rigs.get_mut(&self.s.figure) {
+                rig.controls(ui);
+            }
         }
         self.editors[self.s.is_study as usize].controls(ui);
         ui.checkbox(&mut self.s.is_optical, "Mirror + glass");
+        if self.s.is_optical {
+            material::index_control(ui, &mut self.s.demo_ior);
+        }
     }
 }
 impl eframe::App for App {
@@ -259,17 +272,33 @@ impl eframe::App for App {
                 if is_editable && self.tab == Tab::Materials {
                     editor.pick_material(ui, view, camera);
                 } else if is_editable && !self.nav.is_clean {
-                    if self.tab == Tab::Stage {
+                    let placing =
+                        self.tab == Tab::Stage && self.s.is_figure_visible && self.is_placing;
+                    if placing {
+                        let anchor = self
+                            .r
+                            .rigs
+                            .get(&self.s.figure)
+                            .map_or(glam::Vec3::Y, |r| r.position(0));
+                        moving |= editor::move_figure(
+                            ui,
+                            view,
+                            camera,
+                            &mut self.s.figure_position,
+                            anchor,
+                        );
+                    } else if self.tab == Tab::Stage {
                         moving |= editor.overlay(ui, view, camera);
                     }
                     moving |=
                         self.lights
                             .overlay(ui, view, camera, &mut self.s.lighting, &mut self.tab);
                     if self.tab == Tab::Stage
+                        && !placing
                         && self.s.is_figure_visible
                         && let Some(rig) = self.r.rigs.get_mut(&self.s.figure)
                     {
-                        moving |= rig.overlay(ui, view, camera);
+                        moving |= rig.overlay(ui, view, camera.relative_to(self.s.figure_position));
                     }
                 }
                 moving |= ctx.dragged_id().is_some() && ctx.input(|i| i.pointer.primary_down());

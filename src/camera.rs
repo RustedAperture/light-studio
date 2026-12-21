@@ -82,6 +82,10 @@ impl Camera {
         let pos = view.center() + vec2(v.dot(self.right()), -v.dot(self.up())) * scale;
         Some((pos, scale))
     }
+    pub fn relative_to(mut self, origin: Vec3) -> Self {
+        self.position -= origin;
+        self
+    }
     pub fn drag(self, delta: Vec2, scale: f32) -> Vec3 {
         self.plane(delta) / scale
     }
@@ -98,22 +102,37 @@ impl Camera {
             v.normalized()
         }
     }
-    fn fly(&mut self, look: Vec2, keys: Vec3, dt: f32) {
+    fn fly(&mut self, look: Vec2, keys: Vec3, dt: f32, speed: f32) {
         self.yaw += look.x * 0.003;
         self.pitch = (self.pitch - look.y * 0.003).clamp(-1.56, 1.56);
         let right = self.right();
         let movement = right * keys.x + Vec3::Y * keys.y + right.cross(Vec3::NEG_Y) * keys.z;
-        self.position += movement.normalize_or_zero() * dt.min(0.05) * 2.;
+        self.position += movement.normalize_or_zero() * dt.min(0.05) * speed;
     }
 }
 
-#[derive(Default)]
+pub const fn default_speed() -> f32 {
+    2.
+}
 pub struct Navigation {
+    pub speed: f32,
     pub is_looking: bool,
     pub is_clean: bool,
     pub is_locked: bool,
     name: String,
     pub views: Vec<(String, Camera)>,
+}
+impl Default for Navigation {
+    fn default() -> Self {
+        Self {
+            speed: default_speed(),
+            is_looking: false,
+            is_clean: false,
+            is_locked: false,
+            name: String::new(),
+            views: Vec::new(),
+        }
+    }
 }
 impl Navigation {
     pub fn input(&mut self, ctx: &egui::Context, view: Rect, camera: &mut Camera) -> bool {
@@ -143,7 +162,15 @@ impl Navigation {
                 key(Key::Space) - i.modifiers.ctrl as u8 as f32,
                 key(Key::W) - key(Key::S),
             );
-            camera.fly(look, keys, i.stable_dt);
+            camera.fly(look, keys, i.stable_dt, self.speed);
+            if inside {
+                let scroll = i.smooth_scroll_delta().y;
+                if camera.is_ortho {
+                    camera.height = (camera.height * (-scroll * 0.002).exp()).clamp(0.25, 16.);
+                } else {
+                    camera.fov = (camera.fov - scroll * 0.06).clamp(10., 110.);
+                }
+            }
         });
         if was_looking != self.is_looking {
             ctx.send_viewport_cmd(ViewportCommand::CursorGrab(if self.is_looking {
@@ -175,10 +202,15 @@ impl Navigation {
             }
         });
         ui.small("Hold right-click to look · WASD to fly");
-        ui.small("Space up · Ctrl down");
+        ui.small("Space up · Ctrl down · Wheel to zoom");
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 6.;
             ui.spacing_mut().slider_width = 105.;
+            ui.add(
+                egui::Slider::new(&mut self.speed, 0.1..=15.)
+                    .logarithmic(true)
+                    .text("Fly speed"),
+            );
             ui.add_enabled_ui(!self.is_locked, |ui| {
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut camera.is_ortho, false, "Perspective");
@@ -220,6 +252,11 @@ impl Navigation {
                 });
                 self.views.retain_mut(|(name, view)| {
                     ui.horizontal(|ui| {
+                        ui.add(
+                            egui::Slider::new(&mut self.speed, 0.1..=15.)
+                                .logarithmic(true)
+                                .text("Fly speed"),
+                        );
                         ui.add_enabled_ui(!self.is_locked, |ui| {
                             if ui
                                 .add_sized([102., 20.], egui::Button::new(name.as_str()).truncate())
@@ -285,10 +322,56 @@ mod tests {
             ..Default::default()
         };
         let start = c.position;
-        c.fly(Vec2::ZERO, Vec3::Z, 0.05);
+        c.fly(Vec2::ZERO, Vec3::Z, 0.05, 2.);
         assert!(c.position.distance(start + Vec3::X * 0.1) < 1e-5);
-        c.fly(Vec2::ZERO, Vec3::Y, 0.05);
-        assert!((c.position.y - start.y - 0.1).abs() < 1e-5);
+        c.fly(Vec2::ZERO, Vec3::Y, 0.05, 4.);
+        assert!((c.position.y - start.y - 0.2).abs() < 1e-5);
+    }
+    #[test]
+    fn wheel_reframes_only_over_an_unlocked_view() {
+        let view = Rect::from_min_size(pos2(180., 0.), vec2(720., 540.));
+        for (inside, locked, ortho) in [
+            (true, false, false),
+            (true, false, true),
+            (false, false, false),
+            (true, true, false),
+        ] {
+            let ctx = Context::default();
+            let mut nav = Navigation {
+                is_locked: locked,
+                ..Default::default()
+            };
+            let mut camera = Camera {
+                is_ortho: ortho,
+                ..Default::default()
+            };
+            let initial = camera;
+            let events = vec![
+                Event::PointerMoved(if inside {
+                    view.center()
+                } else {
+                    pos2(40., 50.)
+                }),
+                Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0., 5.),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: Modifiers::NONE,
+                },
+            ];
+            let _ = ctx.run_ui(
+                RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    nav.input(ui.ctx(), view, &mut camera);
+                },
+            );
+            assert_eq!(camera.position, initial.position);
+            assert_eq!(camera.height < initial.height, inside && !locked && ortho);
+            assert_eq!(camera.fov < initial.fov, inside && !locked && !ortho);
+        }
     }
     #[test]
     fn right_drag_releases_and_lock_blocks_flight() {

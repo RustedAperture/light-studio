@@ -171,7 +171,7 @@ impl Editor {
         });
         let before = self.objects.clone();
         ui.horizontal_wrapped(|ui| {
-            for kind in [Kind::Block, Kind::Sphere, Kind::Cylinder] {
+            for kind in [Kind::Block, Kind::Sphere, Kind::Cylinder, Kind::Plane] {
                 if ui.button(format!("+ {kind:?}")).clicked() {
                     self.add(kind);
                 }
@@ -209,17 +209,18 @@ impl Editor {
                         );
                     }
                 });
-                let old_height = s.size.y;
+                let old_height = 2. * s.half_height();
                 ui.small(match s.kind {
                     Kind::Block => "Width  /  Height  /  Depth",
                     Kind::Sphere => "Diameter",
                     Kind::Cylinder => "Diameter  /  Height",
+                    Kind::Plane => "Width  /  Height",
                 });
                 ui.horizontal(|ui| {
                     let dimensions = match s.kind {
                         Kind::Block => 3,
                         Kind::Sphere => 1,
-                        Kind::Cylinder => 2,
+                        Kind::Cylinder | Kind::Plane => 2,
                     };
                     for axis in 0..dimensions {
                         ui.add(
@@ -230,6 +231,19 @@ impl Editor {
                         );
                     }
                 });
+                if s.kind == Kind::Plane {
+                    ui.small("Rotation · X / Y / Z");
+                    ui.horizontal(|ui| {
+                        for i in 0..3 {
+                            ui.add(
+                                DragValue::new(&mut s.rotation[i])
+                                    .speed(1.)
+                                    .range(-180.0..=180.)
+                                    .suffix("°"),
+                            );
+                        }
+                    });
+                }
                 s.resize_from_base(old_height);
                 ui.horizontal(|ui| {
                     s.material.colour_control(ui);
@@ -287,36 +301,7 @@ impl Editor {
             && let Some((center, scale)) = camera.project(view, self.objects.items[i].center)
         {
             let s = &mut self.objects.items[i];
-            let painter = ui.painter().with_clip_rect(view);
-            let mut delta = surface.drag_delta();
-            if surface.dragged() {
-                surface.clone().on_hover_cursor(egui::CursorIcon::Grabbing);
-            }
-            for (axis, (name, color)) in AXES.into_iter().enumerate() {
-                let dir = camera.axis(axis);
-                let end = center + dir * 55.;
-                let handle = ui
-                    .interact(
-                        Rect::from_center_size(end, Vec2::splat(26.)).intersect(view),
-                        ui.id().with(("axis", axis)),
-                        Sense::drag(),
-                    )
-                    .on_hover_cursor(egui::CursorIcon::Grab);
-                if handle.dragged() {
-                    delta = Vec2::ZERO;
-                    s.center[axis] += handle.drag_delta().dot(dir) / scale;
-                }
-                painter.arrow(center, end - center, (2.5, color));
-                painter.text(
-                    end + dir * 11.,
-                    egui::Align2::CENTER_CENTER,
-                    name,
-                    egui::FontId::proportional(13.),
-                    color,
-                );
-            }
-            painter.circle_filled(center, 5., Color32::WHITE);
-            s.center += camera.drag(delta, scale);
+            translate(ui, view, camera, &mut s.center, center, scale, surface);
             s.constrain();
         }
         self.change(before, ui);
@@ -324,10 +309,135 @@ impl Editor {
     }
 }
 
+fn translate(
+    ui: &mut Ui,
+    view: Rect,
+    camera: Camera,
+    position: &mut glam::Vec3,
+    center: Pos2,
+    scale: f32,
+    surface: egui::Response,
+) {
+    let painter = ui.painter().with_clip_rect(view);
+    let mut delta = surface.drag_delta();
+    if surface.dragged() {
+        surface.clone().on_hover_cursor(egui::CursorIcon::Grabbing);
+    }
+    for (axis, (name, color)) in AXES.into_iter().enumerate() {
+        let dir = camera.axis(axis);
+        let end = center + dir * 55.;
+        let handle = ui
+            .interact(
+                Rect::from_center_size(end, Vec2::splat(26.)).intersect(view),
+                ui.id().with(("axis", axis)),
+                Sense::drag(),
+            )
+            .on_hover_cursor(egui::CursorIcon::Grab);
+        if handle.dragged() {
+            delta = Vec2::ZERO;
+            position[axis] += handle.drag_delta().dot(dir) / scale;
+        }
+        painter.arrow(center, end - center, (2.5, color));
+        painter.text(
+            end + dir * 11.,
+            egui::Align2::CENTER_CENTER,
+            name,
+            egui::FontId::proportional(13.),
+            color,
+        );
+    }
+    painter.circle_filled(center, 5., Color32::WHITE);
+    *position += camera.drag(delta, scale);
+}
+
+pub fn move_figure(
+    ui: &mut Ui,
+    view: Rect,
+    camera: Camera,
+    position: &mut glam::Vec3,
+    anchor: glam::Vec3,
+) -> bool {
+    let Some((center, scale)) = camera.project(view, *position + anchor) else {
+        return false;
+    };
+    let before = *position;
+    let surface = ui
+        .interact(
+            Rect::from_center_size(center, vec2(38., 38.)).intersect(view),
+            ui.id().with("move-figure"),
+            Sense::drag(),
+        )
+        .on_hover_cursor(egui::CursorIcon::Grab);
+    ui.painter()
+        .with_clip_rect(view)
+        .circle_stroke(center, 13., (2., Color32::WHITE));
+    translate(ui, view, camera, position, center, scale, surface);
+    before != *position
+}
+
+pub fn figure_controls(ui: &mut Ui, p: &mut glam::Vec3) {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = vec2(4., 6.);
+        ui.small("Drag the white centre or an axis tip");
+        ui.horizontal(|ui| {
+            for (i, (label, color)) in AXES.into_iter().enumerate() {
+                ui.colored_label(color, label);
+                ui.add(DragValue::new(&mut p[i]).speed(0.01).fixed_decimals(2));
+            }
+        });
+        ui.horizontal(|ui| {
+            if ui.button("Floor").clicked() {
+                p.y = 0.;
+            }
+            if ui.button("Reset position").clicked() {
+                *p = glam::Vec3::ZERO;
+            }
+        });
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use egui::{Context, Event, Modifiers, PointerButton, RawInput, pos2};
+
+    #[test]
+    fn mannequin_handle_moves_freely_or_along_a_single_axis() {
+        let camera = Camera::default();
+        let view = Rect::from_min_size(Pos2::ZERO, vec2(1000., 700.));
+        let anchor = glam::Vec3::Y;
+        let (center, scale) = camera.project(view, anchor).unwrap();
+        for (offset, expected) in [
+            (Vec2::ZERO, glam::vec3(20., 10., 0.)),
+            (vec2(55., 0.), glam::Vec3::X * 20.),
+        ] {
+            let ctx = Context::default();
+            let mut p = glam::Vec3::ZERO;
+            let start = center + offset;
+            for event in [
+                Event::PointerMoved(start),
+                Event::PointerButton {
+                    pos: start,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+                Event::PointerMoved(start + vec2(20., -10.)),
+            ] {
+                let _ = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(view),
+                        events: vec![event],
+                        ..Default::default()
+                    },
+                    |ui| {
+                        move_figure(ui, view, camera, &mut p, anchor);
+                    },
+                );
+            }
+            assert!((p * scale).distance(expected) < 1e-4, "{p:?}");
+        }
+    }
 
     #[test]
     fn viewport_drags_select_move_and_undo_once() {

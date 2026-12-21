@@ -223,6 +223,8 @@ impl LightEditor {
                     }
                     Emitter::Spot { spread, stencil } => {
                         slider(ui, "Spread", spread, 5.0..=150.0, "°");
+                        slider(ui, "Source radius", &mut lamp.radius, 0.0..=1., "");
+                        ui.small("Larger lights soften shadow edges.");
                         ui.separator();
                         if let Some(mask) = stencil {
                             ui.horizontal(|ui| {

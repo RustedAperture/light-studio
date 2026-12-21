@@ -18,6 +18,54 @@ pub const PRESETS: [Preset; 5] = [
     ("Spear", Rig::spear),
 ];
 
+#[derive(Clone, Copy)]
+struct Ring {
+    pivot: Vec3,
+    normal: Vec3,
+    radius: f32,
+}
+
+impl Ring {
+    fn project(self, camera: Camera, view: Rect) -> Vec<egui::Pos2> {
+        let (u, v) = self.normal.any_orthonormal_pair();
+        (0..=96)
+            .filter_map(|i| {
+                let (s, c) = (std::f32::consts::TAU * i as f32 / 96.).sin_cos();
+                camera
+                    .project(view, self.pivot + self.radius * (u * c + v * s))
+                    .map(|p| p.0)
+            })
+            .collect()
+    }
+
+    fn delta(self, camera: Camera, view: Rect, prev: egui::Pos2, now: egui::Pos2) -> f32 {
+        let Some((center, scale)) = camera.project(view, self.pivot) else {
+            return 0.;
+        };
+        let (_, dir) = camera.ray(view, center);
+        let n = self.normal;
+        // An edge-on ring has no stable ray-plane intersection. Drag along
+        // the projected tangent of the near side in that view.
+        if dir.dot(n).abs() * self.radius * scale < 3. {
+            let tangent = n.cross(-dir).normalize();
+            return camera.drag(now - prev, scale).dot(tangent) / self.radius;
+        }
+        let radial = |p| {
+            let (o, d) = camera.ray(view, p);
+            let t = (self.pivot - o).dot(n) / d.dot(n);
+            if t <= 0. || !t.is_finite() {
+                return Vec3::ZERO;
+            }
+            (o + d * t - self.pivot).normalize_or_zero()
+        };
+        let (a, b) = (radial(prev), radial(now));
+        if a == Vec3::ZERO || b == Vec3::ZERO {
+            return 0.;
+        }
+        n.dot(a.cross(b)).atan2(a.dot(b))
+    }
+}
+
 impl Rig {
     fn select_joint(&mut self, i: usize) {
         self.selected = i;
@@ -105,52 +153,54 @@ impl Rig {
         }
         let painter = ui.painter().with_clip_rect(view);
         let mut moving = false;
-        if let Some((center, _)) = camera.project(view, self.position(self.selected)) {
-            let radius = (view.height() * 0.075).clamp(32., 62.);
+        let pivot = self.position(self.selected);
+        if let Some((_, scale)) = camera.project(view, pivot) {
             let pointer = ui.input(|i| i.pointer.interact_pos());
-            for (axis, color) in COLORS.into_iter().enumerate() {
-                let r = radius + axis as f32 * 11.;
-                let id = ui.id().with(("pose-ring", axis));
-                let hovered = pointer.is_some_and(|p| ((p - center).length() - r).abs() < 5.5);
-                let active = ui.ctx().is_being_dragged(id);
-                let selected = self.axis == axis;
-                painter.circle_stroke(
-                    center,
-                    r,
-                    Stroke::new(if selected { 3. } else { 1.5_f32 }, color),
-                );
-                let angle = -self.angles[self.selected][axis].to_radians();
-                painter.circle_filled(
-                    center + egui::Vec2::angled(angle) * r,
-                    if selected { 5. } else { 3. },
-                    color,
-                );
-                if hovered || active {
-                    let resp = ui
-                        .interact(view, id, egui::Sense::click_and_drag())
-                        .on_hover_cursor(egui::CursorIcon::Grab);
-                    if resp.clicked() || resp.dragged() {
-                        self.axis = axis;
-                    }
-                    if resp.dragged()
-                        && let Some(p) = pointer
-                    {
-                        // The collarbone moves the shoulder during rotation. Measure
-                        // the entire drag around the point where the gesture began.
-                        let pivot = ui.data_mut(|data| {
-                            if resp.drag_started() {
-                                data.insert_temp(id, center);
-                            }
-                            data.get_temp(id).unwrap_or(center)
-                        });
-                        let now = p - pivot;
-                        let prev = now - resp.drag_delta();
-                        if now.length() > 5. && prev.length() > 5. {
-                            let diff = egui::emath::normalized_angle(prev.angle() - now.angle());
-                            self.set_angle(self.angles[self.selected][axis] + diff.to_degrees());
+            let mut nearest = 5.5;
+            let id = ui.id().with("pose-ring");
+            let mut pick = None;
+            let radius = (view.height() * 0.075).clamp(32., 62.);
+            for (axis, normal) in self.rotation_axes().into_iter().enumerate() {
+                let ring = Ring {
+                    pivot,
+                    normal,
+                    radius: (radius + axis as f32 * 11.) / scale,
+                };
+                let points = ring.project(camera, view);
+                if let Some(p) = pointer {
+                    for line in points.windows(2) {
+                        let a = line[0];
+                        let ab = line[1] - a;
+                        let t = ((p - a).dot(ab) / ab.length_sq().max(1e-8)).clamp(0., 1.);
+                        let distance = p.distance(a + ab * t);
+                        if distance < nearest {
+                            nearest = distance;
+                            pick = Some((axis, ring));
                         }
-                        moving = true;
                     }
+                }
+                painter.add(egui::Shape::line(
+                    points,
+                    Stroke::new(if self.axis == axis { 3. } else { 1.7_f32 }, COLORS[axis]),
+                ));
+            }
+            if pick.is_some() || ui.ctx().is_being_dragged(id) {
+                let response = ui
+                    .interact(view, id, egui::Sense::click_and_drag())
+                    .on_hover_cursor(egui::CursorIcon::Grab);
+                if let Some((axis, ring)) = pick
+                    && ui.input(|i| i.pointer.primary_pressed())
+                {
+                    self.axis = axis;
+                    ui.data_mut(|data| data.insert_temp(id, ring));
+                }
+                if response.dragged()
+                    && let Some(p) = pointer
+                    && let Some(ring) = ui.data(|data| data.get_temp::<Ring>(id))
+                {
+                    let angle = ring.delta(camera, view, p - response.drag_delta(), p);
+                    self.set_angle(self.angles[self.selected][self.axis] + angle.to_degrees());
+                    moving = true;
                 }
             }
         }
@@ -184,6 +234,27 @@ impl Rig {
             );
         }
         moving
+    }
+}
+
+#[test]
+fn projected_rings_follow_the_joint_and_drag_in_the_axis_plane() {
+    let view = Rect::from_min_size(egui::Pos2::ZERO, vec2(900., 600.));
+    let camera = Camera::default();
+    for mut rig in crate::models::test_rigs() {
+        rig.wave();
+        let pivot = rig.position(3);
+        let scale = camera.project(view, pivot).unwrap().1;
+        for normal in rig.rotation_axes() {
+            let ring = Ring {
+                pivot,
+                normal,
+                radius: 60. / scale,
+            };
+            let points = ring.project(camera, view);
+            let turn = ring.delta(camera, view, points[0], points[12]);
+            assert!((turn.to_degrees() - 45.).abs() < 0.1, "{normal:?}: {turn}");
+        }
     }
 }
 

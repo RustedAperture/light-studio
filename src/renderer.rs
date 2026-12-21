@@ -1,5 +1,5 @@
 use crate::lighting::{LAMP_FLOATS, MASK_PIXELS, MAX_LAMPS};
-const UNIFORM_FLOATS: usize = 48 + MAX_LAMPS * LAMP_FLOATS;
+const UNIFORM_FLOATS: usize = 52 + MAX_LAMPS * LAMP_FLOATS;
 use crate::scene::{Figure, Scene};
 use crate::shapes::Shape;
 use eframe::{egui, egui_wgpu::RenderState, wgpu::*};
@@ -49,7 +49,7 @@ impl Renderer {
             crate::models::Models::build(None, d.limits().max_storage_buffer_binding_size as usize)
                 .expect("Cannot load bundled drawing figures");
         let mannequin = Self::model_buffer(d, &models.data);
-        let shapes = buffer(48 * 16, BufferUsages::STORAGE | BufferUsages::COPY_DST);
+        let shapes = buffer(80 * 16, BufferUsages::STORAGE | BufferUsages::COPY_DST);
         Self {
             shapes,
             uploaded: Vec::new(),
@@ -242,12 +242,12 @@ impl Renderer {
             self.samples = 0;
         }
         let (extent, depth) = s.preview(size, moving);
-        let grow = shapes.len() as u64 * 48 > self.shapes.size();
+        let grow = shapes.len() as u64 * 80 > self.shapes.size();
         if self.uploaded != shapes {
             if grow {
                 self.shapes = self.gpu.device.create_buffer(&BufferDescriptor {
                     label: Some("Primitives"),
-                    size: 48 * shapes.len().next_power_of_two() as u64,
+                    size: 80 * shapes.len().next_power_of_two() as u64,
                     usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
@@ -265,10 +265,13 @@ impl Renderer {
         if grow || self.output.as_ref().is_none_or(|o| o.2 != extent) {
             self.resize(extent);
         }
-        let figure = self
-            .rigs
-            .get(&s.figure)
-            .map_or(s.base_mesh, |rig| rig.material);
+        let figure = self.rigs.get(&s.figure).map_or_else(
+            || match s.figure {
+                Figure::Static(_, i) => s.static_materials[i],
+                _ => s.base_mesh,
+            },
+            |rig| rig.material,
+        );
         if self
             .last
             .as_ref()
@@ -292,7 +295,7 @@ impl Renderer {
             self.samples as f32,
             s.is_study as u8 as f32,
             s.is_optical as u8 as f32,
-            if let Figure::Local(offset) = s.figure {
+            if let Figure::Local(offset) | Figure::Static(offset, _) = s.figure {
                 offset as f32
             } else {
                 0.
@@ -314,7 +317,11 @@ impl Renderer {
         data[40..44].copy_from_slice(&figure.record());
         data[44] = s.floor.kind();
         data[45] = figure.kind();
-        for (slot, lamp) in data[48..]
+        data[46] = s.floor.ior;
+        data[47] = figure.ior;
+        data[48..51].copy_from_slice(&s.figure_position.to_array());
+        data[51] = s.demo_ior;
+        for (slot, lamp) in data[52..]
             .as_chunks_mut::<LAMP_FLOATS>()
             .0
             .iter_mut()

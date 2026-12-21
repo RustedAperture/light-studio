@@ -20,8 +20,14 @@ pub struct Material {
     pub tint: [f32; 3],
     #[serde(default)]
     pub optical_roughness: f32,
+    #[serde(default = "glass_index")]
+    pub ior: f32,
 }
 
+pub const IOR_RANGE: std::ops::RangeInclusive<f32> = 1.0..=4.;
+pub const fn glass_index() -> f32 {
+    1.5
+}
 const fn matte() -> f32 {
     1.
 }
@@ -37,6 +43,7 @@ impl Material {
     pub const fn new(color: [f32; 3]) -> Self {
         Self {
             color,
+            ior: glass_index(),
             finish: Finish::Standard,
             roughness: matte(),
             tint: white(),
@@ -51,11 +58,13 @@ impl Material {
     }
 
     pub fn is_valid(self) -> bool {
-        self.color
-            .into_iter()
-            .chain(self.tint)
-            .chain([self.roughness, self.optical_roughness])
-            .all(|v| (0.0..=1.).contains(&v))
+        IOR_RANGE.contains(&self.ior)
+            && self
+                .color
+                .into_iter()
+                .chain(self.tint)
+                .chain([self.roughness, self.optical_roughness])
+                .all(|v| (0.0..=1.).contains(&v))
     }
 
     pub fn record(self) -> [f32; 4] {
@@ -79,7 +88,10 @@ impl Material {
             Finish::Standard => ("Base colour", &mut self.color),
             _ => ("Tint", &mut self.tint),
         };
-        ui.color_edit_button_rgb(color);
+        let mut picked = *color;
+        if ui.color_edit_button_rgb(&mut picked).changed() {
+            *color = picked;
+        }
         ui.label(label);
     }
 
@@ -98,6 +110,9 @@ impl Material {
                 }
             }
         });
+        if self.finish == Finish::Glass {
+            index_control(ui, &mut self.ior);
+        }
         let roughness = match self.finish {
             Finish::Standard => &mut self.roughness,
             _ => &mut self.optical_roughness,
@@ -117,4 +132,31 @@ impl Material {
             *self = initial;
         }
     }
+}
+
+pub fn index_control(ui: &mut Ui, ior: &mut f32) {
+    ui.label("Index of refraction");
+    ui.add(
+        egui::Slider::new(ior, IOR_RANGE)
+            .custom_parser(|text| text.trim().parse::<f64>().ok().filter(|v| v.is_finite()))
+            .fixed_decimals(3)
+            .clamping(egui::SliderClamping::Edits),
+    );
+    ui.small("Click the number to type · Water 1.333");
+}
+
+#[test]
+fn showing_glass_controls_preserves_saved_tint_and_index() {
+    let saved = Material {
+        finish: Finish::Glass,
+        tint: [0.38, 0.89, 0.98],
+        ior: 1.5204,
+        optical_roughness: 0.1123,
+        ..Material::OBJECT
+    };
+    let mut material = saved;
+    let _ = egui::Context::default().run_ui(Default::default(), |ui| {
+        material.controls(ui, Material::OBJECT)
+    });
+    assert_eq!(material, saved);
 }

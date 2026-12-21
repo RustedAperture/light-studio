@@ -10,6 +10,11 @@ pub const BUNDLED: [(&str, &[u8]); 2] = [
     ("BodyKun", include_bytes!("../assets/bodykun.lsh")),
 ];
 
+pub const STATIC: [(&str, &str); 2] = [
+    ("CG Female", "models/female.obj"),
+    ("CG Male", "models/male.obj"),
+];
+
 pub struct Models {
     pub data: Vec<u8>,
     pub rigs: HashMap<Figure, Rig>,
@@ -47,6 +52,31 @@ impl Models {
             bank.rigs.insert(figure, rig);
             bank.labels.push((name.to_owned(), figure));
         }
+        for (i, (name, path)) in STATIC.into_iter().enumerate() {
+            let offset = bank.data.len() / 16;
+            let file = match std::fs::File::open(path) {
+                Ok(file) => file,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    eprintln!("{path}: {e}");
+                    continue;
+                }
+            };
+            let records = match crate::rig::bvh::load(&mut std::io::BufReader::new(file), offset) {
+                Ok(records) => records,
+                Err(e) => {
+                    eprintln!("{path}: {e}");
+                    continue;
+                }
+            };
+            if bank.data.len() + records.len() * 16 > limit {
+                eprintln!("{name} exceeds GPU buffer limit");
+                continue;
+            }
+            bank.data.extend_from_slice(bytemuck::cast_slice(&records));
+            bank.labels
+                .push((name.into(), Figure::Static(offset as u32, i)));
+        }
         Ok(bank)
     }
 }
@@ -68,10 +98,14 @@ fn bundled_figures_reopen_with_independent_poses() {
     let saved = bank
         .labels
         .iter()
-        .map(|(name, id)| (name.clone(), bank.rigs[id].snapshot()))
+        .filter_map(|(name, id)| bank.rigs.get(id).map(|rig| (name.clone(), rig.snapshot())))
         .collect();
     let restored = Models::build(Some(&saved), 128 << 20).unwrap();
-    for (name, id) in restored.labels {
+    for (name, id) in restored
+        .labels
+        .into_iter()
+        .filter(|(_, id)| restored.rigs.contains_key(id))
+    {
         assert!(restored.rigs[&id].snapshot() == saved[&name]);
     }
     assert_ne!(saved["BodyKun"].angles, saved["BodyChan"].angles);

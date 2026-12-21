@@ -20,9 +20,14 @@ pub enum Figure {
     #[default]
     BaseMesh,
     Local(u32),
+    Static(u32, usize),
 }
 #[derive(PartialEq, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Scene {
+    #[serde(default)]
+    pub figure_position: glam::Vec3,
+    #[serde(default = "static_materials")]
+    pub static_materials: [Material; 2],
     #[serde(default = "Material::original_floor")]
     pub floor: Material,
     #[serde(default = "Material::original_figure")]
@@ -35,12 +40,19 @@ pub struct Scene {
     #[serde(skip)]
     pub figure: Figure,
     pub is_optical: bool,
+    #[serde(default = "crate::material::glass_index")]
+    pub demo_ior: f32,
     pub depth: u32,
+}
+fn static_materials() -> [Material; 2] {
+    [Material::FIGURE; 2]
 }
 impl Default for Scene {
     fn default() -> Self {
         Self {
             floor: Material::FLOOR,
+            static_materials: static_materials(),
+            figure_position: glam::Vec3::ZERO,
             base_mesh: Material::FIGURE,
             camera: Default::default(),
             is_greyscale: false,
@@ -49,6 +61,7 @@ impl Default for Scene {
             is_figure_visible: true,
             figure: Figure::BaseMesh,
             is_optical: false,
+            demo_ior: crate::material::glass_index(),
             depth: 2,
         }
     }

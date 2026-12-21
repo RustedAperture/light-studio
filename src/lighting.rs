@@ -90,6 +90,8 @@ pub enum Emitter {
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Lamp {
     pub source: Source,
+    #[serde(default)]
+    pub radius: f32,
     pub position: Vec3,
     pub target: Vec3,
     pub emitter: Emitter,
@@ -99,6 +101,7 @@ impl Lamp {
     pub fn spot() -> Self {
         Self {
             source: Source::new(1., 4300.),
+            radius: 0.095,
             position: vec3(0.70525, 1.959, 1.5),
             target: Vec3::Y,
             emitter: Emitter::Spot {
@@ -111,6 +114,7 @@ impl Lamp {
     pub fn area() -> Self {
         Self {
             source: Source::new(1., 5600.),
+            radius: 0.,
             position: vec3(-1.2, 2., 1.),
             target: Vec3::Y,
             emitter: Emitter::Area {
@@ -154,6 +158,7 @@ impl Lamp {
         let mut data = [0.; LAMP_FLOATS];
         data[0..4].copy_from_slice(&self.position.extend(spread).to_array());
         data[4..7].copy_from_slice(&(6. * self.source.emission()).to_array());
+        data[7] = self.radius;
         data[8..11].copy_from_slice(&self.axis().to_array());
         data[12..15].copy_from_slice(&right.to_array());
         data[16..19].copy_from_slice(&up.to_array());
@@ -187,7 +192,7 @@ impl Default for Lighting {
             sky: Source::new(0.16, 8700.),
             azimuth: -60.,
             elevation: 46.,
-            softness: 0.27,
+            softness: 1.2,
             lamps: vec![Lamp::spot()],
         }
     }

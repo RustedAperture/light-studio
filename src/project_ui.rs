@@ -104,6 +104,7 @@ impl App {
                 self.r.install(models);
                 self.editors = [Editor::default(), Editor::study()];
                 self.nav = Default::default();
+                self.is_placing = false;
                 self.tab = crate::Tab::Stage;
                 self.lights = Default::default();
                 self.export_message.clear();
