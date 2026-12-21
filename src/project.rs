@@ -17,7 +17,23 @@ use std::{
 
 const VERSION: u32 = 2;
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
-const CREDITS: &str = "Basic Human Female https://sketchfab.com/3d-models/basic-human-female-aa64062267dc4324a04dfdd15f2d2c42 and Basic Human Male https://sketchfab.com/3d-models/basic-human-male-598d1d1866df48f999fabadb017429d1 by DNC44 https://sketchfab.com/DNC44 under CC BY 4.0 https://creativecommons.org/licenses/by/4.0/ . Meshes triangulated, scaled and mapped to Light Study pose controls.";
+const HUMAN_CREDITS: &str = "Basic Human Female https://sketchfab.com/3d-models/basic-human-female-aa64062267dc4324a04dfdd15f2d2c42 and Basic Human Male https://sketchfab.com/3d-models/basic-human-male-598d1d1866df48f999fabadb017429d1 by DNC44 https://sketchfab.com/DNC44 under CC BY 4.0 https://creativecommons.org/licenses/by/4.0/ . Meshes triangulated, scaled and mapped to Light Study pose controls.";
+
+const BODY_CREDITS: &str = "BodyChan - BodyKun Posable Drawing Figures, supplied as CC0 1.0 https://creativecommons.org/publicdomain/zero/1.0/ . Converted to a T-pose and mapped to Light Study pose controls.";
+
+fn model_credits(rigs: &BTreeMap<String, SavedRig>) -> Option<String> {
+    let mut credits = Vec::new();
+    if rigs
+        .iter()
+        .any(|(name, rig)| matches!(name.as_str(), "Male" | "Female") && rig.human.is_some())
+    {
+        credits.push(HUMAN_CREDITS);
+    }
+    if rigs.contains_key("BodyChan") || rigs.contains_key("BodyKun") {
+        credits.push(BODY_CREDITS);
+    }
+    (!credits.is_empty()).then(|| credits.join("\n"))
+}
 
 #[derive(Serialize, Deserialize, PartialEq)]
 pub struct Project {
@@ -73,10 +89,7 @@ impl Project {
             version: VERSION,
             scene,
             active_model,
-            credits: rigs
-                .values()
-                .any(|r| r.human.is_some())
-                .then(|| CREDITS.to_owned()),
+            credits: model_credits(&rigs),
             rigs,
             stages: app.editors.each_ref().map(|e| e.shapes().to_vec()),
             views: app.nav.views.clone(),
@@ -92,7 +105,7 @@ impl Project {
         if self
             .rigs
             .keys()
-            .any(|n| !matches!(n.as_str(), "Male" | "Female"))
+            .any(|n| !crate::models::LABELS.contains(&n.as_str()))
             || self
                 .active_model
                 .as_ref()

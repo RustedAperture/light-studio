@@ -5,6 +5,8 @@ use crate::{
 use base64::{Engine, prelude::BASE64_STANDARD};
 use std::collections::{BTreeMap, HashMap};
 
+pub const LABELS: [&str; 4] = ["Female", "Male", "BodyChan", "BodyKun"];
+
 pub struct Models {
     pub data: Vec<u8>,
     pub rigs: HashMap<Figure, Rig>,
@@ -20,7 +22,7 @@ impl Models {
             labels: Vec::new(),
             errors: Vec::new(),
         };
-        for name in ["Female", "Male"] {
+        for name in LABELS {
             let state = saved.and_then(|models| models.get(name));
             if saved.is_some() && state.is_none() {
                 continue;
@@ -38,7 +40,7 @@ impl Models {
 
     fn add(&mut self, name: &str, state: Option<&SavedRig>, limit: usize) -> Result<(), String> {
         let base = format!("models/{}", name.to_lowercase());
-        let is_female = name == "Female";
+        let is_female = matches!(name, "Female" | "BodyChan");
         let offset = self.data.len() / 16;
         let asset = match state {
             Some(saved) => saved
@@ -56,6 +58,13 @@ impl Models {
         let mut rig = if let Some(bytes) = asset {
             Rig::human(&bytes, offset, is_female)?
         } else {
+            if matches!(name, "BodyChan" | "BodyKun") {
+                return if state.is_some() {
+                    Err("Missing embedded drawing figure".into())
+                } else {
+                    Ok(())
+                };
+            }
             let path = format!("{base}.obj");
             let file = match std::fs::File::open(&path) {
                 Ok(file) => file,

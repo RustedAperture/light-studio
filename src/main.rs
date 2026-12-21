@@ -187,12 +187,14 @@ impl App {
             ui.selectable_value(&mut self.s.is_study, true, " Colour study ");
         });
         ui.checkbox(&mut self.s.is_figure_visible, "Mannequin");
-        if self.s.is_figure_visible && !self.r.models.is_empty() {
-            ui.horizontal(|ui| {
-                for (name, model) in &self.r.models {
-                    ui.selectable_value(&mut self.s.figure, *model, name);
-                }
-            });
+        if self.s.is_figure_visible {
+            for pair in self.r.models.chunks(2) {
+                ui.horizontal(|ui| {
+                    for (name, model) in pair {
+                        ui.selectable_value(&mut self.s.figure, *model, name);
+                    }
+                });
+            }
         }
         for error in &self.r.import_errors {
             ui.colored_label(GOLD, error);

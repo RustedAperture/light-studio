@@ -15,7 +15,7 @@ A desktop lighting reference for 2D artists. Pose a mannequin and study how the 
 
 Projects preserve both stages, surface materials, mannequin poses and limits, lights, stencil pixels, optics, bounces, camera framing, lock, guide visibility, greyscale and named views. Undo history stays in the current session.
 
-The Basic Human meshes and credits travel with the project. Older CGTrader rigs require the matching local OBJ files. Projects have a 32 MiB limit. A failed load keeps the current scene intact.
+The Basic Human and BodyChan / BodyKun meshes and credits travel with the project. Older CGTrader rigs require the matching local OBJ files. Projects have a 32 MiB limit. A failed load keeps the current scene intact.
 
 ## Stage objects
 
@@ -78,7 +78,17 @@ Spotlights cast hard shadows. Glass refracts viewing rays. Shadows approximate t
 
 ## Local mannequins
 
-Choose **Female** or **Male** in the scene panel, or launch with `cargo run --release -- --model male`. Female appears first when available. Each figure keeps its own pose and joint limits during the session. The benchmark continues to use BaseMesh.
+Choose **Female**, **Male**, **BodyChan** or **BodyKun** in the scene panel, or launch with `cargo run --release -- --model male`. Female appears first when available. Each figure keeps its own pose and joint limits during the session. The benchmark continues to use BaseMesh.
+
+### BodyChan and BodyKun
+
+The supplied *BodyChan - BodyKun Posable Drawing Figures* file was identified by the contributor as CC0 1.0. To install both locally, run this from the project root with the path to your copy.
+
+```sh
+blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P tools/bake_humans.py -- "/path/to/BodyChan - BodyKun Posable Drawing Figures.blend"
+```
+
+Restart Light Study and start a new scene. The converter writes `models/bodychan.lsh` and `models/bodykun.lsh`. It maps the deform bones and skin weights to the 15 pose controls and two collarbones, straightens the arms into a T-pose and blends the segmented waist and hip seams. Fingers and toes follow their hands and feet. Blender’s IK controls and scripts stay in the source file.
 
 ### Basic Human
 
