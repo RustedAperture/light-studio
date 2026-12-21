@@ -76,6 +76,8 @@ On Windows, install stable Rust with the Visual Studio C++ build tools and a cur
 
 Scroll down to **Rendering** in any tab and toggle **Hardware ray tracing**. Switching restarts sample accumulation and keeps the scene and camera intact. The choice stays active across projects until you quit. Each launch starts in compute mode unless you pass `--ray-query` for a capture or benchmark.
 
+**Show FPS** displays the viewport frame rate beside the sample count or Preview label. It starts off each launch. At 128 samples the renderer stops and the counter keeps the last active reading. Hide guides hides both counters.
+
 Hardware ray tracing uses experimental Vulkan ray queries for mannequin triangles. The other shapes use the same analytic intersections in both modes. The toggle is disabled if the current GPU or driver lacks support. The full-screen benchmark exits automatically.
 
 New scenes start with BodyChan in a T-pose. Choose BodyKun in **Stage** or launch with `--model bodykun`. Add `--t-pose` to the capture command for the initial pose.
@@ -86,7 +88,9 @@ Dragging uses half resolution per axis and one diffuse bounce unless disabled. R
 
 On a **Standard** floor, glass mannequins, spheres, cylinders and blocks can focus sunlight and local lights into bright patterns called caustics. Light can pass through multiple solids, even with diffuse bounces off. Each crossing uses the refractive indices on both sides. In overlapping volumes, the last solid entered takes priority until the ray leaves it.
 
-Caustics cover the central 12 × 12 units of floor. Elsewhere, glass shadows use a straight-line approximation. The renderer traces up to 18 steps per path and uses fewer rays during motion. Very thin gaps, coincident faces and open meshes can give inaccurate results.
+Choose **Rendering → Floor caustics area** to change the square centred on the floor origin. Projects save this size. New and older projects default to 12 × 12 units. Outside the square, glass shadows use a straight-line approximation.
+
+Each size preserves 128 grid cells per unit. Doubling the side length from 12 to 24 increases grid memory from about 27 to 108 MiB. The grid is allocated only for solid glass over a Standard floor. Smaller areas reduce memory use and the work of clearing the grid each frame. The renderer traces up to 18 steps per path and uses fewer rays during motion. Very thin gaps, coincident faces and open meshes can give inaccurate results.
 
 ## Mannequins
 

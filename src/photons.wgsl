@@ -1,12 +1,11 @@
-const CELLS_PER_UNIT=f32(GRID_WIDTH)/12.;
 // Offset both passes together to prevent a fixed grid in close-up views.
 fn floor_grid(p:vec2f)->vec2f{
     let jitter=fract(cfg.sample_id*vec2f(.75487767,.56984029))-.5;
-    return (p+6.)*CELLS_PER_UNIT+jitter;
+    return p*CELLS_PER_UNIT+cfg.grid_width*.5+jitter;
 }
 @group(0) @binding(8) var<storage,read_write> flux:array<atomic<u32>>;
 fn cell(p:vec2u)->vec3f{
-    let i=3u*(p.y*GRID_WIDTH+p.x);
+    let i=3u*(p.y*u32(cfg.grid_width)+p.x);
     return vec3f(f32(atomicLoad(&flux[i])),f32(atomicLoad(&flux[i+1u])),f32(atomicLoad(&flux[i+2u])))/65536.;
 }
 fn floor_flux(p:vec2f)->vec3f{
@@ -111,9 +110,9 @@ fn photons(@builtin(global_invocation_id) id:vec3u){
         first=false;
         if object_id==1u{
             let grid=floor_grid(p.xz);
-            if any(grid<vec2f(0.)) || any(grid>=vec2f(f32(GRID_WIDTH))){return;}
+            if any(grid<vec2f(0.)) || any(grid>=vec2f(cfg.grid_width)){return;}
             let xy=vec2u(grid);
-            let j=3u*(xy.y*GRID_WIDTH+xy.x);
+            let j=3u*(xy.y*u32(cfg.grid_width)+xy.x);
             let value=vec3u(min(power*65536.,vec3f(16777216.)));
             atomicAdd(&flux[j],value.r);
             atomicAdd(&flux[j+1u],value.g);

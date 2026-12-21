@@ -156,6 +156,7 @@ impl Project {
             (0.0..=5.).contains(&s.intensity) && (2000.0..=12000.).contains(&s.kelvin)
         };
         if self.scene.depth > 8
+            || !crate::scene::CAUSTIC_SIZES.contains(&self.scene.caustic_size)
             || l.lamps.len() > MAX_LAMPS
             || !valid(l.sun)
             || !valid(l.sky)
@@ -345,7 +346,8 @@ mod tests {
             ior: 1.333,
             ..Material::OBJECT
         };
-        for depth in [6, 0] {
+        for (depth, size) in [(6, 2), (0, 24)] {
+            project.scene.caustic_size = size;
             project.scene.depth = depth;
             project.write(&path).unwrap();
             assert!(Project::read(&path).unwrap() == project);
@@ -362,6 +364,7 @@ mod tests {
         let mut value = serde_json::to_value(example()).unwrap();
         value["version"] = 1.into();
         let scene = value["scene"].as_object_mut().unwrap();
+        scene.remove("caustic_size");
         scene.remove("floor");
         scene.remove("base_mesh");
         value["rigs"]["BodyChan"]
@@ -377,6 +380,7 @@ mod tests {
             restored.stages[1][0].material,
             Material::new([0.5, 0.2, 0.1])
         );
+        assert_eq!(restored.scene.caustic_size, 12);
         assert_eq!(restored.scene.floor.record(), [0.46, 0.48, 0.52, 1.]);
         assert_eq!(
             restored.rigs["BodyChan"].pose.material.record(),
@@ -427,6 +431,8 @@ mod tests {
             ),
             ("/views/0/1/fov", serde_json::json!(0)),
             ("/scene/depth", serde_json::json!(15)),
+            ("/scene/caustic_size", serde_json::json!(0)),
+            ("/scene/caustic_size", serde_json::json!(25)),
             ("/fly_speed", serde_json::json!(0)),
             ("/scene/lighting/lamps/0/radius", serde_json::json!(-1)),
             ("/stages/0/0/ior", serde_json::json!(0.0)),

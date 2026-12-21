@@ -20,6 +20,12 @@ pub enum Figure {
     Local(u32),
     Static(u32),
 }
+pub const CAUSTIC_SIZES: [u32; 7] = [2, 4, 8, 12, 16, 20, 24];
+
+fn default_caustic_size() -> u32 {
+    12
+}
+
 pub const MAX_FIGURES: usize = 8;
 
 #[derive(PartialEq, Clone, serde::Serialize, serde::Deserialize)]
@@ -71,6 +77,8 @@ pub struct Scene {
     pub is_optical: bool,
     #[serde(default = "crate::material::glass_index")]
     pub demo_ior: f32,
+    #[serde(default = "default_caustic_size")]
+    pub caustic_size: u32,
     pub depth: u32,
 }
 fn static_materials() -> [Material; 2] {
@@ -91,6 +99,7 @@ impl Default for Scene {
             figures: Vec::new(),
             is_optical: false,
             demo_ior: crate::material::glass_index(),
+            caustic_size: default_caustic_size(),
             depth: 2,
         }
     }

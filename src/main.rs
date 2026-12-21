@@ -27,7 +27,46 @@ enum Tab {
     Materials,
 }
 
+#[derive(Default)]
+struct FrameRate {
+    start: Option<(u64, f64)>,
+    fps: Option<u32>,
+}
+
+impl FrameRate {
+    fn update(&mut self, frame: u64, time: f64, is_complete: bool) {
+        let (first, start) = *self.start.get_or_insert((frame, time));
+        let elapsed = time - start;
+        let is_first_reading = is_complete && self.fps.is_none() && elapsed > 0.;
+        if (elapsed >= 0.25 || is_first_reading) && frame > first {
+            self.fps = Some(((frame - first) as f64 / elapsed).round() as u32);
+            self.start = Some((frame, time));
+        }
+        if is_complete {
+            // Keep the last active reading without counting time spent idle.
+            self.start = None;
+        }
+    }
+}
+
+#[test]
+fn frame_rate_excludes_idle_time_and_extra_ui_passes() {
+    let mut rate = FrameRate::default();
+    rate.update(10, 1., false);
+    rate.update(10, 1., false);
+    rate.update(25, 1.25, false);
+    assert_eq!(rate.fps, Some(60));
+    rate.update(26, 1.27, true);
+    rate.update(27, 10., true);
+    assert_eq!(rate.fps, Some(60));
+    rate.update(28, 20., false);
+    rate.update(43, 20.5, true);
+    assert_eq!(rate.fps, Some(30));
+}
+
 struct App {
+    is_fps_visible: bool,
+    frame_rate: FrameRate,
     selected: usize,
     history: history::History,
     is_placing: bool,
@@ -107,6 +146,8 @@ fn main() -> eframe::Result {
             }
             s.figures.push(figure);
             let mut app = App {
+                is_fps_visible: false,
+                frame_rate: Default::default(),
                 selected: 0,
                 history: Default::default(),
                 is_placing: false,
@@ -184,7 +225,13 @@ impl App {
             ui.small(&self.export_message);
         }
         ui.separator();
-        ui.strong("Rendering");
+        ui.horizontal(|ui| {
+            ui.strong("Rendering");
+            ui.checkbox(&mut self.is_fps_visible, "Show FPS")
+                .on_hover_text(
+                    "Viewport FPS beside the samples. Keeps the last reading when rendering stops.",
+                );
+        });
         let mut is_hardware = self.r.is_hardware_enabled();
         if ui
             .add_enabled(
@@ -201,6 +248,20 @@ impl App {
         if !self.r.is_hardware_available() {
             ui.small("Vulkan ray queries unavailable. Using compute.");
         }
+        ui.label("Floor caustics area");
+        let area_label = |size| {
+            let mib = renderer::caustic_bytes(size) as f64 / 1_048_576.;
+            format!("{size} × {size} units   ·   {mib:.1} MiB")
+        };
+        egui::ComboBox::from_id_salt("caustic_size")
+            .selected_text(area_label(self.s.caustic_size))
+            .width(ui.available_width())
+            .show_ui(ui, |ui| {
+                for size in scene::CAUSTIC_SIZES {
+                    ui.selectable_value(&mut self.s.caustic_size, size, area_label(size));
+                }
+            });
+        ui.small("Centred on the floor origin. Larger areas use more GPU memory.");
         ui.label("Diffuse bounces");
         ui.add(egui::Slider::new(&mut self.s.depth, 0..=8));
         ui.small("0 keeps reflections and glass");
@@ -321,23 +382,41 @@ impl eframe::App for App {
                         Color32::WHITE,
                     ),
                 );
+                self.frame_rate.update(
+                    ctx.cumulative_frame_nr(),
+                    ctx.input(|i| i.time),
+                    self.r.samples == 128,
+                );
                 if !self.nav.is_clean {
-                    let label = if moving {
+                    let mut label = if moving {
                         "Preview".into()
                     } else {
                         format!("{} / 128 samples", self.r.samples)
                     };
+                    if self.is_fps_visible {
+                        let fps = self
+                            .frame_rate
+                            .fps
+                            .map_or_else(|| "–".into(), |v| v.to_string());
+                        label.push_str(&format!("    ·    {fps} FPS"));
+                    }
+                    let layout =
+                        |s| p.layout_no_wrap(s, egui::FontId::proportional(14.), Color32::WHITE);
+                    let mut text = layout(format!(
+                        "Hold right-click to look · WASD to fly    /    {label}"
+                    ));
+                    if text.size().x + 60. > view.width() {
+                        text = layout(label);
+                    }
                     let foot = view.left_bottom() + vec2(18., -46.);
                     p.rect_filled(
-                        egui::Rect::from_min_size(foot, vec2(390., 30.)),
+                        egui::Rect::from_min_size(foot, vec2(text.size().x + 24., 30.)),
                         6.,
                         Color32::from_black_alpha(175),
                     );
-                    p.text(
-                        foot + vec2(12., 15.),
-                        egui::Align2::LEFT_CENTER,
-                        format!("Hold right-click to look · WASD to fly    /    {label}"),
-                        egui::FontId::proportional(14.),
+                    p.galley(
+                        foot + vec2(12., (30. - text.size().y) * 0.5),
+                        text,
                         Color32::WHITE,
                     );
                 }

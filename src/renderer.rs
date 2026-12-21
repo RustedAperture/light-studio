@@ -1,10 +1,21 @@
 use crate::lighting::{LAMP_FLOATS, MASK_PIXELS, MAX_LAMPS};
-const FLUX_WIDTH: u64 = 1536;
 const FIGURE_START: usize = 44 + MAX_LAMPS * LAMP_FLOATS;
 const UNIFORM_FLOATS: usize = FIGURE_START + 12 * crate::scene::MAX_FIGURES;
 use crate::scene::{Figure, Scene};
 use crate::shapes::Shape;
 use eframe::{egui, egui_wgpu::RenderState, wgpu::*};
+
+const CELLS_PER_UNIT: u32 = 128;
+
+fn grid_width(size: u32) -> u32 {
+    // One guard cell per edge for jittered bilinear reads.
+    size * CELLS_PER_UNIT + 2
+}
+
+pub fn caustic_bytes(size: u32) -> u64 {
+    u64::from(grid_width(size)).pow(2) * 12
+}
+
 struct Pipelines {
     main: ComputePipeline,
     caustics: ComputePipeline,
@@ -21,7 +32,7 @@ impl Pipelines {
             label: Some("Lighting"),
             source: ShaderSource::Wgsl(
                 format!(
-                    "{}\nconst GRID_WIDTH:u32={FLUX_WIDTH}u;\n{}\n{}",
+                    "{}\nconst CELLS_PER_UNIT:f32={CELLS_PER_UNIT}.;\n{}\n{}",
                     mesh,
                     include_str!("study.wgsl"),
                     include_str!("photons.wgsl")
@@ -99,7 +110,7 @@ impl Renderer {
             pipelines: Pipelines::new(d, is_hardware && hardware.is_some()),
             alternate: None,
             flux: buffer(
-                FLUX_WIDTH * FLUX_WIDTH * 12,
+                caustic_bytes(0),
                 BufferUsages::STORAGE | BufferUsages::COPY_DST,
             ),
             photon_group: None,
@@ -460,7 +471,31 @@ impl Renderer {
             self.uploaded.extend_from_slice(shapes);
             self.samples = 0;
         }
-        if grow || self.output.as_ref().is_none_or(|o| o.2 != extent) {
+        let glass = shapes
+            .iter()
+            .filter(|shape| {
+                shape.kind != crate::shapes::Kind::Plane
+                    && shape.material.finish == crate::material::Finish::Glass
+            })
+            .count()
+            + usize::from(s.is_optical)
+            + glass_figures;
+        let size_units = if glass > 0 && s.floor.finish == crate::material::Finish::Standard {
+            s.caustic_size
+        } else {
+            0
+        };
+        let bytes = caustic_bytes(size_units);
+        let is_grid_changed = bytes != self.flux.size();
+        if is_grid_changed {
+            self.flux = self.gpu.device.create_buffer(&BufferDescriptor {
+                label: Some("Floor caustics"),
+                size: bytes,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+        }
+        if grow || is_grid_changed || self.output.as_ref().is_none_or(|o| o.2 != extent) {
             self.resize(extent);
         }
         if self
@@ -501,17 +536,9 @@ impl Renderer {
         data[36..40].copy_from_slice(&s.floor.record());
         data[40] = s.floor.kind();
         data[41] = s.floor.ior;
-        let glass = shapes
-            .iter()
-            .filter(|shape| {
-                shape.kind != crate::shapes::Kind::Plane
-                    && shape.material.finish == crate::material::Finish::Glass
-            })
-            .count()
-            + usize::from(s.is_optical)
-            + glass_figures;
         let rays = if moving { 32768u32 } else { 131072 };
-        if glass > 0 && s.floor.finish == crate::material::Finish::Standard {
+        if size_units > 0 {
+            data[35] = grid_width(size_units) as f32;
             data[42] = rays as f32;
             data[43] = glass as f32;
         }

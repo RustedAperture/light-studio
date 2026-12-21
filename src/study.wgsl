@@ -7,7 +7,7 @@ struct Settings {
     lamp_count:f32, depth: f32, sample_id: f32, pose: f32,
     optics: f32, demo_ior: f32, count:f32, figure_count:f32,
     camera:vec4f, forward:vec4f, right:vec4f, up:vec4f,
-    sun:vec4f, sun_direction:vec4f, sky:vec4f,
+    sun:vec4f, sun_direction:vec4f, sky:vec3f, grid_width:f32,
     floor_surface:vec4f, finishes:vec4f,
     lamps:array<Lamp,8>, figures:array<Figure,8>,
 }
@@ -318,7 +318,7 @@ fn sample_lamp(lamp:Lamp)->vec3f{
 var<private> receiver:bool;
 fn lighting(p:vec3f,n:vec3f,view:vec3f,h:Hit,eta:f32)->vec3f{
     var l=vec3f(0.);
-    receiver=object_id==1u && cfg.finishes.z>0. && all(abs(p.xz)<vec2f(5.98));
+    receiver=object_id==1u && cfg.finishes.z>0. && all(abs(p.xz)*CELLS_PER_UNIT<vec2f(cfg.grid_width*.5-1.));
     if receiver {l+=floor_flux(p.xz)*h.surface.rgb;}
     if any(cfg.sun.rgb>vec3f(0.)){
         let sun=sunlight();
