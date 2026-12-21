@@ -8,6 +8,15 @@ const COLORS: [Color32; 3] = [
 ];
 const AXES: [&str; 3] = ["X", "Y", "Z"];
 
+type Preset = (&'static str, fn(&mut Rig));
+pub const PRESETS: [Preset; 5] = [
+    ("T-pose", Rig::raised_arms),
+    ("Wave", Rig::wave),
+    ("Seated", Rig::seated),
+    ("Balance", Rig::balance),
+    ("Spear", Rig::spear),
+];
+
 impl Rig {
     fn select_joint(&mut self, i: usize) {
         self.selected = i;
@@ -18,12 +27,12 @@ impl Rig {
         };
     }
     pub fn raised_arms(&mut self) {
-        self.angles.fill(Vec3::ZERO);
+        self.reset_pose();
         self.angles[3].z = 80.;
         self.angles[9].z = -80.;
     }
     pub fn wave(&mut self) {
-        self.angles.fill(Vec3::ZERO);
+        self.reset_pose();
         self.angles[3] = Vec3::new(-20., 65., 77.);
         self.angles[4].x = -94.;
         self.angles[9].z = -18.;
@@ -33,6 +42,13 @@ impl Rig {
         self.angles[2].z = -8.;
     }
     pub fn controls(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            for (name, apply) in PRESETS {
+                if ui.button(name).clicked() {
+                    apply(self);
+                }
+            }
+        });
         ui.checkbox(&mut self.editing, "Pose joints");
         if !self.editing {
             return;
@@ -82,15 +98,7 @@ impl Rig {
                 self.angles[self.selected] = Vec3::ZERO;
             }
             if ui.button("Reset pose").clicked() {
-                self.angles.fill(Vec3::ZERO);
-            }
-        });
-        ui.horizontal(|ui| {
-            if ui.button("T-pose").clicked() {
-                self.raised_arms();
-            }
-            if ui.button("Wave").clicked() {
-                self.wave();
+                self.reset_pose();
             }
         });
         ui.small("Select a dot, then drag a coloured ring.");

@@ -18,7 +18,7 @@ cargo run --release -- --direct --capture direct.png
 cargo run --release -- --benchmark
 ```
 
-Without local files, **BaseMesh** is selected and uses the source proportions. Select **Procedural** for the original 40% crown-to-hip and 60% hip-to-sole mannequin. Add `--t-pose` to the capture command for the initial pose.
+Only installed local mannequins appear in the picker. If neither is installed, the bundled BaseMesh appears automatically. Add `--t-pose` to the capture command for the initial pose.
 
 Capture mode opens the posed study with optics enabled, saves the window after 128 samples and exits. Add `--mask path.png` to include a mask. Black blocks light and white transmits it. Masks are resampled to 256 × 256 using luminance.
 
@@ -34,9 +34,15 @@ Choose **Female** or **Male** in the scene panel, or launch with `cargo run --re
 
 ### Pose a local mannequin
 
+Choose **T-pose**, **Wave**, **Seated**, **Balance** or **Spear** in the scene panel. Selecting a preset replaces the current pose. For repeatable captures, use e.g. `cargo run --release -- --model female --balance --capture balance.png`. The other study flags are `--seated` and `--spear`.
+
+- **Seated** checks the bent legs, the elbow resting on the raised knee and the hand near the cheek. No seat prop is included.
+- [**Balance**](https://www.posemaniacs.com/tools/viewer/poses/01HQDFKPCBXQWMN63S1VQMQVK1) checks the palms, overhead shoulder and raised knee.
+- [**Spear**](https://www.posemaniacs.com/tools/viewer/poses/01HM418K96514ZRAKKEJQN7NFP) checks the staggered stance and raised arms. Hands have fixed fingers and there is no spear prop.
+
 1. Turn on **Pose joints** and select a dot or choose a joint by name.
-2. Drag the red X, green Y or blue Z ring around the joint. Use the matching slider for precise angles.
-3. Try **Wave** or **T-pose**. Use **Reset joint** for one joint or **Reset pose** to return to the supplied stance.
+2. Drag the red X, green Y or blue Z ring around the joint. Use the matching slider for precise angles. The elbow’s Y control turns the palm around the forearm axis.
+3. Use **Reset joint** for one joint or **Reset pose** to return to the supplied stance.
 4. Turn off **Pose joints** to hide the handles while keeping the pose.
 
 The rig fits these two OBJ models at load time. Each mannequin has 15 editable joints. Both collarbones follow arm movement automatically. Joint limits are approximate. Re-enabling limits preserves existing angles and lets you move back into range. Extreme rotations can pinch the mesh, and feet can pass through the floor. There is no collision detection or pose saving yet.

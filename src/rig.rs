@@ -27,11 +27,13 @@ pub struct Rig {
     pub selected: usize,
     pub axis: usize,
     pub editing: bool,
-    shoulders: Shoulders,
+    surface: JointSurface,
     original: Vec<Record>,
     posed: Vec<Record>,
     offset: usize,
     applied: [Vec3; N],
+    translation: Vec3,
+    applied_translation: Vec3,
 }
 
 fn blend(x: f32, center: f32, width: f32) -> f32 {
@@ -46,7 +48,7 @@ impl Rig {
                 vec3(0., 1.843, -0.033),
                 vec3(0.174, 1.731, -0.045),
                 vec3(0.218, 1.39, -0.073),
-                vec3(0.27, 1.15, -0.01),
+                vec3(0.275, 1.14, -0.008),
                 vec3(0.095, 1.175, -0.02),
                 vec3(0.092, 0.63, -0.034),
                 vec3(0.065, 0.12, -0.052),
@@ -56,7 +58,7 @@ impl Rig {
                 vec3(0., 1.825, -0.018),
                 vec3(0.235, 1.675, -0.055),
                 vec3(0.29, 1.33, -0.09),
-                vec3(0.325, 1.1, -0.03),
+                vec3(0.328, 1.08, -0.025),
                 vec3(0.111, 1.095, -0.02),
                 vec3(0.132, 0.59, -0.035),
                 vec3(0.164, 0.12, -0.075),
@@ -85,9 +87,9 @@ impl Rig {
                 i += 2;
             }
         }
-        let shoulders = Shoulders::new(&mut records, elbow.y, female);
+        let surface = JointSurface::new(&mut records, elbow.y, female);
         Self {
-            shoulders,
+            surface,
             pivots,
             angles: [Vec3::ZERO; N],
             limits: true,
@@ -98,6 +100,174 @@ impl Rig {
             original: records,
             offset,
             applied: [Vec3::ZERO; N],
+            translation: Vec3::ZERO,
+            applied_translation: Vec3::ZERO,
+        }
+    }
+    pub fn reset_pose(&mut self) {
+        self.translation = Vec3::ZERO;
+        self.angles.fill(Vec3::ZERO);
+    }
+    pub fn seated(&mut self) {
+        let (hip, angles) = if self.surface.is_female {
+            (
+                vec3(0.158, 0.7739, -0.3718),
+                [
+                    vec3(-4.5, -57.0, 0.0),
+                    vec3(19.1, 34.4, -27.6),
+                    vec3(-25.1, 1.3, 9.4),
+                    vec3(-51.0, -80.0, -15.0),
+                    vec3(-8.4, 18.4, 0.0),
+                    vec3(-5.5, -10.5, 20.6),
+                    vec3(-67.9, -15.3, -15.0),
+                    vec3(62.6, 0.0, 0.0),
+                    vec3(-14.3, 2.6, -2.2),
+                    vec3(-76.0, 80.0, 5.0),
+                    vec3(-129.8, 47.1, 0.0),
+                    vec3(-14.8, -3.8, -47.3),
+                    vec3(-128.0, -41.4, -15.7),
+                    vec3(111.8, 0.0, 0.0),
+                    vec3(9.6, -20.0, -20.0),
+                ],
+            )
+        } else {
+            (
+                vec3(0.189, 0.7761, -0.3721),
+                [
+                    vec3(0.0, -54.5, 0.0),
+                    vec3(21.8, 22.6, -28.2),
+                    vec3(-23.9, 1.7, 27.4),
+                    vec3(-53.4, -80.0, -15.0),
+                    vec3(-14.1, 9.1, 0.0),
+                    vec3(5.8, -4.2, 28.4),
+                    vec3(-69.2, -3.4, -15.0),
+                    vec3(59.4, 0.0, 0.0),
+                    vec3(9.8, -20.0, 12.2),
+                    vec3(-65.3, 80.0, 15.0),
+                    vec3(-125.9, 57.3, 0.0),
+                    vec3(-6.2, 0.4, -20.7),
+                    vec3(-128.0, -45.0, -1.9),
+                    vec3(102.4, 0.0, 0.0),
+                    vec3(20.6, -20.0, -20.0),
+                ],
+            )
+        };
+        self.place_pose(hip, angles);
+    }
+    pub fn balance(&mut self) {
+        let (hip, angles) = if self.surface.is_female {
+            (
+                vec3(-0.3055, 1.0918, 0.0791),
+                [
+                    vec3(0.0, 34.1, 0.0),
+                    vec3(-25.0, -39.9, -35.0),
+                    vec3(50.0, 45.3, 3.5),
+                    vec3(-3.7, 14.7, 72.5),
+                    vec3(-12.3, 87.8, 0.0),
+                    vec3(-9.5, 1.5, -69.8),
+                    vec3(-95.1, 38.5, 47.0),
+                    vec3(142.7, 0.0, 0.0),
+                    vec3(29.6, -20.0, -9.8),
+                    vec3(-34.6, -19.6, -149.1),
+                    vec3(-39.1, -80.8, 0.0),
+                    vec3(-0.4, -0.4, 58.4),
+                    vec3(4.3, -41.9, 12.8),
+                    vec3(0.0, 0.0, 0.0),
+                    vec3(-30.0, -20.0, -14.4),
+                ],
+            )
+        } else {
+            (
+                vec3(-0.2766, 1.0211, 0.0662),
+                [
+                    vec3(0.0, 36.8, 0.0),
+                    vec3(-25.0, -42.6, -34.6),
+                    vec3(50.0, 38.6, 8.5),
+                    vec3(-21.0, 18.0, 52.0),
+                    vec3(-12.0, 88.0, 0.0),
+                    vec3(-13.0, 4.0, -67.0),
+                    vec3(-106.7, 43.3, 31.6),
+                    vec3(143.1, 0.0, 0.0),
+                    vec3(25.3, -20.0, -20.0),
+                    vec3(-47.3, -51.1, -159.9),
+                    vec3(-16.7, -82.0, 0.0),
+                    vec3(-16.4, 10.1, 46.6),
+                    vec3(3.2, -45.0, 15.0),
+                    vec3(9.1, 0.0, 0.0),
+                    vec3(-21.7, -20.0, -8.9),
+                ],
+            )
+        };
+        self.place_pose(hip, angles);
+    }
+    pub fn spear(&mut self) {
+        let (hip, angles) = if self.surface.is_female {
+            (
+                vec3(-0.0967, 0.8137, -0.4726),
+                [
+                    vec3(0.0, 43.2, 0.0),
+                    vec3(11.2, -8.7, -0.7),
+                    vec3(-7.2, -25.3, 7.7),
+                    vec3(-14.0, 43.1, 165.0),
+                    vec3(-35.3, 34.6, 0.0),
+                    vec3(-12.8, -0.4, 6.9),
+                    vec3(-72.6, 19.0, 16.8),
+                    vec3(83.7, 0.0, 0.0),
+                    vec3(-30.0, 20.0, 9.2),
+                    vec3(-65.1, -40.1, -37.0),
+                    vec3(-74.8, -41.9, 0.0),
+                    vec3(-13.2, 0.4, -13.1),
+                    vec3(-43.5, -41.8, -49.5),
+                    vec3(21.3, 0.0, 0.0),
+                    vec3(17.1, -19.6, 10.8),
+                ],
+            )
+        } else {
+            (
+                vec3(-0.0846, 0.7918, -0.2823),
+                [
+                    vec3(0.0, 47.1, 0.0),
+                    vec3(11.5, -6.9, -2.2),
+                    vec3(-12.0, -32.0, 12.0),
+                    vec3(14.6, 51.3, 152.5),
+                    vec3(-62.5, 30.1, 0.0),
+                    vec3(-8.7, 0.3, -2.2),
+                    vec3(-44.5, 42.3, 47.7),
+                    vec3(90.2, 0.0, 0.0),
+                    vec3(-29.2, 20.0, -14.8),
+                    vec3(-63.0, -37.7, -28.2),
+                    vec3(-89.5, -42.4, 0.0),
+                    vec3(-22.9, 1.7, 34.4),
+                    vec3(-47.5, -45.0, -52.2),
+                    vec3(33.8, 0.0, 0.0),
+                    vec3(30.0, -20.0, 16.2),
+                ],
+            )
+        };
+        self.place_pose(hip, angles);
+    }
+    fn place_pose(&mut self, hip: Vec3, angles: [Vec3; N]) {
+        self.translation = hip - self.pivots[0];
+        self.angles = angles;
+        // Each OBJ has a different heel height. Ground the preset once, then allow free edits.
+        let bones = self.transforms();
+        let mut bottom = f32::INFINITY;
+        let mut k = 0;
+        while k < self.original.len() {
+            let count = self.original[k + 1][3] as usize;
+            k += 2;
+            for _ in 0..count * 3 {
+                let joint = self.original[k][3] as usize;
+                if matches!(joint, 8 | 14) {
+                    let p = Vec3::from_slice(&self.original[k]);
+                    let (point, _) = bones[joint].deform(p, Vec3::ZERO, self.original[k + 1][3]);
+                    bottom = bottom.min(point.y);
+                }
+                k += 2;
+            }
+        }
+        if bottom.is_finite() {
+            self.translation.y -= bottom;
         }
     }
     pub fn range(&self) -> (f32, f32) {
@@ -105,13 +275,13 @@ impl Rig {
             return (-180., 180.);
         }
         let [(x1, x2), (y1, y2), (z1, z2)] = match self.selected {
-            0 => [(0., 0.), (-180., 180.), (0., 0.)],
+            0 => [(-25., 25.), (-180., 180.), (0., 0.)],
             1 => [(-25., 55.), (-50., 50.), (-35., 35.)],
             2 => [(-50., 50.), (-80., 80.), (-40., 40.)],
             3 | 9 => [(-165., 55.), (-80., 80.), (-15., 165.)],
-            4 | 10 => [(-145., 0.), (-80., 80.), (0., 0.)],
-            5 | 11 => [(-70., 70.), (-25., 25.), (-40., 40.)],
-            6 | 12 => [(-110., 30.), (-45., 45.), (-15., 55.)],
+            4 | 10 => [(-145., 0.), (-90., 90.), (0., 0.)],
+            5 | 11 => [(-25., 25.), (-20., 20.), (-75., 75.)],
+            6 | 12 => [(-130., 30.), (-45., 45.), (-15., 55.)],
             7 | 13 => [(0., 145.), (0., 0.), (0., 0.)],
             _ => [(-30., 45.), (-20., 20.), (-20., 20.)],
         };
@@ -131,9 +301,13 @@ impl Rig {
         let mut out = [Bone::default(); N];
         for i in 0..N {
             let a = self.angles[i] * std::f32::consts::PI / 180.;
-            let q = Quat::from_euler(EulerRot::ZXY, a.z, a.x, a.y);
+            let mut q = Quat::from_euler(EulerRot::ZXY, a.z, a.x, a.y);
             let pivot = self.pivots[i];
-            let parent = out[PARENT[i]].world;
+            let parent = if i == 0 {
+                Affine3A::from_translation(self.translation)
+            } else {
+                out[PARENT[i]].world
+            };
             let mut bone = Bone {
                 pivot,
                 rotation: q,
@@ -150,6 +324,14 @@ impl Rig {
                 bone.twist = Quat::from_rotation_y(a.y);
                 bone.rotation = bone.clavicle.inverse() * q * bone.twist.inverse();
             }
+            if matches!(i, 4 | 10) {
+                // Twist down the forearm axis so the wrist stays fixed when turning the palm.
+                let axis = pivot - self.pivots[i + 1];
+                bone.forearm_span = axis.y - 0.05;
+                bone.twist = Quat::from_axis_angle(axis.normalize(), a.y);
+                bone.rotation = Quat::from_rotation_z(a.z) * Quat::from_rotation_x(a.x);
+                q = bone.rotation * bone.twist;
+            }
             let moved = bone.root + bone.clavicle * (pivot - bone.root);
             bone.world = parent * Affine3A::from_rotation_translation(q, moved - q * pivot);
             out[i] = bone;
@@ -160,14 +342,15 @@ impl Rig {
         self.transforms()[i].world.transform_point3(self.pivots[i])
     }
     pub fn update(&mut self) -> Option<&[Record]> {
-        if self.applied == self.angles {
+        if self.applied == self.angles && self.applied_translation == self.translation {
             return None;
         }
         let transforms = self.transforms();
-        self.shoulders
+        self.surface
             .pose(&self.original, &mut self.posed, &transforms);
         refit(0, self.offset, &self.original, &mut self.posed, &transforms);
         self.applied = self.angles;
+        self.applied_translation = self.translation;
         Some(&self.posed)
     }
 }
@@ -222,14 +405,17 @@ fn skin(p: Vec3, j: &[Vec3; N], female: bool) -> (usize, f32) {
 }
 
 // Diffuse along connected faces so a narrow armpit gap cannot pull the ribs into the arm.
-struct Shoulders {
+struct JointSurface {
     is_female: bool,
     vertices: Vec<usize>,
     corners: Vec<(usize, usize)>,
     edges: Vec<(usize, usize)>,
     faces: Vec<[usize; 3]>,
 }
-impl Shoulders {
+impl JointSurface {
+    fn includes(joint: usize) -> bool {
+        matches!(joint, 3 | 5 | 6 | 7 | 9 | 11 | 12 | 13)
+    }
     fn new(records: &mut [Record], elbow_y: f32, is_female: bool) -> Self {
         let mut vertices = Vec::new();
         let mut faces = Vec::new();
@@ -243,7 +429,7 @@ impl Shoulders {
             i += 2;
             for _ in 0..count {
                 let ids = [i, i + 2, i + 4].map(|k| {
-                    if !matches!(records[k][3] as usize, 3 | 9) {
+                    if !Self::includes(records[k][3] as usize) {
                         return None;
                     }
                     let key = records[k].map(f32::to_bits);
@@ -299,6 +485,24 @@ impl Shoulders {
             let bone = bones[rest[k][3] as usize];
             let p = Vec3::from_slice(&rest[k]);
             let (mut point, n) = bone.deform(p, Vec3::from_slice(&rest[k + 1]), rest[k + 1][3]);
+            let joint = rest[k][3] as usize;
+            if matches!(joint, 5 | 11) {
+                let strength = blend(-(p.y - bone.pivot.y).abs(), -0.044, 0.03)
+                    * blend(bone.rotation.angle_between(Quat::IDENTITY), 0.82, 0.4);
+                strengths.push(strength * 0.67);
+                points.push(point);
+                normals.push(n);
+                continue;
+            }
+            if matches!(joint, 6 | 7 | 12 | 13) {
+                let radius = if matches!(joint, 6 | 12) { 0.13 } else { 0.074 };
+                let strength = blend(-(p.y - bone.pivot.y).abs(), -radius, 0.043)
+                    * blend(bone.rotation.angle_between(Quat::IDENTITY), 1.65, 0.53);
+                strengths.push(strength);
+                points.push(point);
+                normals.push(n);
+                continue;
+            }
             let lift = bone.clavicle.angle_between(Quat::IDENTITY);
             let delta = p - bone.pivot;
             let side = bone.pivot.x.signum();
@@ -371,10 +575,11 @@ struct Bone {
     root: Vec3,
     clavicle: Quat,
     twist: Quat,
+    forearm_span: f32,
 }
 impl Bone {
     fn deform(&self, p: Vec3, n: Vec3, w: f32) -> (Vec3, Vec3) {
-        if w == 1.
+        if (w == 1. && self.forearm_span == 0.)
             || (self.rotation == Quat::IDENTITY
                 && self.twist == Quat::IDENTITY
                 && self.clavicle == Quat::IDENTITY)
@@ -394,7 +599,12 @@ impl Bone {
         let mut q = Quat::IDENTITY.slerp(self.rotation, w);
         // Keep upper-arm twist away from the chest and the inside of the armpit.
         if self.twist != Quat::IDENTITY {
-            q *= Quat::IDENTITY.slerp(self.twist, w * w * w);
+            let amount = if self.forearm_span > 0. {
+                blend((self.pivot.y - p.y) / self.forearm_span, 0.5, 0.5)
+            } else {
+                w * w * w
+            };
+            q *= Quat::IDENTITY.slerp(self.twist, amount);
         }
         let mut point = self.pivot + q * (p - self.pivot);
         let mut normal = q * n;
@@ -432,7 +642,7 @@ fn refit(
     } else {
         for i in (index + 2..index + 2 + 6 * count).step_by(2) {
             let j = rest[i][3] as usize;
-            if !matches!(j, 3 | 9) {
+            if !JointSurface::includes(j) {
                 let w = rest[i + 1][3];
                 let (point, normal) = bones[j].deform(
                     Vec3::from_slice(&rest[i]),
@@ -498,6 +708,51 @@ mod tests {
             let mesh = rig.update().unwrap();
             let diameter = Vec3::from_slice(&mesh[2]).distance(Vec3::from_slice(&mesh[4]));
             assert!((diameter - 0.08).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn forearm_twist_keeps_wrist_in_place() {
+        for is_female in [false, true] {
+            let mut rig = Rig::new(vec![], 0, is_female);
+            rig.balance();
+            for elbow in [4, 10] {
+                let wrist = rig.position(elbow + 1);
+                let palm = rig.transforms()[elbow + 1].world.transform_vector3(Vec3::Z);
+                rig.angles[elbow].y = 0.;
+                assert!(wrist.distance(rig.position(elbow + 1)) < 1e-5);
+                assert!(
+                    palm.distance(rig.transforms()[elbow + 1].world.transform_vector3(Vec3::Z))
+                        > 0.5
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn presets_respect_limits_ground_feet_and_reset_placement() {
+        for is_female in [false, true] {
+            let mut records = vec![[0., 0., 0., 8.], [0., 0., 0., 1.]];
+            for x in [-0.14, 0.14, 0.15] {
+                records.extend([[x, 0., 0., 0.], [0., -1., 0., 0.]]);
+            }
+            let mut rig = Rig::new(records, 0, is_female);
+            let start = rig.position(0);
+            for pose in [Rig::seated, Rig::balance, Rig::spear] {
+                pose(&mut rig);
+                for joint in 0..N {
+                    for axis in 0..3 {
+                        rig.selected = joint;
+                        rig.axis = axis;
+                        let (min, max) = rig.range();
+                        let value = rig.angles[joint][axis];
+                        assert!((min..=max).contains(&value), "{joint} axis {axis}: {value}");
+                    }
+                }
+                assert!(rig.update().unwrap()[0][1].abs() < 1e-5);
+                rig.raised_arms();
+                assert!(rig.position(0).distance(start) < 1e-5);
+            }
         }
     }
 

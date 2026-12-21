@@ -51,23 +51,26 @@ fn main() -> eframe::Result {
             } else if let Some((_, figure)) = r.models.first() {
                 s.figure = *figure;
             }
-            if capture.is_some() && !args.iter().any(|a| a == "--t-pose") {
+            let preset = pose_ui::PRESETS.iter().find(|(name, _)| {
+                args.iter().any(|a| {
+                    a.strip_prefix("--")
+                        .is_some_and(|flag| flag.eq_ignore_ascii_case(name))
+                })
+            });
+            if capture.is_some() && preset.is_none_or(|(name, _)| *name == "Wave") {
                 s.is_study = true;
                 s.is_optical = true;
             }
             if args.iter().any(|a| a == "--direct") {
                 s.depth = 0;
             }
-            if args.iter().any(|a| a == "--t-pose")
-                && let Some(rig) = r.rigs.get_mut(&s.figure)
-            {
-                rig.raised_arms();
-            }
-            if args.iter().any(|a| a == "--wave")
-                && let Some(rig) = r.rigs.get_mut(&s.figure)
-            {
-                rig.wave();
-                rig.editing = true;
+            if let Some(&(name, apply)) = preset {
+                if let Some(rig) = r.rigs.get_mut(&s.figure) {
+                    apply(rig);
+                    rig.editing = name == "Wave";
+                } else if name != "T-pose" {
+                    return Err(format!("{name} requires a local mannequin").into());
+                }
             }
             let mut app = App {
                 r,
@@ -133,10 +136,6 @@ impl App {
         for error in &self.r.import_errors {
             ui.colored_label(GOLD, error);
         }
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.s.figure, Figure::BaseMesh, " BaseMesh ");
-            ui.selectable_value(&mut self.s.figure, Figure::Procedural, " Procedural ");
-        });
         if let Some(rig) = self.r.rigs.get_mut(&self.s.figure) {
             rig.controls(ui);
         }
@@ -171,7 +170,7 @@ impl App {
         ui.small("0 keeps reflections and glass");
         if ui.button("Reset scene").clicked() {
             if let Some(rig) = self.r.rigs.get_mut(&self.s.figure) {
-                rig.angles.fill(glam::Vec3::ZERO);
+                rig.reset_pose();
             }
             self.s = Scene {
                 figure: self.s.figure,

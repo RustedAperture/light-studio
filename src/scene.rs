@@ -25,7 +25,6 @@ mod tests {
 #[derive(PartialEq, Eq, Hash, Clone, Copy)]
 pub enum Figure {
     BaseMesh,
-    Procedural,
     Local(u32),
 }
 #[derive(PartialEq, Clone, Copy)]

@@ -190,12 +190,12 @@ impl Renderer {
             self.samples as f32,
             s.is_study as u8 as f32,
             s.is_optical as u8 as f32,
-            (s.figure == Figure::Procedural) as u8 as f32,
             if let Figure::Local(offset) = s.figure {
                 offset as f32
             } else {
                 0.
             },
+            0.,
             0.,
         ];
         self.gpu
