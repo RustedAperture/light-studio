@@ -219,8 +219,23 @@ fn fresnel(cosine:f32,eta:f32)->f32{
 fn log_tint(tint:vec3f)->vec3f{
     return log(.05+.95*clamp(tint,vec3f(0.),vec3f(1.)));
 }
+// The slider is the absorbed fraction at a diffuse interaction. In a
+// volume, map its odds to optical density per scene unit. Keep 1 finite
+// so a zero-length path cannot multiply infinity by zero.
+fn log_filter(colour:vec3f,tint_strength:f32,amount:f32)->vec3f{
+    let density=amount/max(1.-amount,1e-6);
+    return log_tint(colour)*tint_strength-vec3f(density);
+}
+
 fn absorption(coefficient:vec3f,thickness:f32)->vec3f{
     return exp(coefficient*max(thickness,0.));
+}
+
+// A sheet has no exit hit. Use a virtual slab, accounting for the
+// refracted angle when measuring the path between its parallel faces.
+fn sheet_filter(h:Hit,m:Layers,cosine:f32,eta:f32)->vec3f{
+    let inside_cos=sqrt(max(1e-6,1.-eta*eta*(1.-cosine*cosine)));
+    return absorption(log_filter(h.surface.rgb,m.tint_strength,m.absorption),.1/inside_cos);
 }
 
 const MAX_STEPS=18u;
@@ -234,11 +249,12 @@ struct Boundary { eta:f32, next:vec4f, slot:u32 }
 fn glass(id:u32)->vec4f{
     if id>=figure_id(0u){
         let figure=cfg.figures[id-figure_id(0u)];
-        return vec4f(log_tint(figure.surface.rgb)*cfg.figure_layers[id-figure_id(0u)].tint_strength,figure.ior);
+        let m=cfg.figure_layers[id-figure_id(0u)];
+        return vec4f(log_filter(figure.surface.rgb,m.tint_strength,m.absorption),figure.ior);
     }
     if id==2u+u32(cfg.count){return vec4f(log_tint(vec3f(.98,1,1)),cfg.demo_ior);}
     let shape=shapes[id-2u];
-    return vec4f(log_tint(shape.color.rgb)*shape.layer.tint_strength,shape.u.w);
+    return vec4f(log_filter(shape.color.rgb,shape.layer.tint_strength,shape.layer.absorption),shape.u.w);
 }
 
 // The most recently entered solid takes precedence in an overlap.
@@ -329,8 +345,9 @@ fn visibility(p:vec3f,dir:vec3f,distance:f32,focus:bool)->vec3f{
             transmission*=sphere_gain(h,dir,distance-travelled+h.t);
         }
         if h.kind==3u{
-            let f=fresnel(abs(cosine),media.current.w/h.ior);
-            transmission*=absorption(log_tint(h.surface.rgb),.1*layer.tint_strength)*(1.-strength*2.*f/(1.+f));
+            let eta=media.current.w/h.ior;
+            let f=fresnel(abs(cosine),eta);
+            transmission*=sheet_filter(h,layer,cosine,eta)*(1.-strength*2.*f/(1.+f));
         }else{
             let b=boundary(&media,h,object_id,cosine<0.);
             // Straight shadow rays approximate the angle on the low-index side.
@@ -619,7 +636,7 @@ fn coat_fraction(m:Layers,cosine:f32,ior:f32)->f32{
 fn transmission_fraction(m:Layers,h:Hit,cosine:f32)->f32{
     if cosine>=0. && h.kind==2u{return 1.;}
     let coat=coat_fraction(m,abs(cosine),h.ior);
-    return (1.-m.absorption)*(1.-coat)*(1.-m.reflectivity*gloss(m,h.surface.w))*m.translucency;
+    return (1.-coat)*(1.-m.reflectivity*gloss(m,h.surface.w))*m.translucency;
 }
 
 // Blur irradiance in the tangent plane of a virtual sheet. Truncate the
@@ -645,7 +662,7 @@ fn sheet_point(id:u32,p:vec3f,depth:f32)->vec3f{
 // Approximate the forward component missed by diffuse exit sampling.
 // Trace from inside the surface to measure thickness, then check blockers
 // between the exit and the actual emitter. Sheets use a virtual thickness.
-fn backlight(p:vec3f,ray:vec3f,id:u32,sheet:bool,depth:f32,colour:vec3f)->vec3f{
+fn backlight(p:vec3f,ray:vec3f,id:u32,sheet:bool,depth:f32,coefficient:vec3f)->vec3f{
     let forward=normalize(ray+.025*sphere_direction());
     let lamp=source_hit(p,forward,1000.,false);
     if lamp.w>=1000.{return vec3f(0.);}
@@ -660,7 +677,7 @@ fn backlight(p:vec3f,ray:vec3f,id:u32,sheet:bool,depth:f32,colour:vec3f)->vec3f{
     let transmission=exp(-thickness/depth);
     if transmission<.00001{return vec3f(0.);}
     let visible=visibility(p+start*forward,forward,lamp.w-start,false);
-    let tint=absorption(log_tint(colour),thickness*3.);
+    let tint=absorption(coefficient,thickness);
     return lamp.rgb*visible*tint*transmission;
 }
 
@@ -707,8 +724,6 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
         let is_exit=h.kind==2u && !entering;
         var scatter=false;
         if !is_exit {
-            weight*=1.-layer.absorption;
-            if layer.absorption>=1.{break;}
             // Select a single lobe per sample. The clear coat reflects the
             // incident colour independently of the pigmented surface below.
             let coat=coat_fraction(layer,dot(outward,-ray),h.ior);
@@ -734,16 +749,18 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
                         weight*=1.+shine;
                         h.kind=0u;
                         scatter=layer.depth>0. && random()<layer.scattering;
+                        if !scatter {weight*=1.-layer.absorption;}
                     }
                 }
             }
         }
         if scatter {
             let depth=layer.depth;
+            let coefficient=log_filter(h.surface.rgb,3.,layer.absorption);
             var travel=0.;
             let sheet=id==1u || (id>=2u && id<2u+u32(cfg.count) && shapes[id-2u].kind==3.);
             if diffuse==0. && cfg.lamp_count>0. {
-                let glow=backlight(p,ray,id,sheet,depth,h.surface.rgb);
+                let glow=backlight(p,ray,id,sheet,depth,coefficient);
                 light+=weight*layer.under*glow;
                 object_id=id;
             }
@@ -768,14 +785,14 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
                 }
                 // Unresolved walks and open seams use local diffuse lighting
                 // instead of losing the sample to a black termination.
-                if !escaped {travel=depth; object_id=id;}
+                if !escaped {travel=max(travel,depth); object_id=id;}
             }else{
                 let sample_point=sheet_point(id,p,depth);
                 travel=length(vec2f(depth,distance(sample_point,p)));
                 p=sample_point;
                 if id!=1u && random()<.5 {outward=-outward;}
             }
-            h.surface=vec4f(layer.under*absorption(log_tint(h.surface.rgb),travel*3.),1.);
+            h.surface=vec4f(layer.under*absorption(coefficient,travel),1.);
             h.kind=0u;
             ray=-outward;
         }
@@ -802,7 +819,7 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
                 ray=reflect(ray,n);
             }else{
                 ray=transmitted;
-                if sheet {weight*=absorption(log_tint(h.surface.rgb),.1*layer.tint_strength);}
+                if sheet {weight*=sheet_filter(h,layer,dot(-ray,n),eta);}
                 else {cross_surface(&media,b,id,entering);}
                 origin=p-.0005*outward;
             }

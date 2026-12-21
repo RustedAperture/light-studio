@@ -110,8 +110,10 @@ fn photons(@builtin(global_invocation_id) id:vec3u){
         let strength=gloss(layer,h.surface.w);
         if h.kind>=2u{power*=transmission_fraction(layer,h,dot(h.n,ray));}
         if h.kind==3u{
-            let f=fresnel(abs(dot(h.n,ray)),media.current.w/h.ior);
-            power*=absorption(log_tint(h.surface.rgb),.1*layer.tint_strength)*(1.-strength*2.*f/(1.+f));
+            let cosine=abs(dot(h.n,ray));
+            let eta=media.current.w/h.ior;
+            let f=fresnel(cosine,eta);
+            power*=sheet_filter(h,layer,cosine,eta)*(1.-strength*2.*f/(1.+f));
             origin=p+ray*.0005;
             continue;
         }

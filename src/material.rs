@@ -232,6 +232,7 @@ impl Material {
         ui.small("0 is clear · 1 is original · higher tints more");
         index_control(ui, &mut self.ior);
         fine_slider(ui, "Light absorption", &mut self.light_absorption, 1.);
+        ui.small("Darkens the body. Surface highlights and clear coat stay bright.");
         ui.separator();
         ui.strong("Subsurface scattering");
         fine_slider(ui, "Intensity", &mut self.scatter_intensity, 1.);
