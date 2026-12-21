@@ -4,31 +4,14 @@ const UNIFORM_FLOATS: usize = FIGURE_START + 12 * crate::scene::MAX_FIGURES;
 use crate::scene::{Figure, Scene};
 use crate::shapes::Shape;
 use eframe::{egui, egui_wgpu::RenderState, wgpu::*};
-pub struct Renderer {
-    pub gpu: RenderState,
-    pipeline: ComputePipeline,
+struct Pipelines {
+    main: ComputePipeline,
     caustics: ComputePipeline,
-    flux: Buffer,
-    photon_group: Option<BindGroup>,
-    hardware: Option<crate::ray_query::RayScene>,
-    params: Buffer,
-    mask: Buffer,
-    mannequin: Buffer,
-    pub capacity: usize,
-    stride: usize,
-    extra_start: usize,
-    shapes: Buffer,
-    uploaded: Vec<Shape>,
-    pub rigs: std::collections::HashMap<Figure, crate::rig::Rig>,
-    pub models: Vec<(String, Figure)>,
-    output: Option<(BindGroup, egui::TextureId, [u32; 2], Texture)>,
-    last: Option<(Scene, bool)>,
-    pub samples: u32,
+    is_hardware: bool,
 }
-impl Renderer {
-    pub fn new(gpu: RenderState) -> Self {
-        let d = &gpu.device;
-        let mesh = if d.features().contains(Features::EXPERIMENTAL_RAY_QUERY) {
+impl Pipelines {
+    fn new(d: &Device, is_hardware: bool) -> Self {
+        let mesh = if is_hardware {
             include_str!("ray_query.wgsl")
         } else {
             include_str!("mesh.wgsl")
@@ -55,6 +38,38 @@ impl Renderer {
                 cache: None,
             })
         };
+        Self {
+            main: pipeline("main"),
+            caustics: pipeline("photons"),
+            is_hardware,
+        }
+    }
+}
+
+pub struct Renderer {
+    pub gpu: RenderState,
+    pipelines: Pipelines,
+    alternate: Option<Pipelines>,
+    flux: Buffer,
+    photon_group: Option<BindGroup>,
+    hardware: Option<crate::ray_query::RayScene>,
+    params: Buffer,
+    mask: Buffer,
+    mannequin: Buffer,
+    pub capacity: usize,
+    stride: usize,
+    extra_start: usize,
+    shapes: Buffer,
+    uploaded: Vec<Shape>,
+    pub rigs: std::collections::HashMap<Figure, crate::rig::Rig>,
+    pub models: Vec<(String, Figure)>,
+    output: Option<(BindGroup, egui::TextureId, [u32; 2], Texture)>,
+    last: Option<(Scene, bool)>,
+    pub samples: u32,
+}
+impl Renderer {
+    pub fn new(gpu: RenderState, is_hardware: bool) -> Self {
+        let d = &gpu.device;
         let buffer = |size, usage| {
             d.create_buffer(&BufferDescriptor {
                 label: None,
@@ -80,8 +95,8 @@ impl Renderer {
         Self {
             shapes,
             uploaded: Vec::new(),
-            pipeline: pipeline("main"),
-            caustics: pipeline("photons"),
+            pipelines: Pipelines::new(d, is_hardware && hardware.is_some()),
+            alternate: None,
             flux: buffer(
                 768 * 768 * 12,
                 BufferUsages::STORAGE | BufferUsages::COPY_DST,
@@ -136,8 +151,30 @@ impl Renderer {
         self.extra_start = models.data.len() / 16;
         self.rigs = models.rigs;
         self.models = models.labels;
+        self.reset_rendering();
+    }
+    pub fn is_hardware_available(&self) -> bool {
+        self.hardware.is_some()
+    }
+    pub fn is_hardware_enabled(&self) -> bool {
+        self.pipelines.is_hardware
+    }
+    pub fn set_hardware(&mut self, is_enabled: bool) {
+        if !self.is_hardware_available() || is_enabled == self.is_hardware_enabled() {
+            return;
+        }
+        let other = self
+            .alternate
+            .get_or_insert_with(|| Pipelines::new(&self.gpu.device, is_enabled));
+        std::mem::swap(&mut self.pipelines, other);
+        self.reset_rendering();
+    }
+    fn reset_rendering(&mut self) {
+        // Both passes change their bindings. Poses may also have changed
+        // since we last built the ray-query acceleration structures.
         self.last = None;
         self.samples = 0;
+        self.photon_group = None;
         if let Some((_, id, _, _)) = self.output.take() {
             self.gpu.renderer.write().free_texture(&id);
         }
@@ -213,7 +250,9 @@ impl Renderer {
                 resource: self.shapes.as_entire_binding(),
             },
         ];
-        if let Some(hw) = &self.hardware {
+        if self.is_hardware_enabled()
+            && let Some(hw) = &self.hardware
+        {
             entries.push(BindGroupEntry {
                 binding: 6,
                 resource: hw.tlas.as_binding(),
@@ -229,13 +268,13 @@ impl Renderer {
         });
         let group = d.create_bind_group(&BindGroupDescriptor {
             label: None,
-            layout: &self.pipeline.get_bind_group_layout(0),
+            layout: &self.pipelines.main.get_bind_group_layout(0),
             entries: &entries,
         });
         entries.retain(|e| e.binding != 1 && e.binding != 2);
         self.photon_group = Some(d.create_bind_group(&BindGroupDescriptor {
             label: Some("Floor caustics"),
-            layout: &self.caustics.get_bind_group_layout(0),
+            layout: &self.pipelines.caustics.get_bind_group_layout(0),
             entries: &entries,
         }));
         let mut ui = self.gpu.renderer.write();
@@ -377,7 +416,9 @@ impl Renderer {
         let mut data = [0.; UNIFORM_FLOATS];
         let mut changed = [false; crate::scene::MAX_FIGURES];
         let count = self.prepare_figures(s, &mut data[FIGURE_START..], &mut changed);
-        if let Some(hw) = &mut self.hardware {
+        if self.is_hardware_enabled()
+            && let Some(hw) = &mut self.hardware
+        {
             hw.prepare(
                 &self.gpu,
                 &self.mannequin,
@@ -476,13 +517,13 @@ impl Renderer {
         if data[42] > 0. {
             enc.clear_buffer(&self.flux, 0, None);
             let mut pass = enc.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&self.caustics);
+            pass.set_pipeline(&self.pipelines.caustics);
             pass.set_bind_group(0, self.photon_group.as_ref().unwrap(), &[]);
             pass.dispatch_workgroups(rays / 64, 1, 1);
         }
         {
             let mut pass = enc.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&self.pipeline);
+            pass.set_pipeline(&self.pipelines.main);
             pass.set_bind_group(0, group, &[]);
             pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
         }

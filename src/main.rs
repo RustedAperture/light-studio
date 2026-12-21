@@ -53,9 +53,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     let is_ray_query = args.iter().any(|a| a == "--ray-query");
-    if is_ray_query {
-        ray_query::enable(&mut options);
-    }
+    ray_query::configure(&mut options, is_ray_query);
     eframe::run_native(
         "Light Study",
         options,
@@ -63,17 +61,12 @@ fn main() -> eframe::Result {
             cc.egui_ctx.set_theme(egui::Theme::Dark);
             cc.egui_ctx.set_zoom_factor(1.18);
             let gpu = cc.wgpu_render_state.clone().unwrap();
-            if is_ray_query
-                && !gpu
-                    .device
-                    .features()
-                    .contains(eframe::wgpu::Features::EXPERIMENTAL_RAY_QUERY)
-            {
+            let mut r = Renderer::new(gpu, is_ray_query);
+            if is_ray_query && !r.is_hardware_available() {
                 return Err(
                     "Vulkan ray queries unavailable. Start without --ray-query for compute.".into(),
                 );
             }
-            let mut r = Renderer::new(gpu);
             let bench = is_benchmark.then(benchmark::Benchmark::default);
             let capture = args
                 .windows(2)
@@ -191,7 +184,24 @@ impl App {
             ui.small(&self.export_message);
         }
         ui.separator();
-        ui.strong("Diffuse bounces");
+        ui.strong("Rendering");
+        let mut is_hardware = self.r.is_hardware_enabled();
+        if ui
+            .add_enabled(
+                self.r.is_hardware_available(),
+                egui::Checkbox::new(&mut is_hardware, "Hardware ray tracing"),
+            )
+            .on_hover_text(
+                "Experimental Vulkan ray queries for mannequin meshes. Switch off to use compute.",
+            )
+            .changed()
+        {
+            self.r.set_hardware(is_hardware);
+        }
+        if !self.r.is_hardware_available() {
+            ui.small("Vulkan ray queries unavailable. Using compute.");
+        }
+        ui.label("Diffuse bounces");
         ui.add(egui::Slider::new(&mut self.s.depth, 0..=8));
         ui.small("0 keeps reflections and glass");
     }

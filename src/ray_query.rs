@@ -5,11 +5,13 @@ use eframe::{
 };
 use std::{collections::HashMap, sync::Arc};
 
-pub fn enable(options: &mut eframe::NativeOptions) {
+pub fn configure(options: &mut eframe::NativeOptions, is_vulkan_required: bool) {
     let WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup else {
         return;
     };
-    setup.instance_descriptor.backends = Backends::VULKAN;
+    if is_vulkan_required {
+        setup.instance_descriptor.backends = Backends::VULKAN;
+    }
     let default = setup.device_descriptor.clone();
     setup.device_descriptor = Arc::new(move |adapter| {
         let mut desc = default(adapter);
@@ -21,8 +23,8 @@ pub fn enable(options: &mut eframe::NativeOptions) {
             desc.required_limits = desc
                 .required_limits
                 .using_acceleration_structure_values(adapter.limits());
-            // Explicit opt-in only. BLAS inputs are the same validated triangle
-            // records as the compute path, indexed by the app's BVH builder.
+            // wgpu features are fixed at device creation. Only the opt-in
+            // renderer builds acceleration structures from validated meshes.
             desc.experimental_features = unsafe { ExperimentalFeatures::enabled() };
         }
         desc

@@ -50,11 +50,7 @@ impl Benchmark {
             println!(
                 "{:?} / 1920x1080 target, 960x540 internal / {}",
                 r.gpu.adapter.get_info(),
-                if r.gpu
-                    .device
-                    .features()
-                    .contains(eframe::wgpu::Features::EXPERIMENTAL_RAY_QUERY)
-                {
+                if r.is_hardware_enabled() {
                     "Vulkan ray queries"
                 } else {
                     "compute BVH"

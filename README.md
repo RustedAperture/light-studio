@@ -74,7 +74,9 @@ cargo run --release -- --benchmark --ray-query
 
 On Windows, install stable Rust with the Visual Studio C++ build tools and a current GPU driver, then run `cargo build --locked --release`. Launch `target\release\light-study.exe` from the project root.
 
-The default renderer uses compute. Add `--ray-query` to opt into experimental Vulkan ray queries for mannequin triangles. The other shapes use the same analytic intersections in both modes. If the GPU or driver lacks ray-query support, launch without this option. The full-screen benchmark exits automatically.
+Scroll down to **Rendering** in any tab and toggle **Hardware ray tracing**. Switching restarts sample accumulation and keeps the scene and camera intact. The choice stays active across projects until you quit. Each launch starts in compute mode unless you pass `--ray-query` for a capture or benchmark.
+
+Hardware ray tracing uses experimental Vulkan ray queries for mannequin triangles. The other shapes use the same analytic intersections in both modes. The toggle is disabled if the current GPU or driver lacks support. The full-screen benchmark exits automatically.
 
 New scenes start with BodyChan in a T-pose. Choose BodyKun in **Stage** or launch with `--model bodykun`. Add `--t-pose` to the capture command for the initial pose.
 
