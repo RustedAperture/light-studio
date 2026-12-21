@@ -1,7 +1,7 @@
 use crate::{
     GOLD, Tab,
     camera::Camera,
-    lighting::{Emitter, Lamp, Lighting, MAX_LAMPS, Source, Stencil},
+    lighting::{Emitter, Lamp, LampOrbit, Lighting, MAX_LAMPS, Source, Stencil},
 };
 use eframe::egui::{self, Color32, Rect, Ui, vec2};
 use glam::Vec3;
@@ -17,6 +17,7 @@ enum Selection {
 pub struct LightEditor {
     selected: Selection,
     is_aiming: bool,
+    orbit: Option<LampOrbit>,
     error: String,
 }
 
@@ -25,6 +26,7 @@ impl Default for LightEditor {
         Self {
             selected: Selection::Lamp(0),
             is_aiming: false,
+            orbit: None,
             error: String::new(),
         }
     }
@@ -106,6 +108,7 @@ impl LightEditor {
     fn select(&mut self, selection: Selection) {
         if self.selected != selection {
             self.selected = selection;
+            self.orbit = None;
             self.is_aiming = false;
             self.error.clear();
         }
@@ -153,6 +156,23 @@ impl LightEditor {
         }
         lights.lamps.push(lamp);
         self.select(Selection::Lamp(i));
+    }
+
+    fn orbit_controls(&mut self, ui: &mut Ui, lamp: &mut Lamp) {
+        // Keep the chosen azimuth directly overhead, where XYZ alone cannot recover it.
+        let initial = self
+            .orbit
+            .filter(|o| o.position(lamp.target) == lamp.position)
+            .unwrap_or_else(|| lamp.orbit());
+        let mut orbit = initial;
+        ui.strong("Orbit around aim target");
+        slider(ui, "Distance", &mut orbit.distance, 0.01..=10., "");
+        slider(ui, "Altitude", &mut orbit.altitude, -90.0..=90., "°");
+        slider(ui, "Azimuth", &mut orbit.azimuth, -180.0..=180., "°");
+        if orbit != initial {
+            lamp.position = orbit.position(lamp.target);
+        }
+        self.orbit = Some(orbit);
     }
 
     pub fn controls(&mut self, ui: &mut Ui, lights: &mut Lighting) {
@@ -245,6 +265,8 @@ impl LightEditor {
                 if lamp.position.distance(lamp.target) < 0.001 {
                     ui.colored_label(GOLD, "Move the target away from the light.");
                 }
+                self.orbit_controls(ui, lamp);
+                ui.separator();
                 ui.checkbox(&mut lamp.is_source_visible, "Show source")
                     .on_hover_text(
                         "Show the emitting face directly in the camera. Reflections stay lit.",
@@ -430,6 +452,22 @@ impl LightEditor {
             }
         }
         moving
+    }
+}
+
+#[test]
+fn showing_orbit_controls_preserves_exact_light_positions() {
+    let mut lights = Lighting::default();
+    let mut editor = LightEditor::default();
+    editor.add(&mut lights, Lamp::area());
+    let ctx = egui::Context::default();
+    for (i, offset) in [(0, Vec3::new(0.12345, -2.56789, 12.)), (1, Vec3::ZERO)] {
+        editor.select(Selection::Lamp(i));
+        let lamp = &mut lights.lamps[i];
+        lamp.position = lamp.target + offset;
+        let original = lamp.position;
+        let _ = ctx.run_ui(Default::default(), |ui| editor.controls(ui, &mut lights));
+        assert_eq!(lights.lamps[i].position, original);
     }
 }
 

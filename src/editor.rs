@@ -179,12 +179,18 @@ impl Editor {
                     Kind::Plane => "Width  /  Height",
                 });
                 ui.horizontal(|ui| {
-                    let dimensions = match s.kind {
-                        Kind::Block => 3,
-                        Kind::Sphere => 1,
-                        Kind::Cylinder | Kind::Plane => 2,
+                    let dimensions: &[&[usize]] = match s.kind {
+                        Kind::Block => &[&[0], &[1], &[2]],
+                        Kind::Sphere => &[&[0, 1, 2]],
+                        Kind::Cylinder => &[&[0, 2], &[1]],
+                        Kind::Plane => &[&[0], &[1]],
                     };
-                    for axis in 0..dimensions {
+                    for &axes in dimensions {
+                        for &axis in axes {
+                            let (name, color) = AXES[axis];
+                            ui.colored_label(color, name);
+                        }
+                        let axis = axes[0];
                         ui.add(
                             DragValue::new(&mut s.size[axis])
                                 .speed(0.01)

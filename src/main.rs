@@ -361,10 +361,19 @@ impl eframe::App for App {
             .frame(
                 egui::Frame::new()
                     .fill(Color32::from_rgb(26, 29, 35))
-                    .inner_margin(20),
+                    .inner_margin(egui::Margin {
+                        right: 6,
+                        ..egui::Margin::same(20)
+                    }),
             )
             .show_inside(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| self.controls(ui));
+                // Reserve the floating scrollbar's hit area outside the slider tracks.
+                egui::ScrollArea::vertical()
+                    .content_margin(egui::Margin {
+                        right: 14,
+                        ..Default::default()
+                    })
+                    .show(ui, |ui| self.controls(ui));
             });
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)

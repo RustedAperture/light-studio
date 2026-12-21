@@ -129,7 +129,37 @@ fn ring_width() -> f32 {
     0.24
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub struct LampOrbit {
+    pub distance: f32,
+    pub altitude: f32,
+    pub azimuth: f32,
+}
+
+fn direction(azimuth: f32, altitude: f32) -> Vec3 {
+    let (x, z) = azimuth.to_radians().sin_cos();
+    let (y, h) = altitude.to_radians().sin_cos();
+    // At the poles a tiny negative cosine would flip the panel and stencil.
+    let h = h.max(0.);
+    vec3(x * h, y, z * h)
+}
+
+impl LampOrbit {
+    pub fn position(self, target: Vec3) -> Vec3 {
+        target + self.distance * direction(self.azimuth, self.altitude)
+    }
+}
+
 impl Lamp {
+    pub fn orbit(&self) -> LampOrbit {
+        let offset = self.position - self.target;
+        LampOrbit {
+            distance: offset.length(),
+            altitude: offset.y.atan2(offset.x.hypot(offset.z)).to_degrees(),
+            azimuth: offset.x.atan2(offset.z).to_degrees(),
+        }
+    }
+
     pub fn spot() -> Self {
         Self {
             is_source_visible: true,
@@ -268,15 +298,46 @@ impl Default for Lighting {
 
 impl Lighting {
     pub fn sun_direction(&self) -> Vec3 {
-        let (x, z) = self.azimuth.to_radians().sin_cos();
-        let (y, h) = self.elevation.to_radians().sin_cos();
-        vec3(x * h, y, z * h)
+        direction(self.azimuth, self.elevation)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lamp_orbit_tracks_world_edits_and_rotates_around_the_aim_target() {
+        for mut lamp in [Lamp::spot(), Lamp::area()] {
+            let target = vec3(1.5, 1., -2.);
+            lamp.target = target;
+            assert!(
+                lamp.orbit()
+                    .position(target)
+                    .abs_diff_eq(lamp.position, 1e-6)
+            );
+            lamp.position = target + vec3(-3., 4., 0.);
+            let mut orbit = lamp.orbit();
+            assert_eq!(orbit.distance, 5.);
+            assert!((orbit.altitude - 53.1301).abs() < 0.001);
+            assert_eq!(orbit.azimuth, -90.);
+            orbit.azimuth = 0.;
+            assert!(
+                orbit
+                    .position(target)
+                    .abs_diff_eq(target + vec3(0., 4., 3.), 1e-6)
+            );
+            orbit.distance = 2.;
+            for (altitude, axis) in [(90., Vec3::Y), (-90., Vec3::NEG_Y), (0., Vec3::Z)] {
+                orbit.altitude = altitude;
+                assert_eq!(orbit.position(target), target + axis * 2.);
+            }
+            lamp.position = target;
+            let mut coincident = lamp.orbit();
+            coincident.distance = 1.;
+            assert_eq!(coincident.position(target), target + Vec3::Z);
+        }
+    }
 
     #[test]
     fn light_and_stencil_switches_preserve_the_projection() {
