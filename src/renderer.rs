@@ -1,8 +1,8 @@
 use crate::lighting::{LAMP_FLOATS, MASK_PIXELS, MAX_LAMPS};
 const FIGURE_START: usize = 44 + MAX_LAMPS * LAMP_FLOATS;
 const LAYER_START: usize = FIGURE_START + 12 * crate::scene::MAX_FIGURES;
-const UNIFORM_FLOATS: usize = LAYER_START + 4 * (crate::scene::MAX_FIGURES + 1);
-const SHAPE_BYTES: u64 = std::mem::size_of::<[[f32; 4]; 6]>() as u64;
+const UNIFORM_FLOATS: usize = LAYER_START + 12 * (crate::scene::MAX_FIGURES + 1);
+const SHAPE_BYTES: u64 = std::mem::size_of::<[[f32; 4]; 8]>() as u64;
 use crate::scene::{Figure, Scene};
 use crate::shapes::Shape;
 use eframe::{egui, egui_wgpu::RenderState, wgpu::*};
@@ -374,15 +374,12 @@ impl Renderer {
         }
         let (data, layers) = data.split_at_mut(LAYER_START - FIGURE_START);
         if s.figures.is_empty() {
-            layers[..4].copy_from_slice(&s.base_mesh.layer());
+            layers[..12].copy_from_slice(s.base_mesh.layers().as_flattened());
             data[3] = 1.;
             data[4..8].copy_from_slice(&s.base_mesh.record());
             data[8] = s.base_mesh.kind();
-            data[9] = s.base_mesh.optical_parameter();
-            return (
-                1,
-                usize::from(s.base_mesh.finish == crate::material::Finish::Glass),
-            );
+            data[9] = s.base_mesh.ior;
+            return (1, usize::from(s.base_mesh.translucency > 0.));
         }
         let mut count = 0;
         let mut glass = 0;
@@ -427,18 +424,18 @@ impl Renderer {
                     (base, root)
                 }
             };
-            layers[4 * count..][..4].copy_from_slice(&pose.material.layer());
+            layers[12 * count..][..12].copy_from_slice(pose.material.layers().as_flattened());
             let slot = &mut data[12 * count..][..12];
             slot[..4].copy_from_slice(&figure.position.extend(figure.scale).to_array());
             slot[4..8].copy_from_slice(&pose.material.record());
             slot[8..].copy_from_slice(&[
                 pose.material.kind(),
-                pose.material.optical_parameter(),
+                pose.material.ior,
                 root as f32,
                 (root - base) as f32,
             ]);
             count += 1;
-            glass += usize::from(pose.material.finish == crate::material::Finish::Glass);
+            glass += usize::from(pose.material.translucency > 0.);
         }
         (count, glass)
     }
@@ -529,13 +526,12 @@ impl Renderer {
         let glass = shapes
             .iter()
             .filter(|shape| {
-                shape.kind != crate::shapes::Kind::Plane
-                    && shape.material.finish == crate::material::Finish::Glass
+                shape.kind != crate::shapes::Kind::Plane && shape.material.translucency > 0.
             })
             .count()
             + usize::from(s.is_optical)
             + glass_figures;
-        let size_units = if glass > 0 && s.floor.finish == crate::material::Finish::Standard {
+        let size_units = if glass > 0 && s.floor.translucency == 0. {
             s.caustic_size
         } else {
             0
@@ -595,8 +591,8 @@ impl Renderer {
         data[32..35].copy_from_slice(&lights.sky.emission().to_array());
         data[36..40].copy_from_slice(&s.floor.record());
         data[40] = s.floor.kind();
-        data[41] = s.floor.optical_parameter();
-        data[UNIFORM_FLOATS - 4..].copy_from_slice(&s.floor.layer());
+        data[41] = s.floor.ior;
+        data[UNIFORM_FLOATS - 12..].copy_from_slice(s.floor.layers().as_flattened());
         let rays = if moving { 32768u32 } else { 131072 };
         if size_units > 0 {
             data[35] = grid_width(size_units) as f32;

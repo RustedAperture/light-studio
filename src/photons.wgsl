@@ -99,9 +99,12 @@ fn photons(@builtin(global_invocation_id) id:vec3u){
         if h.t>=1000.{return;}
         let p=origin+h.t*ray;
         power*=absorption(media.current.rgb,h.t);
+        let layer=layers(object_id,h);
+        let strength=gloss(layer,h.surface.w);
+        if h.kind>=2u{power*=transmission_fraction(layer,h,dot(h.n,ray));}
         if h.kind==3u{
             let f=fresnel(abs(dot(h.n,ray)),media.current.w/h.ior);
-            power*=absorption(h.surface.rgb,.1)*(1.-f)/(1.+f);
+            power*=absorption(h.surface.rgb,.1)*(1.-strength*2.*f/(1.+f));
             origin=p+ray*.0005;
             continue;
         }
@@ -129,7 +132,7 @@ fn photons(@builtin(global_invocation_id) id:vec3u){
             ray=reflect(ray,n);
             origin=p+.0005*outward;
         }else{
-            power*=1.-fresnel(dot(-ray,n),eta);
+            power*=1.-strength*fresnel(dot(-ray,n),eta);
             cross_surface(&media,b,object_id,entering);
             ray=normalize(transmitted);
             origin=p-.0005*outward;

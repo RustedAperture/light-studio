@@ -42,7 +42,11 @@ fn row(ui: &mut Ui, selected: &mut Selection, id: Selection, name: &str, source:
         if ui.add_sized([95., 23.], button).clicked() {
             *selected = id;
         }
-        ui.small(format!("{:.0} K", source.kelvin));
+        if source.is_rgb() {
+            ui.small("RGB");
+        } else {
+            ui.small(format!("{:.0} K", source.kelvin));
+        }
     });
 }
 
@@ -195,7 +199,26 @@ impl LightEditor {
             Selection::Lamp(i) => &mut lights.lamps[i].source,
         };
         slider(ui, "Intensity", &mut source.intensity, 0.0..=5.0, "");
-        slider(ui, "Colour", &mut source.kelvin, 2000.0..=12000.0, " K");
+        ui.horizontal(|ui| {
+            if ui
+                .selectable_label(!source.is_rgb(), "Temperature")
+                .clicked()
+            {
+                source.is_temperature = true;
+            }
+            if ui.selectable_label(source.is_rgb(), "RGB").clicked() {
+                source.is_temperature = false;
+                source.colour = Some(source.tint().to_array());
+            }
+            let mut rgb = source.tint().to_array();
+            if ui.color_edit_button_rgb(&mut rgb).changed() {
+                source.is_temperature = false;
+                source.colour = Some(rgb);
+            }
+        });
+        if !source.is_rgb() {
+            slider(ui, "Colour", &mut source.kelvin, 2000.0..=12000.0, " K");
+        }
         match self.selected {
             Selection::Sun => {
                 slider(ui, "Azimuth", &mut lights.azimuth, -180.0..=180.0, "°");
@@ -250,7 +273,12 @@ impl LightEditor {
                     Emitter::Spot { spread, stencil } => {
                         slider(ui, "Spread", spread, 5.0..=150.0, "°");
                         slider(ui, "Source radius", &mut lamp.radius, 0.0..=1., "");
-                        ui.small("Larger lights soften shadow edges.");
+                        ui.small(format!(
+                            "Beam at target · {:.2} units across",
+                            2. * lamp.position.distance(lamp.target)
+                                * (*spread * 0.5).to_radians().tan()
+                        ));
+                        ui.small("Source radius softens shadow edges.");
                         ui.separator();
                         if let Some(mask) = stencil {
                             ui.horizontal(|ui| {

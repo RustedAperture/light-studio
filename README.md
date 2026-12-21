@@ -26,35 +26,34 @@ BodyChan and BodyKun travel with the project, including both meshes and their cr
 - **Undo** (Ctrl+Z) and **Redo** (Ctrl+Shift+Z or Ctrl+Y) cover objects, figures, poses, materials, lights, masks, bounce settings and saved view edits. Each drag takes one step. History keeps the last 100 edits. Flying and recalling views stay out of history.
 - Studio and Colour study have separate objects. They share the figures, lights, floor and history.
 - Planes are two-sided rectangles with no thickness. Set width and height, then drag or type the X, Y and Z rotations in degrees. The other shapes stay aligned with the world axes.
-- Select a plane and choose **Import PNG / JPEG** or drop an image on the window in Stage or Materials. Import fits the aspect ratio and sets the base colour to white. The picture receives light and casts shadows, including PNG cutouts. Adjust its colour using the swatch. Use **Remove image** to clear it.
+- Select a plane and choose **Import PNG / JPEG / HDR / EXR** or drop an image on the window in Stage or Materials. Import fits the aspect ratio and sets the base colour to white. The picture receives light and casts shadows, including PNG cutouts. Adjust its colour using the swatch. Use **Remove image** to clear it. HDR and EXR planes can use any aspect ratio. Their linear RGB values are stored in RGBE, without normalising exposure. The image acts as a surface texture with no emission. EXR alpha is ignored.
 - Plane images keep up to 2,048 pixels on the longest side, with a combined 32 MiB budget for decoded RGBA pixels across both stages.
 
 ## Materials
 
 - Choose the floor, mannequin or an object in **Materials**. Click a primitive in the viewport to select it without moving it.
-- **Standard** uses a base colour. Roughness 0 gives sharp highlights and 1 is matte. Try a red floor under a white sphere and compare 0 and 2 diffuse bounces.
-- **Reflective** and **Glass** share a tint and roughness setting. Start at 0 for a sharp reflection or clear glass. Switching back to Standard restores the painted colour and roughness.
-- Each mannequin has one material. Choose a figure by number in **Materials**. **Reset material** restores neutral matte shading.
-- For glass, drag **Index of refraction** or click its number and type a value from 1 to 4. Compare 1.333 for water with 1.5 for glass. Solid glass absorbs more colour over longer paths. A glass plane acts as a thin sheet. Even black glass transmits about 5% of light over one scene unit, with more transmission through thinner objects.
-- Drag a material number for adjustments of 0.00001 or click to type. Roughness, absorption and scattering sliders give more travel to low values.
-- **Light absorption** on Reflective darkens both the reflection and the light returning from below it. Zero keeps the full response, even for a black tint. One absorbs all light.
-- **Subsurface scattering** sets the average distance between scattering events in scene units. Solids use up to eight internal events. Start around 0.05 and increase samples to reduce grain.
-- **Underlayer** changes the colour beneath the reflective coating. It becomes visible as you raise scattering. **Match tint** links it back to the surface tint.
-- To simulate a translucent sheet, select a plane, set **Reflective**, raise scattering and aim a light at its back. Light spreads sideways and reaches the camera from either face without adding geometry. The floor spreads light on its top face only.
+- Every surface has the same controls. Pick its **Base colour** and lower **Roughness** for sharper reflections. Drag a number for fine adjustments or click to type. **Reset material** restores a matte surface.
+- **Reflectivity** mixes in a tinted mirror. For a mirror, use white, reflectivity and specular strength at 1, roughness at 0. At roughness 1 the base is matte.
+- **Specular strength** controls surface highlights, mirror reflections, clear coat and glass reflections. Zero turns them off. Light trapped inside glass can still reflect internally.
+- **Translucency** sends the remaining light through the surface. For clear glass, set white, translucency 1, reflectivity 0, roughness 0 and **Index of refraction** 1.5. Increase roughness to frost it. Use 1.333 for water.
+- **Light absorption** darkens the material. Solid glass also absorbs its base colour over distance. A plane uses a thin sheet approximation.
+- **Subsurface scattering** has independent **Intensity** and **Depth**. Intensity sets the fraction of light that scatters. Depth sets the mean path length in scene units. Either at zero turns scattering off. Try depth 0.05, intensity 0.5 and a contrasting **Underlayer**. **Match base** links the colours again.
+- Backlight a plane for thin translucent fabric. Light spreads sideways and reaches the camera from either face. The floor spreads light on its top face only.
+- **Clear coat** adds a neutral glossy layer with independent roughness. For polished latex, start with a dark saturated base, roughness 0.88, specular strength 1, coat strength 1, coat roughness 0.12 and reflectivity and translucency 0. Try large softboxes. This approximation follows the layered dielectric approach in [OpenPBR](https://help.maxon.net/r3d/houdini/en-us/Content/html/Material%2BOpenPBR.html).
 - **Reflective + glass** on Stage adds the demo props. Reflections and refraction work at zero diffuse bounces.
 
-Older projects keep the studio backdrop and open Mirror materials as Reflective with scattering off. Projects using the retired Female and Male rigs are unsupported.
+Older projects load with their active base colour or optical tint and roughness. Mirror and Reflective migrate to full reflectivity, Glass to full translucency. Projects using the retired Female and Male rigs are unsupported.
 
 ## Lighting
 
-- Start with **Sun**, **Sky** and **Spot 1**. Click a light’s name to edit intensity and colour temperature (2,000–12,000 K). The checkbox switches it off and keeps its settings.
-- Under **Sky**, choose **Desert** for the included panorama, **Studio** for the plain backdrop or **Import HDR / EXR** for a 2∶1 equirectangular image. Drop an HDR or EXR directly onto the window to import it. Rotate the environment to align landmarks and reflections.
+- Start with **Sun**, **Sky** and **Spot 1**. Click a light’s name to edit intensity and colour temperature (2,000–12,000 K). The checkbox switches it off and keeps its settings. Pick **RGB** or click the swatch to use a custom light colour. **Temperature** returns to the Kelvin setting.
+- Under **Sky**, choose **Desert** for the included panorama, **Studio** for the plain backdrop or **Import HDR / EXR** for a 2∶1 equirectangular image. Drop an HDR or EXR on the Lighting tab to change the sky. In Stage or Materials a selected plane gets the image instead. Rotate the environment to align landmarks and reflections.
 - The skybox provides background, reflections and directional fill. The app normalises the panorama’s average brightness and stores up to 2,048 × 1,024 pixels in RGBE. Use Sky intensity to adjust brightness. The direct Sun is independent.
 - New scenes use [Klippad Dawn 2](https://polyhaven.com/a/klippad_dawn_2) by Greg Zaal via Poly Haven, [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
 - Set the sun’s azimuth around the stage, elevation above the horizon and softness in degrees. Zero softness makes sharp shadows. Sky provides independent fill.
 - Add up to eight local lights in any combination of **+ Spot** and **+ Area**. Drag a numbered circle or rectangle to move it parallel to the camera. Type or drag the X, Y and Z fields for precise placement.
 - Turn on **Show aim handle** and drag the crosshair, or change the aim target coordinates. **Reset aim** points back to the centre of the figure’s starting position.
-- Set the spot’s full cone angle with **Spread**. Increase **Source radius** for softer shadows or use zero for a point source. Increase **Sharpness** for a crisper cone edge.
+- Set the spot’s full cone angle with **Spread**. The camera shows the beam diameter at the aim distance as a disc centred on the light. Reflections and shadows use the physical aperture. Increase **Source radius** for softer shadows or use zero for a point source. Increase **Sharpness** for a crisper cone edge.
 - Set an area light’s width, height and roll. **Sharpness** narrows its beam toward a straight projection. **Edge falloff** dims the edges of the panel to mimic a softbox.
 - Turn on **Ring stencil** for a circular emitter. **Diameter** shares the panel width. **Ring width** sets the lit fraction of the radius. Falloff feathers both edges. High sharpness makes the ring pattern clearer on a nearby surface.
 - **Show source** makes the emitting face visible directly to the camera. Position yourself in the beam to see it. Turn this off to hide the face while keeping the light and its reflections. A zero-radius spot uses a small visible disc.
@@ -81,13 +80,13 @@ cargo run --release
 cargo run --release -- --mask stripes.png
 cargo run --release -- --capture study.png
 cargo run --release -- --direct --capture direct.png
-cargo run --release -- --benchmark
+cargo run --release -- --benchmark --compute
 cargo run --release -- --benchmark --ray-query
 ```
 
 On Windows, install stable Rust with the Visual Studio C++ build tools and a current GPU driver, then run `cargo build --locked --release`. Launch `target\release\light-study.exe` from the project root.
 
-Scroll down to **Rendering** in any tab and toggle **Hardware ray tracing**. Switching restarts sample accumulation and keeps the scene and camera intact. The choice stays active across projects until you quit. Each launch starts in compute mode unless you pass `--ray-query` for a capture or benchmark.
+Scroll down to **Rendering** in any tab and toggle **Hardware ray tracing**. Switching restarts sample accumulation and keeps the scene and camera intact. The choice stays active across projects until you quit. Hardware ray tracing starts on when the adapter supports it. Otherwise Light Study uses compute. Pass `--compute` to start with it off or `--ray-query` to require Vulkan ray queries.
 
 **Show FPS** displays the viewport frame rate beside the sample count or Preview label. It starts off each launch. At the sample target the renderer stops and the counter keeps the last active reading. Hide guides hides both counters.
 
@@ -99,11 +98,11 @@ Capture mode opens the posed study with optics enabled, saves the window at the 
 
 **Rendering → Samples** selects powers of two from 1 to 4,096. The default is 128. Dragging uses half resolution per axis and one diffuse bounce unless disabled. Releasing returns to the selected depth and refines up to the chosen sample count at viewport resolution capped at 3840 × 2160.
 
-On a **Standard** floor, glass mannequins, spheres, cylinders and blocks can focus sunlight and local lights into bright patterns called caustics. Light can pass through multiple solids, even with diffuse bounces off. Each crossing uses the refractive indices on both sides. In overlapping volumes, the last solid entered takes priority until the ray leaves it.
+On an opaque floor, glass mannequins, spheres, cylinders and blocks can focus sunlight and local lights into bright patterns called caustics. Light can pass through multiple solids, even with diffuse bounces off. Each crossing uses the refractive indices on both sides. In overlapping volumes, the last solid entered takes priority until the ray leaves it.
 
 Choose **Rendering → Floor caustics area** to change the square centred on the floor origin. Projects save this size. New and older projects default to 12 × 12 units. Outside the square, glass shadows use a straight-line approximation.
 
-Each size preserves 128 grid cells per unit. Doubling the side length from 12 to 24 increases grid memory from about 27 to 108 MiB. The grid is allocated only for solid glass over a Standard floor. Smaller areas reduce memory use and the work of clearing the grid each frame. The renderer traces up to 18 steps per path and uses fewer rays during motion. Very thin gaps, coincident faces and open meshes can give inaccurate results.
+Each size preserves 128 grid cells per unit. Doubling the side length from 12 to 24 increases grid memory from about 27 to 108 MiB. The grid is allocated only for solid glass over an opaque floor. Smaller areas reduce memory use and the work of clearing the grid each frame. The renderer traces up to 18 steps per path and uses fewer rays during motion. Very thin gaps, coincident faces and open meshes can give inaccurate results.
 
 ## Mannequins
 

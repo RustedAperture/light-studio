@@ -46,7 +46,7 @@ impl Files {
     fn browse_image(&mut self, kind: Import) {
         let (title, extensions) = match kind {
             Import::Sky => ("HDR panorama", vec!["hdr", "exr"]),
-            Import::Plane => ("Image", vec!["png", "jpeg", "jpg"]),
+            Import::Plane => ("Image", vec!["png", "jpeg", "jpg", "hdr", "exr"]),
         };
         let mut dialog = FileDialog::new()
             .as_modal(true)
@@ -120,7 +120,7 @@ impl App {
             return;
         };
         ui.strong("Plane image");
-        if ui.button("Import PNG / JPEG…").clicked() {
+        if ui.button("Import PNG / JPEG / HDR / EXR…").clicked() {
             self.files.browse_image(Import::Plane);
         }
         if let Some(image) = &plane.image {
@@ -332,17 +332,17 @@ impl App {
             {
                 if is_project(&path) {
                     self.request(ctx, Action::Open(path));
-                } else if path
-                    .extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("hdr") || e.eq_ignore_ascii_case("exr"))
-                {
-                    self.load_picture(Import::Sky, &path);
                 } else if self.tab != crate::Tab::Lighting
                     && self.editors[self.s.is_study as usize]
                         .selected_plane()
                         .is_some()
                 {
                     self.load_picture(Import::Plane, &path);
+                } else if path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("hdr") || e.eq_ignore_ascii_case("exr"))
+                {
+                    self.load_picture(Import::Sky, &path);
                 } else {
                     self.tab = crate::Tab::Lighting;
                     self.lights.load(&mut self.s.lighting, &path);

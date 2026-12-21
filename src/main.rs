@@ -93,6 +93,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     let is_ray_query = args.iter().any(|a| a == "--ray-query");
+    let is_hardware_preferred = is_ray_query || !args.iter().any(|a| a == "--compute");
     ray_query::configure(&mut options, is_ray_query);
     eframe::run_native(
         "Light Study",
@@ -101,7 +102,7 @@ fn main() -> eframe::Result {
             cc.egui_ctx.set_theme(egui::Theme::Dark);
             cc.egui_ctx.set_zoom_factor(1.18);
             let gpu = cc.wgpu_render_state.clone().unwrap();
-            let mut r = Renderer::new(gpu, is_ray_query);
+            let mut r = Renderer::new(gpu, is_hardware_preferred);
             if is_ray_query && !r.is_hardware_available() {
                 return Err(
                     "Vulkan ray queries unavailable. Start without --ray-query for compute.".into(),

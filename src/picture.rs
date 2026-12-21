@@ -8,6 +8,8 @@ use std::{
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Picture {
     pub name: String,
+    #[serde(default)]
+    is_hdr_plane: bool,
     width: u32,
     height: u32,
     #[serde(with = "encoded")]
@@ -16,7 +18,8 @@ pub struct Picture {
 
 impl PartialEq for Picture {
     fn eq(&self, other: &Self) -> bool {
-        self.width == other.width
+        self.is_hdr_plane == other.is_hdr_plane
+            && self.width == other.width
             && self.height == other.height
             && self.name == other.name
             && (Arc::ptr_eq(&self.pixels, &other.pixels) || self.pixels == other.pixels)
@@ -75,7 +78,7 @@ impl Environment {
             && self
                 .image
                 .as_ref()
-                .is_none_or(|p| p.is_valid() && p.width == 2 * p.height)
+                .is_none_or(|p| p.is_valid() && !p.is_hdr_plane && p.width == 2 * p.height)
     }
 }
 
@@ -85,11 +88,15 @@ impl Picture {
         let mut reader = ImageReader::open(path)
             .and_then(|r| r.with_guessed_format())
             .map_err(|e| e.to_string())?;
+        let is_hdr = matches!(
+            reader.format(),
+            Some(ImageFormat::Hdr | ImageFormat::OpenExr)
+        );
         match (is_sky, reader.format()) {
-            (true, Some(ImageFormat::Hdr | ImageFormat::OpenExr))
+            (_, Some(ImageFormat::Hdr | ImageFormat::OpenExr))
             | (false, Some(ImageFormat::Png | ImageFormat::Jpeg)) => {}
             (true, _) => return Err("Choose a 2:1 Radiance HDR or OpenEXR panorama.".into()),
-            _ => return Err("Choose a PNG or JPEG image.".into()),
+            _ => return Err("Choose a PNG, JPEG, HDR or EXR image.".into()),
         }
         let mut limits = image::Limits::default();
         limits.max_image_width = Some(16384);
@@ -109,8 +116,12 @@ impl Picture {
         } else {
             image
         };
+        if is_hdr {
+            return Self::rgbe(name, image, false);
+        }
         Ok(Self {
             name,
+            is_hdr_plane: false,
             width: image.width(),
             height: image.height(),
             pixels: image.into_rgba8().into_raw().into(),
@@ -125,14 +136,21 @@ impl Picture {
         } else {
             image
         };
+        Self::rgbe(name, image, true)
+    }
+    fn rgbe(name: String, image: DynamicImage, is_sky: bool) -> Result<Self, String> {
         let image = image.into_rgb32f();
         let (width, height) = image.dimensions();
         if image.as_raw().iter().any(|x| !x.is_finite()) {
             return Err("Non-finite HDR colour.".into());
         }
         // Normalise exposure across HDR files, preserving radiance ratios in RGBE.
-        let mean = image.as_raw().iter().map(|v| v.max(0.) as f64).sum::<f64>()
-            / image.as_raw().len() as f64;
+        let mean = if is_sky {
+            image.as_raw().iter().map(|v| v.max(0.) as f64).sum::<f64>()
+                / image.as_raw().len() as f64
+        } else {
+            1.
+        };
         let mut pixels = Vec::with_capacity((width * height * 4) as usize);
         for p in image.pixels() {
             let c = p.0.map(|v| (v.max(0.) as f64 / mean.max(1e-12)) as f32);
@@ -146,6 +164,7 @@ impl Picture {
             name,
             width,
             height,
+            is_hdr_plane: !is_sky,
             pixels: pixels.into(),
         })
     }
@@ -161,7 +180,11 @@ impl Picture {
         self.width as f32 / self.height as f32
     }
     pub fn append(&self, words: &mut Vec<u32>) {
-        words.extend([self.width, self.height]);
+        // Sky is always RGBE. The high bit identifies RGBE among plane textures.
+        words.extend([
+            self.width | (u32::from(self.is_hdr_plane) << 31),
+            self.height,
+        ]);
         words.extend(
             self.pixels
                 .as_chunks::<4>()
@@ -193,7 +216,14 @@ mod tests {
             let value =
                 |i: usize| (words[i] & 255) as f32 * 2f32.powi((words[i] >> 24) as i32 - 135);
             assert!((value(2) / value(3) - 16.).abs() < 0.2);
-            image::Rgb32FImage::new(8, 8).save(&file).unwrap();
+            image::Rgb32FImage::from_pixel(8, 8, image::Rgb([4., 2., 0.5]))
+                .save(&file)
+                .unwrap();
+            let plane = Picture::import(&file, false).unwrap();
+            words.clear();
+            plane.append(&mut words);
+            assert_eq!(&words[..2], &[0x80000008, 8]);
+            assert_eq!(words[2].to_le_bytes(), [128, 64, 16, 130]);
             assert!(Picture::import(&file, true).is_err());
         }
     }

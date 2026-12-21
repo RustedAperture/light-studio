@@ -23,7 +23,7 @@ pub fn configure(options: &mut eframe::NativeOptions, is_vulkan_required: bool) 
             desc.required_limits = desc
                 .required_limits
                 .using_acceleration_structure_values(adapter.limits());
-            // wgpu features are fixed at device creation. Only the opt-in
+            // wgpu features are fixed at device creation. Only the hardware
             // renderer builds acceleration structures from validated meshes.
             desc.experimental_features = unsafe { ExperimentalFeatures::enabled() };
         }

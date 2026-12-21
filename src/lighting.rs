@@ -10,6 +10,10 @@ pub struct Source {
     pub is_enabled: bool,
     pub intensity: f32,
     pub kelvin: f32,
+    #[serde(default)]
+    pub colour: Option<[f32; 3]>,
+    #[serde(default)]
+    pub is_temperature: bool,
 }
 
 impl Source {
@@ -18,10 +22,21 @@ impl Source {
             is_enabled: true,
             intensity,
             kelvin,
+            colour: None,
+            is_temperature: false,
         }
     }
 
+    pub fn is_rgb(self) -> bool {
+        self.colour.is_some() && !self.is_temperature
+    }
+
     pub fn tint(self) -> Vec3 {
+        if !self.is_temperature
+            && let Some(rgb) = self.colour
+        {
+            return Vec3::from_array(rgb);
+        }
         // Approximate blackbody colours in linear RGB, with a neutral daylight white point.
         const RAMP: [Vec3; 11] = [
             vec3(1., 0.14, 0.008),
@@ -190,6 +205,7 @@ impl Lamp {
         data[0..4].copy_from_slice(&self.position.extend(spread).to_array());
         data[4..7].copy_from_slice(&(6. * self.source.emission()).to_array());
         data[7] = self.radius;
+        data[11] = self.target.distance(self.position) * spread;
         data[24] = self.sharpness;
         if let Emitter::Area {
             falloff,
@@ -294,6 +310,27 @@ mod tests {
             } else {
                 assert_eq!(&record[20..24], &[0.; 4]);
             }
+        }
+    }
+
+    #[test]
+    fn spot_footprint_scales_with_angle_and_distance_while_shadow_radius_stays_fixed() {
+        let mut lamp = Lamp::spot();
+        lamp.source.colour = Some([0.1, 0.4, 0.8]);
+        lamp.source.is_temperature = true;
+        assert_ne!(lamp.source.tint(), Vec3::new(0.1, 0.4, 0.8));
+        lamp.source.is_temperature = false;
+        lamp.position = Vec3::ZERO;
+        for (spread, distance) in [(30.0_f32, 1.), (90., 1.), (90., 2.)] {
+            lamp.target = Vec3::Y * distance;
+            lamp.emitter = Emitter::Spot {
+                spread,
+                stencil: None,
+            };
+            let record = lamp.record();
+            assert_eq!(&record[4..7], &[0.6, 2.4, 4.8]);
+            assert_eq!(record[7], lamp.radius);
+            assert!((record[11] - distance * (spread.to_radians() * 0.5).tan()).abs() < 1e-5);
         }
     }
 

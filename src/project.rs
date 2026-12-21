@@ -15,7 +15,7 @@ use std::{
     path::Path,
 };
 
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const BODY_CREDITS: &str = "BodyChan - BodyKun Posable Drawing Figures, supplied as CC0 1.0 https://creativecommons.org/publicdomain/zero/1.0/ . Converted to a T-pose and mapped to Light Study pose controls.";
 
@@ -163,7 +163,12 @@ impl Project {
         }
         let l = &self.scene.lighting;
         let valid = |s: crate::lighting::Source| {
-            (0.0..=5.).contains(&s.intensity) && (2000.0..=12000.).contains(&s.kelvin)
+            (0.0..=5.).contains(&s.intensity)
+                && (2000.0..=12000.).contains(&s.kelvin)
+                && s.colour
+                    .into_iter()
+                    .flatten()
+                    .all(|v| (0.0..=1.).contains(&v))
         };
         if !l.environment.is_valid()
             || self.scene.depth > 8
@@ -296,7 +301,7 @@ mod tests {
     use super::*;
     use crate::{
         lighting::{Lamp, MASK_PIXELS, Stencil},
-        material::{Finish, Material},
+        material::Material,
         shapes::{Kind, STUDY},
     };
     use glam::{Vec3, vec2, vec3};
@@ -377,7 +382,10 @@ mod tests {
             rotation: 45.,
         };
         project.stages[1].push(plane);
-        project.stages[1][0].material.finish = Finish::Reflective;
+        project.stages[1][0].material.reflectivity = 0.6;
+        project.stages[1][0].material.scatter_intensity = 0.3;
+        project.stages[1][0].material.coat = 0.8;
+        project.scene.lighting.sun.colour = Some([0.8, 0.03, 1.]);
         project.stages[1][0].material.scatter_depth = 0.05;
         project.stages[1][0].material.light_absorption = 0.00003;
         project.stages[1][0].material.under_colour = Some([0.2, 0.8, 0.4]);
@@ -396,9 +404,9 @@ mod tests {
             *falloff = 0.7;
         }
         project.stages[0][0].material = Material {
-            finish: Finish::Glass,
-            tint: [0.3, 0.8, 1.],
-            optical_roughness: 0.14,
+            translucency: 0.75,
+            color: [0.3, 0.8, 1.],
+            roughness: 0.14,
             ior: 1.333,
             ..Material::OBJECT
         };
@@ -510,14 +518,19 @@ mod tests {
                 serde_json::json!(2),
             ),
             ("/scene/depth", serde_json::json!(15)),
+            ("/scene/lighting/sun/colour", serde_json::json!([2, 0, 0])),
+            ("/scene/floor/translucency", serde_json::json!(-0.2)),
+            ("/scene/floor/reflectivity", serde_json::json!(1.1)),
+            ("/scene/floor/scatter_intensity", serde_json::json!(2)),
+            ("/scene/floor/coat", serde_json::json!(1.5)),
             ("/scene/caustic_size", serde_json::json!(0)),
             ("/scene/caustic_size", serde_json::json!(25)),
             ("/fly_speed", serde_json::json!(0)),
             ("/scene/lighting/lamps/0/radius", serde_json::json!(-1)),
             ("/stages/0/0/ior", serde_json::json!(0.0)),
             ("/scene/floor/roughness", serde_json::json!(1.1)),
-            ("/rigs/BodyChan/material/tint/0", serde_json::json!(-0.01)),
-            ("/stages/0/0/optical_roughness", serde_json::json!(2)),
+            ("/rigs/BodyChan/material/color/0", serde_json::json!(-0.01)),
+            ("/stages/0/0/specular", serde_json::json!(2)),
             ("/active_model", serde_json::json!("Missing")),
         ] {
             let old = value.pointer_mut(key).unwrap().take();

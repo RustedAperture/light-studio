@@ -83,7 +83,7 @@ impl Shape {
         let (u, v) = self.plane_axes();
         (u.y.abs() * self.size.x + v.y.abs() * self.size.y) * 0.5
     }
-    pub fn record(&self) -> [[f32; 4]; 6] {
+    pub fn record(&self) -> [[f32; 4]; 8] {
         let kind = match self.kind {
             Kind::Block => 0.,
             Kind::Sphere => 1.,
@@ -91,13 +91,16 @@ impl Shape {
             Kind::Plane => 3.,
         };
         let (u, v) = self.plane_axes();
+        let [layer, weights, details] = self.material.layers();
         [
             self.center.extend(kind).to_array(),
             (self.size * 0.5).extend(self.material.kind()).to_array(),
             self.material.record(),
-            u.extend(self.material.optical_parameter()).to_array(),
+            u.extend(self.material.ior).to_array(),
             v.extend(0.).to_array(),
-            self.material.layer(),
+            layer,
+            weights,
+            details,
         ]
     }
     pub fn resize_from_base(&mut self, previous_height: f32) {
@@ -194,25 +197,16 @@ impl Shape {
 mod tests {
     use super::*;
     #[test]
-    fn switching_finishes_preserves_the_painted_surface() {
-        use crate::material::Finish;
+    fn layered_material_preserves_base_and_underlayer() {
         let mut shape = STUDY[0].clone();
-        shape.material.roughness = 0.35;
-        for (finish, kind) in [(Finish::Glass, 2.), (Finish::Reflective, 1.)] {
-            shape.material.finish = finish;
-            let record = shape.record();
-            assert_eq!(record[1][3], kind);
-            assert_eq!(record[2], [1., 1., 1., 0.]);
-        }
-        shape.material.tint = [0.5, 1., 0.2];
-        shape.material.optical_roughness = 0.2;
-        assert_eq!(shape.record()[2], [0.5, 1., 0.2, 0.2]);
-        assert_eq!(shape.record()[5], [0.5, 1., 0.2, 0.]);
+        shape.material.reflectivity = 0.6;
+        shape.material.translucency = 0.25;
+        assert_eq!(shape.record()[1][3], 2.);
+        assert_eq!(shape.record()[5], [0.86, 0.055, 0.023, 0.]);
         shape.material.under_colour = Some([0.2, 0.3, 0.4]);
         shape.material.light_absorption = 0.9;
         assert_eq!(shape.record()[5], [0.2, 0.3, 0.4, 0.9]);
-        shape.material.finish = Finish::Standard;
-        assert_eq!(shape.record()[2], [0.86, 0.055, 0.023, 0.35]);
+        assert_eq!(shape.record()[6], [0.6, 0.25, 1., 0.65]);
     }
 
     #[test]
@@ -258,7 +252,7 @@ mod tests {
             assert_eq!(plane.hit(plane.center - dir, dir), Some(1.));
             assert!(plane.hit(plane.center - dir + Vec3::X * 0.6, dir).is_none());
         }
-        let [_, size, _, u, v, _] = plane.record();
+        let [_, size, _, u, v, ..] = plane.record();
         assert_eq!(size[2], 0.);
         assert!(
             Vec3::from_slice(&u)

@@ -66,7 +66,7 @@ impl Editor {
                 ui.painter()
                     .rect_filled(rect, 4., Color32::from(egui::Rgba::from_rgb(r, g, b)));
                 let response = ui.add_sized([100., 23.], egui::Button::selectable(selected, name));
-                ui.small(format!("{:?}", mat.finish));
+
                 response.clicked()
             })
             .inner
