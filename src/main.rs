@@ -4,6 +4,7 @@ mod editor;
 mod light_ui;
 mod lighting;
 mod mask;
+mod material;
 mod models;
 mod obj;
 mod pose_ui;
@@ -17,7 +18,15 @@ use eframe::egui::{self, Color32, RichText, vec2};
 use renderer::Renderer;
 use scene::{Figure, Scene};
 const GOLD: Color32 = Color32::from_rgb(255, 191, 104);
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    Stage,
+    Lighting,
+    Materials,
+}
+
 struct App {
+    tab: Tab,
     files: project_ui::Files,
     r: Renderer,
     s: Scene,
@@ -84,6 +93,7 @@ fn main() -> eframe::Result {
                 }
             }
             let mut app = App {
+                tab: Tab::Stage,
                 files: Default::default(),
                 nav: Default::default(),
                 export_message: String::new(),
@@ -99,6 +109,7 @@ fn main() -> eframe::Result {
                 app.open_project(pair[1].clone().into())?;
             }
             if let Some(pair) = args.windows(2).find(|w| w[0] == "--mask") {
+                app.tab = Tab::Lighting;
                 app.lights.load(&mut app.s.lighting, pair[1].as_ref());
             }
             Ok(Box::new(app))
@@ -114,14 +125,27 @@ impl App {
         self.project_controls(ui);
         ui.separator();
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.lights.is_open, false, "  Stage  ");
-            ui.selectable_value(&mut self.lights.is_open, true, "  Lighting  ");
+            ui.spacing_mut().item_spacing.x = 5.;
+            ui.selectable_value(&mut self.tab, Tab::Stage, "Stage");
+            ui.selectable_value(&mut self.tab, Tab::Lighting, "Lighting");
+            ui.selectable_value(&mut self.tab, Tab::Materials, "Materials");
         });
         ui.separator();
-        if self.lights.is_open {
-            self.lights.controls(ui, &mut self.s.lighting);
-        } else {
-            self.stage(ui);
+        match self.tab {
+            Tab::Stage => self.stage(ui),
+            Tab::Lighting => self.lights.controls(ui, &mut self.s.lighting),
+            Tab::Materials => {
+                let material = self
+                    .r
+                    .rigs
+                    .get_mut(&self.s.figure)
+                    .map_or(&mut self.s.base_mesh, |rig| &mut rig.material);
+                self.editors[self.s.is_study as usize].materials(
+                    ui,
+                    &mut self.s.floor,
+                    self.s.is_figure_visible.then_some(material),
+                );
+            }
         }
         ui.separator();
         ui.horizontal(|ui| {
@@ -234,15 +258,18 @@ impl eframe::App for App {
                 let camera = self.s.camera;
                 let image_slot = ui.painter().add(egui::Shape::Noop);
                 let editor = &mut self.editors[self.s.is_study as usize];
-                let guides = !self.files.is_busy()
-                    && !self.nav.is_clean
-                    && !ctx.input(|i| i.pointer.secondary_down());
-                if guides {
-                    if !self.lights.is_open {
+                let is_editable =
+                    !self.files.is_busy() && !ctx.input(|i| i.pointer.secondary_down());
+                if is_editable && self.tab == Tab::Materials {
+                    editor.pick_material(ui, view, camera);
+                } else if is_editable && !self.nav.is_clean {
+                    if self.tab == Tab::Stage {
                         moving |= editor.overlay(ui, view, camera);
                     }
-                    moving |= self.lights.overlay(ui, view, camera, &mut self.s.lighting);
-                    if !self.lights.is_open
+                    moving |=
+                        self.lights
+                            .overlay(ui, view, camera, &mut self.s.lighting, &mut self.tab);
+                    if self.tab == Tab::Stage
                         && self.s.is_figure_visible
                         && let Some(rig) = self.r.rigs.get_mut(&self.s.figure)
                     {

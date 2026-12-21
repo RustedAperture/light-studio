@@ -1,3 +1,4 @@
+use crate::material::Material;
 use glam::{Vec3, vec3};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
@@ -12,7 +13,8 @@ pub struct Shape {
     pub kind: Kind,
     pub center: Vec3,
     pub size: Vec3,
-    pub color: [f32; 3],
+    #[serde(flatten)]
+    pub material: Material,
 }
 
 pub const STUDY: [Shape; 2] = [
@@ -20,13 +22,13 @@ pub const STUDY: [Shape; 2] = [
         kind: Kind::Block,
         center: vec3(-1.24, 0.43, 0.41),
         size: vec3(0.7, 0.86, 0.74),
-        color: [0.86, 0.055, 0.023],
+        material: Material::new([0.86, 0.055, 0.023]),
     },
     Shape {
         kind: Kind::Sphere,
         center: vec3(-0.63, 0.246, 0.61),
         size: Vec3::splat(0.492),
-        color: [0.9; 3],
+        material: Material::new([0.9; 3]),
     },
 ];
 
@@ -39,7 +41,7 @@ impl Shape {
             kind,
             center: vec3(x, height * 0.5, z),
             size: vec3(0.56, height, 0.56),
-            color: [0.72; 3],
+            material: Material::OBJECT,
         }
     }
     pub fn record(&self) -> [[f32; 4]; 3] {
@@ -50,8 +52,8 @@ impl Shape {
         };
         [
             self.center.extend(kind).to_array(),
-            (self.size * 0.5).extend(0.).to_array(),
-            Vec3::from_array(self.color).extend(0.).to_array(),
+            (self.size * 0.5).extend(self.material.kind()).to_array(),
+            self.material.record(),
         ]
     }
     pub fn resize_from_base(&mut self, previous_height: f32) {
@@ -119,6 +121,24 @@ impl Shape {
 mod tests {
     use super::*;
     #[test]
+    fn switching_finishes_preserves_the_painted_surface() {
+        use crate::material::Finish;
+        let mut shape = STUDY[0];
+        shape.material.roughness = 0.35;
+        for (finish, kind) in [(Finish::Glass, 2.), (Finish::Mirror, 1.)] {
+            shape.material.finish = finish;
+            let record = shape.record();
+            assert_eq!(record[1][3], kind);
+            assert_eq!(record[2], [1., 1., 1., 0.]);
+        }
+        shape.material.tint = [0.5, 1., 0.2];
+        shape.material.optical_roughness = 0.2;
+        assert_eq!(shape.record()[2], [0.5, 1., 0.2, 0.2]);
+        shape.material.finish = Finish::Standard;
+        assert_eq!(shape.record()[2], [0.86, 0.055, 0.023, 0.35]);
+    }
+
+    #[test]
     fn resizing_keeps_base_and_round_cross_sections() {
         for kind in [Kind::Block, Kind::Cylinder, Kind::Sphere] {
             let mut s = Shape::new(kind, 0);
@@ -143,7 +163,7 @@ mod tests {
                 kind,
                 center: Vec3::ZERO,
                 size: Vec3::splat(2.),
-                color: [1.; 3],
+                material: Material::new([1.; 3]),
             };
             for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
                 assert_eq!(shape.hit(axis * 3., -axis), Some(2.));

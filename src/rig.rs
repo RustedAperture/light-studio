@@ -1,3 +1,4 @@
+use crate::material::Material;
 mod human;
 use glam::{Affine3A, EulerRot, Quat, Vec3, vec3};
 type Record = [f32; 4];
@@ -38,6 +39,8 @@ impl Surface {
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SavedRig {
+    #[serde(default = "Material::original_figure")]
+    pub material: Material,
     pub human: Option<std::sync::Arc<str>>,
     pub angles: [Vec3; N],
     pub translation: Vec3,
@@ -45,6 +48,7 @@ pub struct SavedRig {
 }
 
 pub struct Rig {
+    pub material: Material,
     pivots: [Vec3; N],
     pub angles: [Vec3; N],
     pub limits: bool,
@@ -69,6 +73,7 @@ fn blend(x: f32, center: f32, width: f32) -> f32 {
 impl Rig {
     pub fn snapshot(&self) -> SavedRig {
         SavedRig {
+            material: self.material,
             human: match &self.surface {
                 Surface::Human(h) => Some(h.asset.clone()),
                 Surface::Obj(_) => None,
@@ -80,6 +85,7 @@ impl Rig {
     }
 
     pub fn restore(&mut self, state: &SavedRig) {
+        self.material = state.material;
         self.angles = state.angles;
         self.translation = state.translation;
         self.limits = state.limits;
@@ -142,6 +148,7 @@ impl Rig {
     ) -> Self {
         let angles = std::array::from_fn(|i| surface.rest_angle(i));
         Self {
+            material: Material::FIGURE,
             surface,
             is_female,
             pivots,

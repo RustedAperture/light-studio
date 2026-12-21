@@ -1,3 +1,4 @@
+use crate::material::Material;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -22,6 +23,10 @@ pub enum Figure {
 }
 #[derive(PartialEq, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Scene {
+    #[serde(default = "Material::original_floor")]
+    pub floor: Material,
+    #[serde(default = "Material::original_figure")]
+    pub base_mesh: Material,
     pub camera: crate::camera::Camera,
     pub is_greyscale: bool,
     pub lighting: crate::lighting::Lighting,
@@ -35,6 +40,8 @@ pub struct Scene {
 impl Default for Scene {
     fn default() -> Self {
         Self {
+            floor: Material::FLOOR,
+            base_mesh: Material::FIGURE,
             camera: Default::default(),
             is_greyscale: false,
             lighting: Default::default(),

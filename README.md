@@ -5,7 +5,7 @@ A desktop lighting reference for 2D artists. Pose a mannequin and study how the 
 - [ ] Start in **Studio** or choose **Colour study** for a red block and white sphere.
 - [ ] Add objects, move them by dragging and use the colour swatch to study reflected light.
 - [ ] Open **Lighting** to aim a light, soften its shadows or add a stencil.
-- [ ] Toggle **Mirror + glass** and change diffuse bounces from 0 to 8. Zero keeps reflection and refraction.
+- [ ] Open **Materials** to edit colour, roughness, mirrors and glass.
 
 ## Save and reopen projects
 
@@ -13,7 +13,7 @@ A desktop lighting reference for 2D artists. Pose a mannequin and study how the 
 - **Open** (Ctrl+O) loads a project. You can also drop it onto the window or use `cargo run --release -- --project Evening.lightstudy`.
 - **New** (Ctrl+N) starts a fresh scene. New, Open and closing the window prompt you to save any unsaved edits.
 
-Projects preserve both stages, object colours, mannequin poses and limits, lights, stencil pixels, optics, bounces, camera framing, lock, guide visibility, greyscale and named views. Undo history stays in the current session.
+Projects preserve both stages, surface materials, mannequin poses and limits, lights, stencil pixels, optics, bounces, camera framing, lock, guide visibility, greyscale and named views. Undo history stays in the current session.
 
 The Basic Human meshes and credits travel with the project. Older CGTrader rigs require the matching local OBJ files. Projects have a 32 MiB limit. A failed load keeps the current scene intact.
 
@@ -22,9 +22,19 @@ The Basic Human meshes and credits travel with the project. Older CGTrader rigs 
 - Use **+ Block**, **+ Sphere** or **+ Cylinder**. Clear **Mannequin** for a still life.
 - Click a shape or use the object list. Drag its surface to move across the view. Drag the red X, green Y or blue Z arrowhead for one axis. The blue arrow controls world depth.
 - Drag or type the position and size values. Resizing keeps the base at its current height. **Floor** places the object on the ground.
-- Use the colour swatch to edit the matte surface. **Deselect** hides the arrows.
+- Use the swatch to edit colour or tint. **Deselect** hides the arrows.
 - **Undo** and **Redo** cover object edits, including a whole drag. Studio and Colour study keep separate objects and histories. Lights and the mannequin are shared.
 - Shapes stay aligned with the world axes.
+
+## Materials
+
+- Choose the floor, mannequin or an object in **Materials**. Click a primitive in the viewport to select it without moving it.
+- **Standard** uses a base colour. Roughness 0 gives sharp highlights and 1 is matte. Try a red floor under a white sphere and compare 0 and 2 diffuse bounces.
+- **Mirror** and **Glass** share a tint and roughness setting. Start at 0 for a sharp reflection or clear glass. Switching back to Standard restores the painted colour and roughness.
+- Each mannequin has one material. Both stages share the floor and mannequin. **Reset material** restores neutral matte shading.
+- **Mirror + glass** on Stage adds the demo props. Reflections and refraction work at zero diffuse bounces.
+
+New saves use project version 2. Version 1 files open with their original matte colours.
 
 ## Lighting
 
@@ -64,7 +74,7 @@ Capture mode opens the posed study with optics enabled, saves the window after 1
 
 Dragging uses half resolution per axis and one diffuse bounce unless disabled. Releasing returns to the selected depth and refines up to 128 samples at viewport resolution capped at 3840 × 2160.
 
-Spotlights cast hard shadows. Glass refracts viewing rays but blocks direct shadow rays. The prototype does not simulate focused light through glass. Live samples can be noisy.
+Spotlights cast hard shadows. Glass refracts viewing rays. Shadows approximate tinted transmission along straight rays, without focused caustics. Live samples can be noisy.
 
 ## Local mannequins
 

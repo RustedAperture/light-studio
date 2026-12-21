@@ -1,5 +1,5 @@
 use crate::lighting::{LAMP_FLOATS, MASK_PIXELS, MAX_LAMPS};
-const UNIFORM_FLOATS: usize = 36 + MAX_LAMPS * LAMP_FLOATS;
+const UNIFORM_FLOATS: usize = 48 + MAX_LAMPS * LAMP_FLOATS;
 use crate::scene::{Figure, Scene};
 use crate::shapes::Shape;
 use eframe::{egui, egui_wgpu::RenderState, wgpu::*};
@@ -15,7 +15,7 @@ pub struct Renderer {
     pub models: Vec<(String, Figure)>,
     pub import_errors: Vec<String>,
     output: Option<(BindGroup, egui::TextureId, [u32; 2], Texture)>,
-    last: Option<(Scene, bool)>,
+    last: Option<(Scene, bool, crate::material::Material)>,
     pub samples: u32,
 }
 impl Renderer {
@@ -97,7 +97,7 @@ impl Renderer {
             let prev = self
                 .last
                 .as_ref()
-                .and_then(|(s, _)| s.lighting.lamps.get(i))
+                .and_then(|(s, _, _)| s.lighting.lamps.get(i))
                 .and_then(|l| l.stencil());
             if prev.is_none_or(|old| !std::sync::Arc::ptr_eq(&old.pixels, &mask.pixels)) {
                 self.gpu.queue.write_buffer(
@@ -268,14 +268,20 @@ impl Renderer {
         if grow || self.output.as_ref().is_none_or(|o| o.2 != extent) {
             self.resize(extent);
         }
+        let figure = self
+            .rigs
+            .get(&s.figure)
+            .map_or(s.base_mesh, |rig| rig.material);
         if self
             .last
             .as_ref()
-            .is_none_or(|(prev, was_moving)| prev != s || *was_moving != moving)
+            .is_none_or(|(prev, was_moving, material)| {
+                prev != s || *was_moving != moving || *material != figure
+            })
         {
             self.upload_masks(s);
             self.samples = 0;
-            self.last = Some((s.clone(), moving));
+            self.last = Some((s.clone(), moving, figure));
         }
         let (group, id, [w, h], _) = self.output.as_ref().unwrap();
         if self.samples >= 128 {
@@ -307,7 +313,11 @@ impl Renderer {
         );
         data[28..31].copy_from_slice(&lights.sun_direction().to_array());
         data[32..35].copy_from_slice(&lights.sky.emission().to_array());
-        for (slot, lamp) in data[36..]
+        data[36..40].copy_from_slice(&s.floor.record());
+        data[40..44].copy_from_slice(&figure.record());
+        data[44] = s.floor.kind();
+        data[45] = figure.kind();
+        for (slot, lamp) in data[48..]
             .as_chunks_mut::<LAMP_FLOATS>()
             .0
             .iter_mut()

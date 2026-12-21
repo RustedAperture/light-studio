@@ -104,6 +104,7 @@ impl App {
                 self.r.install(models);
                 self.editors = [Editor::default(), Editor::study()];
                 self.nav = Default::default();
+                self.tab = crate::Tab::Stage;
                 self.lights = Default::default();
                 self.export_message.clear();
                 self.remember(None);
@@ -216,6 +217,7 @@ impl App {
                 if is_project(&path) {
                     self.request(ctx, Action::Open(path));
                 } else {
+                    self.tab = crate::Tab::Lighting;
                     self.lights.load(&mut self.s.lighting, &path);
                 }
             } else if !self.files.is_shortcut

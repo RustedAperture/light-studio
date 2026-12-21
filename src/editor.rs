@@ -1,4 +1,5 @@
 use crate::camera::Camera;
+use crate::material::Material;
 use crate::shapes::{Kind, STUDY, Shape};
 use eframe::egui::{self, Color32, DragValue, Pos2, Rect, Sense, Ui, Vec2, vec2};
 
@@ -16,6 +17,7 @@ struct Objects {
 
 #[derive(Default)]
 pub struct Editor {
+    is_floor_selected: bool,
     objects: Objects,
     undo: Vec<Objects>,
     redo: Vec<Objects>,
@@ -67,24 +69,105 @@ impl Editor {
         self.objects.items.push(shape);
         self.objects.selected = Some(i);
     }
+    fn history(&mut self, ui: &mut Ui) {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add_enabled(!self.redo.is_empty(), egui::Button::new("Redo"))
+                .clicked()
+            {
+                self.redo();
+            }
+            if ui
+                .add_enabled(!self.undo.is_empty(), egui::Button::new("Undo"))
+                .clicked()
+            {
+                self.undo();
+            }
+        });
+    }
+
+    pub fn materials(&mut self, ui: &mut Ui, floor: &mut Material, figure: Option<&mut Material>) {
+        ui.spacing_mut().item_spacing = vec2(6., 8.);
+        ui.strong("Surfaces");
+        let mut row = |name: &str, mat: Material, selected: bool| {
+            let [r, g, b, _] = mat.record();
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(16., 16.), Sense::hover());
+                ui.painter()
+                    .rect_filled(rect, 4., Color32::from(egui::Rgba::from_rgb(r, g, b)));
+                let response = ui.add_sized([100., 23.], egui::Button::selectable(selected, name));
+                ui.small(format!("{:?}", mat.finish));
+                response.clicked()
+            })
+            .inner
+        };
+        if let Some(mat) = figure.as_deref() {
+            if row(
+                "Mannequin",
+                *mat,
+                self.objects.selected.is_none() && !self.is_floor_selected,
+            ) {
+                self.objects.selected = None;
+                self.is_floor_selected = false;
+            }
+        } else {
+            self.is_floor_selected = true;
+        }
+        if row(
+            "Floor",
+            *floor,
+            self.objects.selected.is_none() && self.is_floor_selected,
+        ) {
+            self.objects.selected = None;
+            self.is_floor_selected = true;
+        }
+        for (i, obj) in self.objects.items.iter().enumerate() {
+            if row(
+                &format!("{:?} {}", obj.kind, i + 1),
+                obj.material,
+                self.objects.selected == Some(i),
+            ) {
+                self.objects.selected = Some(i);
+            }
+        }
+        ui.separator();
+        if self.objects.selected.is_some() {
+            ui.horizontal(|ui| {
+                ui.strong("Object");
+                self.history(ui);
+            });
+        }
+        if let Some(i) = self.objects.selected {
+            let before = self.objects.clone();
+            self.objects.items[i]
+                .material
+                .controls(ui, Material::OBJECT);
+            self.change(before, ui);
+        } else if !self.is_floor_selected
+            && let Some(mat) = figure
+        {
+            mat.controls(ui, Material::FIGURE);
+            ui.small("One material covers the whole figure.");
+        } else {
+            floor.controls(ui, Material::FLOOR);
+        }
+    }
+
+    pub fn pick_material(&mut self, ui: &mut Ui, view: Rect, camera: Camera) {
+        let surface = ui.interact(view, ui.id().with("material-pick"), Sense::click());
+        if surface.clicked()
+            && let Some(pos) = surface.interact_pointer_pos()
+            && let Some(i) = self.pick(view, pos, camera)
+        {
+            self.objects.selected = Some(i);
+        }
+    }
+
     pub fn controls(&mut self, ui: &mut Ui) {
         ui.separator();
         ui.horizontal(|ui| {
             ui.strong("Objects");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add_enabled(!self.redo.is_empty(), egui::Button::new("Redo"))
-                    .clicked()
-                {
-                    self.redo();
-                }
-                if ui
-                    .add_enabled(!self.undo.is_empty(), egui::Button::new("Undo"))
-                    .clicked()
-                {
-                    self.undo();
-                }
-            });
+            self.history(ui);
         });
         let before = self.objects.clone();
         ui.horizontal_wrapped(|ui| {
@@ -149,8 +232,7 @@ impl Editor {
                 });
                 s.resize_from_base(old_height);
                 ui.horizontal(|ui| {
-                    ui.color_edit_button_rgb(&mut s.color);
-                    ui.label("Colour");
+                    s.material.colour_control(ui);
                     if ui.button("Floor").clicked() {
                         s.center.y = 0.;
                     }

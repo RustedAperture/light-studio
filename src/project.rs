@@ -15,7 +15,7 @@ use std::{
     path::Path,
 };
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
 const CREDITS: &str = "Basic Human Female https://sketchfab.com/3d-models/basic-human-female-aa64062267dc4324a04dfdd15f2d2c42 and Basic Human Male https://sketchfab.com/3d-models/basic-human-male-598d1d1866df48f999fabadb017429d1 by DNC44 https://sketchfab.com/DNC44 under CC BY 4.0 https://creativecommons.org/licenses/by/4.0/ . Meshes triangulated, scaled and mapped to Light Study pose controls.";
 
@@ -86,7 +86,7 @@ impl Project {
     }
 
     fn validate(&self) -> Result<(), String> {
-        if self.version != VERSION {
+        if !(1..=VERSION).contains(&self.version) {
             return Err(format!("Unsupported project version {}.", self.version));
         }
         if self
@@ -106,6 +106,12 @@ impl Project {
         {
             return Err("Invalid mannequin or pose.".into());
         }
+        if !self.scene.floor.is_valid()
+            || !self.scene.base_mesh.is_valid()
+            || self.rigs.values().any(|r| !r.material.is_valid())
+        {
+            return Err("Invalid surface material.".into());
+        }
         let mut names = std::collections::HashSet::new();
         if !self.scene.camera.is_valid()
             || self
@@ -120,9 +126,9 @@ impl Project {
                 || !shape.size.is_finite()
                 || shape.size.min_element() < 0.02
                 || shape.size.max_element() > 5.
-                || shape.color.iter().any(|c| !(0.0..=1.).contains(c))
+                || !shape.material.is_valid()
             {
-                return Err("Invalid object dimensions or colour.".into());
+                return Err("Invalid object dimensions or material.".into());
             }
             let mut checked = *shape;
             checked.constrain();
@@ -217,6 +223,7 @@ impl Project {
         app.nav.views = self.views;
         app.nav.is_clean = self.is_clean;
         app.nav.is_locked = self.is_locked;
+        app.tab = crate::Tab::Stage;
         app.lights = crate::light_ui::LightEditor::for_scene(&app.s.lighting);
         app.export_message.clear();
         Ok(())
@@ -228,6 +235,7 @@ mod tests {
     use super::*;
     use crate::{
         lighting::{Lamp, MASK_PIXELS, Stencil},
+        material::{Finish, Material},
         shapes::{Kind, STUDY},
     };
     use glam::{Vec3, vec2, vec3};
@@ -254,6 +262,10 @@ mod tests {
         let mut angles = [Vec3::ZERO; 15];
         angles[3].z = 72.3;
         let rig = SavedRig {
+            material: Material {
+                roughness: 0.4,
+                ..Material::new([0.3; 3])
+            },
             human: None,
             angles,
             translation: vec3(0.06, -0.45, 0.2),
@@ -277,6 +289,14 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("Portrait.lightstudy");
         let mut project = example();
+        project.scene.floor = Material::new([0.8, 0.05, 0.05]);
+        project.stages[1][0].material.finish = Finish::Mirror;
+        project.stages[0][0].material = Material {
+            finish: Finish::Glass,
+            tint: [0.3, 0.8, 1.],
+            optical_roughness: 0.14,
+            ..Material::OBJECT
+        };
         for depth in [6, 0] {
             project.scene.depth = depth;
             project.write(&path).unwrap();
@@ -288,18 +308,51 @@ mod tests {
     }
 
     #[test]
+    fn version_one_preserves_the_original_matte_surfaces() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("Old.lightstudy");
+        let mut value = serde_json::to_value(example()).unwrap();
+        value["version"] = 1.into();
+        let scene = value["scene"].as_object_mut().unwrap();
+        scene.remove("floor");
+        scene.remove("base_mesh");
+        value["rigs"]["Female"]
+            .as_object_mut()
+            .unwrap()
+            .remove("material");
+        value["stages"][1][0] = serde_json::json!({
+            "kind":"Block","color":[0.5,0.2,0.1],"center":[0,1,0],"size":[1,1,1]
+        });
+        std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+        let restored = Project::read(&path).unwrap();
+        assert_eq!(
+            restored.stages[1][0].material,
+            Material::new([0.5, 0.2, 0.1])
+        );
+        assert_eq!(restored.scene.floor.record(), [0.46, 0.48, 0.52, 1.]);
+        assert_eq!(
+            restored.rigs["Female"].material.record(),
+            [0.39, 0.58, 0.74, 1.]
+        );
+        assert_eq!(restored.scene.base_mesh, restored.rigs["Female"].material);
+    }
+
+    #[test]
     fn invalid_files_are_rejected_before_rendering() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("damaged.lightstudy");
         let mut value = serde_json::to_value(example()).unwrap();
         for (key, bad) in [
-            ("/version", serde_json::json!(2)),
+            ("/version", serde_json::json!(VERSION + 1)),
             (
                 "/scene/lighting/lamps/0/emitter/Spot/stencil/pixels",
                 serde_json::json!("AA=="),
             ),
             ("/views/0/1/fov", serde_json::json!(0)),
             ("/scene/depth", serde_json::json!(15)),
+            ("/scene/floor/roughness", serde_json::json!(1.1)),
+            ("/rigs/Female/material/tint/0", serde_json::json!(-0.01)),
+            ("/stages/0/0/optical_roughness", serde_json::json!(2)),
             ("/active_model", serde_json::json!("Missing")),
         ] {
             let old = value.pointer_mut(key).unwrap().take();

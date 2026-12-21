@@ -1,5 +1,5 @@
 use crate::{
-    GOLD,
+    GOLD, Tab,
     camera::Camera,
     lighting::{Emitter, Lamp, Lighting, MAX_LAMPS, Source, Stencil},
 };
@@ -15,7 +15,6 @@ enum Selection {
 
 pub struct LightEditor {
     selected: Selection,
-    pub is_open: bool,
     is_aiming: bool,
     error: String,
 }
@@ -24,7 +23,6 @@ impl Default for LightEditor {
     fn default() -> Self {
         Self {
             selected: Selection::Lamp(0),
-            is_open: false,
             is_aiming: false,
             error: String::new(),
         }
@@ -103,7 +101,6 @@ impl LightEditor {
     }
 
     pub fn load(&mut self, lights: &mut Lighting, path: &std::path::Path) {
-        self.is_open = true;
         let Selection::Lamp(i) = self.selected else {
             self.error = "Select a spotlight before dropping a PNG.".into();
             return;
@@ -261,6 +258,7 @@ impl LightEditor {
         view: Rect,
         camera: Camera,
         lights: &mut Lighting,
+        tab: &mut Tab,
     ) -> bool {
         let painter = ui.painter().with_clip_rect(view);
         let mut moving = false;
@@ -275,7 +273,8 @@ impl LightEditor {
                 Color32::WHITE
             };
             let center = camera.project(view, lamp.position);
-            if self.is_open && is_selected && matches!(lamp.emitter, Emitter::Area { .. }) {
+            if *tab == Tab::Lighting && is_selected && matches!(lamp.emitter, Emitter::Area { .. })
+            {
                 let (u, v) = lamp.panel_axes();
                 let corners = [-u - v, u - v, u + v, -u + v]
                     .map(|d| camera.project(view, lamp.position + d * 0.5));
@@ -295,7 +294,7 @@ impl LightEditor {
                     )
                     .on_hover_cursor(egui::CursorIcon::Grab);
                 if handle.clicked() || handle.dragged() {
-                    self.is_open = true;
+                    *tab = Tab::Lighting;
                     self.select(id);
                     if handle.dragged() {
                         lamp.position += camera.drag(handle.drag_delta(), scale);
@@ -325,7 +324,7 @@ impl LightEditor {
                     color,
                 );
             }
-            if self.is_open
+            if *tab == Tab::Lighting
                 && is_selected
                 && self.is_aiming
                 && let Some((pos, scale)) = camera.project(view, lamp.target)
@@ -362,6 +361,7 @@ fn dragging_the_second_lamp_and_its_aim_keeps_the_first_fixed() {
     let camera = Camera::default();
     let mut lights = Lighting::default();
     let mut editor = LightEditor::default();
+    let mut tab = Tab::Stage;
     editor.add(&mut lights, Lamp::area());
     let position = lights.lamps[1].position;
     let target = lights.lamps[1].target;
@@ -389,11 +389,11 @@ fn dragging_the_second_lamp_and_its_aim_keeps_the_first_fixed() {
                     ..Default::default()
                 },
                 |ui| {
-                    editor.overlay(ui, view, camera, &mut lights);
+                    editor.overlay(ui, view, camera, &mut lights, &mut tab);
                 },
             );
         }
-        assert!(editor.is_open && editor.selected == Selection::Lamp(1));
+        assert!(tab == Tab::Lighting && editor.selected == Selection::Lamp(1));
         assert!(lights.lamps[0] == Lamp::spot());
         let changed = if is_aiming {
             lights.lamps[1].target

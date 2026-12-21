@@ -7,6 +7,7 @@ struct Settings {
     optics: f32, mesh_root: f32, count:f32, show_figure:f32,
     camera:vec4f, forward:vec4f, right:vec4f, up:vec4f,
     sun:vec4f, sun_direction:vec4f, sky:vec4f,
+    floor_surface:vec4f, figure_surface:vec4f, finishes:vec4f,
     lamps:array<Lamp,8>,
 }
 @group(0) @binding(0) var<uniform> cfg: Settings;
@@ -20,11 +21,11 @@ fn random()->f32{
     x=(x^(x>>16u))*2246822519u;
     return f32(x^(x>>13u))/4294967296.;
 }
-struct Hit { t:f32, n:vec3f, color:vec3f, kind:u32 }
+struct Hit { t:f32, n:vec3f, surface:vec4f, kind:u32 }
 var<private> hit:Hit;
 var<private> o:vec3f;
 var<private> d:vec3f;
-fn ball(c:vec3f,r:f32,col:vec3f,k:u32){
+fn ball(c:vec3f,r:f32,col:vec4f,k:u32){
     let v=o-c;
     let b=dot(v,d);
     let h=b*b-dot(v,v)+r*r;
@@ -51,7 +52,9 @@ fn triangle(i:u32){
     let t=dot(ac,q)/det;
     if t<=.0001 || t>=hit.t{return;}
     let n=normalize((1.-u-w)*mannequin[i+1].xyz+u*mannequin[i+3].xyz+w*mannequin[i+5].xyz);
-    hit=Hit(t,select(n,-n,dot(n,d)>0.),vec3f(.39,.58,.74),0u);
+    let finish=u32(cfg.finishes.y);
+    // Refraction needs the outward normal to distinguish entry from exit.
+    hit=Hit(t,select(n,-n,finish!=2u && dot(n,d)>0.),cfg.figure_surface,finish);
 }
 
 fn base_mesh(){
@@ -74,12 +77,12 @@ fn base_mesh(){
         node=u32(lo.w);
     }
 }
-struct Primitive {center:vec3f,kind:f32,half_size:vec3f,padding:f32,color:vec4f}
+struct Primitive {center:vec3f,kind:f32,half_size:vec3f,finish:f32,color:vec4f}
 @group(0) @binding(5) var<storage,read> shapes:array<Primitive>;
 fn primitive(shape:Primitive){
     let r=shape.half_size;
     let p=o-shape.center;
-    if shape.kind==1.{ball(shape.center,r.x,shape.color.xyz,0u);return;}
+    if shape.kind==1.{ball(shape.center,r.x,shape.color,u32(shape.finish));return;}
     let inv=1./select(d,vec3f(1e-12),abs(d)<vec3f(1e-12));
     let a=(-r-p)*inv;
     let b=( r-p)*inv;
@@ -93,7 +96,7 @@ fn primitive(shape:Primitive){
         let t=select(far,near,entering);
         if t<hit.t {
             let n=select(sign(d)*step(hi,vec3f(t)),-sign(d)*step(vec3f(t),lo),entering);
-            hit=Hit(t,normalize(n),shape.color.xyz,0u);
+            hit=Hit(t,normalize(n),shape.color,u32(shape.finish));
         }
         return;
     }
@@ -112,16 +115,16 @@ fn primitive(shape:Primitive){
         let pt=p+t*d;
         var n=vec3f(0,sign(pt.y),0);
         if t!=lo.y && t!=hi.y{n=normalize(vec3f(pt.x,0,pt.z));}
-        hit=Hit(t,n,shape.color.xyz,0u);
+        hit=Hit(t,n,shape.color,u32(shape.finish));
     }
 }
 fn trace(origin:vec3f,dir:vec3f)->Hit{
     o=origin;d=dir;
-    hit=Hit(1000.,vec3f(0),vec3f(0),0u);
-    if d.y<0. && o.y>0.{hit=Hit(-o.y/d.y,vec3f(0,1,0),vec3f(.46,.48,.52),0u);}
+    hit=Hit(1000.,vec3f(0),vec4f(0),0u);
+    if d.y<0. && o.y>0.{hit=Hit(-o.y/d.y,vec3f(0,1,0),cfg.floor_surface,u32(cfg.finishes.x));}
     if d.z<0. && o.z> -1.7{
         let t=(-1.7-o.z)/d.z;
-        if t<hit.t{hit=Hit(t,vec3f(0,0,1),vec3f(.32,.36,.42),0u);}
+        if t<hit.t{hit=Hit(t,vec3f(0,0,1),vec4f(.32,.36,.42,1),0u);}
     }
     for(var i=0u;i<u32(cfg.count);i++){primitive(shapes[i]);}
     if cfg.optics>0.{
@@ -130,9 +133,9 @@ fn trace(origin:vec3f,dir:vec3f)->Hit{
         let t=dot(v,n)/dot(d,n);
         let q=t*d-v;
         if t>.0001 && t<hit.t && abs(q.y)<1.13 && abs(dot(q,vec3f(n.z,0,-n.x)))<.65{
-            hit=Hit(t,n,vec3f(.93),1u);
+            hit=Hit(t,n,vec4f(vec3f(.93),0),1u);
         }
-        ball(vec3f(.85,.365,.51),.365,vec3f(.98,1,1),2u);
+        ball(vec3f(.85,.365,.51),.365,vec4f(.98,1,1,0),2u);
     }
     if cfg.show_figure>0.{base_mesh();}
     return hit;
@@ -157,12 +160,47 @@ fn spot_factor(lamp:Lamp,i:u32,ray:vec3f,forward:f32)->f32{
     let ij=vec2u(uv*256.);
     return cone*mask[i*65536u+ij.y*256u+ij.x];
 }
-fn lighting(p:vec3f,n:vec3f)->vec3f{
+fn fresnel(cosine:f32)->f32{
+    return .04+.96*pow(1.-clamp(cosine,0.,1.),5.);
+}
+
+// Straight shadow rays approximate transmission without tracing focused caustics.
+fn visibility(p:vec3f,dir:vec3f,distance:f32)->vec3f{
+    var transmission=vec3f(1.);
+    var travelled=0.;
+    for(var i=0;i<9;i++){
+        let blocker=trace(p+travelled*dir,dir);
+        travelled+=blocker.t;
+        if travelled>=distance{return transmission;}
+        if blocker.kind!=2u{return vec3f(0);}
+        transmission*=(1.-fresnel(abs(dot(blocker.n,dir))))*sqrt(blocker.surface.rgb);
+        travelled+=.0005;
+    }
+    return vec3f(0);
+}
+
+// GGX with the diffuse 1/pi factor already absorbed in the light powers.
+fn response(surface:vec4f,n:vec3f,v:vec3f,l:vec3f,kind:u32)->vec3f{
+    let rough=surface.w;
+    if rough>=1. && kind==0u{return surface.rgb;}
+    let alpha=max(.025,rough*rough);
+    let nh=clamp(dot(n,normalize(v+l)),0.,1.);
+    let den=nh*nh*(alpha*alpha-1.)+1.;
+    let k=(rough+1.)*(rough+1.)*.125;
+    let g=.25/(mix(max(dot(n,v),0.),1.,k)*mix(dot(n,l),1.,k));
+    let spec=alpha*alpha*g/(den*den);
+    if kind==1u{return surface.rgb*spec;}
+    if kind==2u{return vec3f(fresnel(dot(n,v))*spec);}
+    let f=.04*(1.-rough*rough);
+    return surface.rgb*(1.-f)+vec3f(f*spec);
+}
+
+fn lighting(p:vec3f,n:vec3f,view:vec3f,h:Hit)->vec3f{
     var l=vec3f(0.);
     if any(cfg.sun.rgb>vec3f(0.)){
         let sun=sunlight();
-        if dot(n,sun)>0. && trace(p,sun).t>=1000.{
-            l+=cfg.sun.rgb*dot(n,sun);
+        if dot(n,sun)>0.{
+            l+=cfg.sun.rgb*dot(n,sun)*visibility(p,sun,1000.)*response(h.surface,n,view,sun,h.kind);
         }
     }
     for(var i=0u;i<u32(cfg.lamp_count);i++){
@@ -183,12 +221,24 @@ fn lighting(p:vec3f,n:vec3f)->vec3f{
         if cosine<=0. || forward<=0.{continue;}
         var factor=forward;
         if !area {factor=spot_factor(lamp,i,-dir,forward);}
-        if factor>0. && trace(p,dir).t>=sqrt(r2){
-            l+=lamp.power.rgb*factor*cosine/r2;
+        if factor>0.{
+            l+=lamp.power.rgb*factor*cosine/r2*visibility(p,dir,sqrt(r2))*response(h.surface,n,view,dir,h.kind);
         }
     }
     return l;
 }
+fn optical_normal(n:vec3f,ray:vec3f,rough:f32)->vec3f{
+    if rough==0.{return n;}
+    let alpha=rough*rough;
+    let u=min(random(),.999999);
+    let cosine=sqrt((1.-u)/(1.-u+alpha*alpha*u));
+    let phi=6.283185*random();
+    let tangent=normalize(cross(n,select(vec3f(0,0,1),vec3f(1,0,0),abs(n.z)>.99)));
+    let m=n*cosine+sqrt(1.-cosine*cosine)*(cos(phi)*tangent+sin(phi)*cross(n,tangent));
+    // Reject microfacets that would send a reflection inside the object.
+    return select(n,m,dot(reflect(ray,m),n)>0.);
+}
+
 fn radiance(start:vec3f,dir:vec3f)->vec3f{
     var origin=start;var ray=dir;
     var light=vec3f(0);var weight=vec3f(1);
@@ -197,24 +247,32 @@ fn radiance(start:vec3f,dir:vec3f)->vec3f{
         let h=trace(origin,ray);
         if h.t>=1000.{light+=weight*cfg.sky.rgb;break;}
         let p=origin+h.t*ray;
-        weight*=h.color;
+        let entering=dot(h.n,ray)<0.;
+        let outward=select(-h.n,h.n,entering);
+        origin=p+.0005*outward;
+        if entering || h.kind!=2u{light+=weight*lighting(origin,outward,-ray,h);}
         if h.kind>0u{
-            let entering=dot(h.n,ray)<0.;
-            let n=select(-h.n,h.n,entering);
-            let transmitted=refract(ray,n,select(1.5,1./1.5,entering));
-            let fresnel=.04+.96*pow(1.-clamp(dot(-ray,n),0.,1.),5.);
-            if h.kind==1u || length(transmitted)<.1 || random()<fresnel{
+            let n=optical_normal(outward,ray,h.surface.w);
+            if h.kind==1u{
+                weight*=h.surface.rgb;
                 ray=reflect(ray,n);
-            }else{ray=transmitted;}
-            origin=p+.001*ray;
+                continue;
+            }
+            let transmitted=refract(ray,n,select(1.5,1./1.5,entering));
+            if dot(transmitted,outward)>=0. || random()<fresnel(dot(-ray,n)){
+                ray=reflect(ray,n);
+            }else{
+                ray=transmitted;
+                weight*=sqrt(h.surface.rgb);
+                origin=p-.0005*outward;
+            }
             continue;
         }
-        origin=p+h.n*.0005;
-        light+=weight*lighting(origin,h.n);
+        weight*=h.surface.rgb;
         let z=2.*random()-1.;
         let phi=6.283185*random();
         let r=sqrt(1.-z*z);
-        ray=normalize(h.n+vec3f(r*cos(phi),r*sin(phi),z));
+        ray=normalize(outward+vec3f(r*cos(phi),r*sin(phi),z));
         if diffuse>=cfg.depth{
             if trace(origin,ray).t>=1000.{light+=weight*cfg.sky.rgb;}
             break;
