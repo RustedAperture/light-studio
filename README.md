@@ -8,7 +8,7 @@ A desktop lighting reference for 2D artists. This prototype tests a staged scene
 
 ## Run
 
-Use a current stable Rust toolchain, a native linker and Vulkan drivers. On NixOS with Rust already installed, run `nix-shell` first.
+On Linux with Nix flakes and Vulkan drivers, run `direnv allow` once per checkout or use `nix develop` for the pinned Rust toolchain and desktop libraries. To launch directly, use `nix develop -c cargo run --release`. Without Nix, install stable Rust, a native linker and Vulkan drivers.
 
 ```sh
 cargo run --release
