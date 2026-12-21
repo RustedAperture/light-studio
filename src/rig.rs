@@ -36,6 +36,14 @@ impl Surface {
     }
 }
 
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SavedRig {
+    pub human: Option<std::sync::Arc<str>>,
+    pub angles: [Vec3; N],
+    pub translation: Vec3,
+    pub limits: bool,
+}
+
 pub struct Rig {
     pivots: [Vec3; N],
     pub angles: [Vec3; N],
@@ -59,6 +67,24 @@ fn blend(x: f32, center: f32, width: f32) -> f32 {
 }
 
 impl Rig {
+    pub fn snapshot(&self) -> SavedRig {
+        SavedRig {
+            human: match &self.surface {
+                Surface::Human(h) => Some(h.asset.clone()),
+                Surface::Obj(_) => None,
+            },
+            angles: self.angles,
+            translation: self.translation,
+            limits: self.limits,
+        }
+    }
+
+    pub fn restore(&mut self, state: &SavedRig) {
+        self.angles = state.angles;
+        self.translation = state.translation;
+        self.limits = state.limits;
+    }
+
     pub fn new(mut records: Vec<Record>, offset: usize, female: bool) -> Self {
         let (neck, shoulder, elbow, wrist, hip, knee, ankle) = if female {
             (

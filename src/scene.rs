@@ -14,18 +14,20 @@ mod tests {
         }
     }
 }
-#[derive(PartialEq, Eq, Hash, Clone, Copy)]
+#[derive(PartialEq, Eq, Hash, Clone, Copy, Default)]
 pub enum Figure {
+    #[default]
     BaseMesh,
     Local(u32),
 }
-#[derive(PartialEq, Clone)]
+#[derive(PartialEq, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Scene {
     pub camera: crate::camera::Camera,
     pub is_greyscale: bool,
     pub lighting: crate::lighting::Lighting,
     pub is_study: bool,
     pub is_figure_visible: bool,
+    #[serde(skip)]
     pub figure: Figure,
     pub is_optical: bool,
     pub depth: u32,

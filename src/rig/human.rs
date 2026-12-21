@@ -3,6 +3,7 @@ use crate::obj::{self, Vertex};
 use glam::{Affine3A, Quat, Vec3};
 
 pub(super) struct Human {
+    pub asset: std::sync::Arc<str>,
     collarbones: [Vec3; 2],
     vertices: Vec<WeightedVertex>,
     pub posed: Vec<(Vec3, Vec3)>,
@@ -74,7 +75,9 @@ impl Rig {
         }
         let mut records = Vec::new();
         obj::build(&mut triangles, offset, &mut records);
+        use base64::Engine;
         let skin = Human {
+            asset: base64::prelude::BASE64_STANDARD.encode(bytes).into(),
             collarbones: [joints[N], joints[N + 1]],
             vertices,
             posed: Vec::with_capacity(count),

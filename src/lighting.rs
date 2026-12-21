@@ -5,7 +5,7 @@ pub const MAX_LAMPS: usize = 8;
 pub const LAMP_FLOATS: usize = 24;
 pub const MASK_PIXELS: usize = 256 * 256;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Source {
     pub is_enabled: bool,
     pub intensity: f32,
@@ -50,9 +50,10 @@ impl Source {
     }
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Stencil {
     pub name: String,
+    #[serde(with = "crate::project::pixels")]
     pub pixels: Arc<[f32]>,
     pub is_enabled: bool,
     pub offset: Vec2,
@@ -74,7 +75,7 @@ impl Stencil {
     }
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Emitter {
     Spot {
         spread: f32,
@@ -86,7 +87,7 @@ pub enum Emitter {
     },
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Lamp {
     pub source: Source,
     pub position: Vec3,
@@ -169,7 +170,7 @@ impl Lamp {
     }
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Lighting {
     pub sun: Source,
     pub sky: Source,

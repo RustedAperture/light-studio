@@ -1,0 +1,314 @@
+use crate::{
+    App,
+    camera::Camera,
+    editor::Editor,
+    lighting::{Emitter, MAX_LAMPS},
+    models::Models,
+    rig::SavedRig,
+    scene::{Figure, Scene},
+    shapes::Shape,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    io::{Read, Write},
+    path::Path,
+};
+
+const VERSION: u32 = 1;
+const MAX_BYTES: u64 = 32 * 1024 * 1024;
+const CREDITS: &str = "Basic Human Female https://sketchfab.com/3d-models/basic-human-female-aa64062267dc4324a04dfdd15f2d2c42 and Basic Human Male https://sketchfab.com/3d-models/basic-human-male-598d1d1866df48f999fabadb017429d1 by DNC44 https://sketchfab.com/DNC44 under CC BY 4.0 https://creativecommons.org/licenses/by/4.0/ . Meshes triangulated, scaled and mapped to Light Study pose controls.";
+
+#[derive(Serialize, Deserialize, PartialEq)]
+pub struct Project {
+    version: u32,
+    scene: Scene,
+    active_model: Option<String>,
+    rigs: BTreeMap<String, SavedRig>,
+    credits: Option<String>,
+    stages: [Vec<Shape>; 2],
+    views: Vec<(String, Camera)>,
+    is_locked: bool,
+    is_clean: bool,
+}
+
+pub mod pixels {
+    use base64::{Engine, prelude::BASE64_STANDARD};
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+    use std::sync::Arc;
+
+    pub fn serialize<S: Serializer>(values: &[f32], s: S) -> Result<S::Ok, S::Error> {
+        let bytes: Vec<u8> = values.iter().map(|v| (v * 255.).round() as u8).collect();
+        s.serialize_str(&BASE64_STANDARD.encode(bytes))
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<[f32]>, D::Error> {
+        let bytes = BASE64_STANDARD
+            .decode(String::deserialize(d)?)
+            .map_err(D::Error::custom)?;
+        if bytes.len() != crate::lighting::MASK_PIXELS {
+            return Err(D::Error::custom("Invalid stencil size"));
+        }
+        Ok(bytes.into_iter().map(|v| v as f32 / 255.).collect())
+    }
+}
+
+impl Project {
+    pub fn capture(app: &App) -> Self {
+        let rigs: BTreeMap<_, _> = app
+            .r
+            .models
+            .iter()
+            .map(|(name, id)| (name.clone(), app.r.rigs[id].snapshot()))
+            .collect();
+        let active_model = app
+            .r
+            .models
+            .iter()
+            .find(|(_, id)| *id == app.s.figure)
+            .map(|(name, _)| name.clone());
+        // GPU offsets depend on the other meshes loaded and cannot identify a saved model.
+        let mut scene = app.s.clone();
+        scene.figure = Figure::BaseMesh;
+        Self {
+            version: VERSION,
+            scene,
+            active_model,
+            credits: rigs
+                .values()
+                .any(|r| r.human.is_some())
+                .then(|| CREDITS.to_owned()),
+            rigs,
+            stages: app.editors.each_ref().map(|e| e.shapes().to_vec()),
+            views: app.nav.views.clone(),
+            is_locked: app.nav.is_locked,
+            is_clean: app.nav.is_clean,
+        }
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if self.version != VERSION {
+            return Err(format!("Unsupported project version {}.", self.version));
+        }
+        if self
+            .rigs
+            .keys()
+            .any(|n| !matches!(n.as_str(), "Male" | "Female"))
+            || self
+                .active_model
+                .as_ref()
+                .is_some_and(|n| !self.rigs.contains_key(n))
+            || self.rigs.values().any(|r| {
+                !r.translation.is_finite()
+                    || r.angles
+                        .iter()
+                        .any(|v| !v.is_finite() || v.abs().max_element() > 180.)
+            })
+        {
+            return Err("Invalid mannequin or pose.".into());
+        }
+        let mut names = std::collections::HashSet::new();
+        if !self.scene.camera.is_valid()
+            || self
+                .views
+                .iter()
+                .any(|(name, c)| name.trim().is_empty() || !names.insert(name) || !c.is_valid())
+        {
+            return Err("Invalid camera or saved view.".into());
+        }
+        for shape in self.stages.iter().flatten() {
+            if !shape.center.is_finite()
+                || !shape.size.is_finite()
+                || shape.size.min_element() < 0.02
+                || shape.size.max_element() > 5.
+                || shape.color.iter().any(|c| !(0.0..=1.).contains(c))
+            {
+                return Err("Invalid object dimensions or colour.".into());
+            }
+            let mut checked = *shape;
+            checked.constrain();
+            if checked != *shape {
+                return Err("Invalid object placement.".into());
+            }
+        }
+        let l = &self.scene.lighting;
+        let valid = |s: crate::lighting::Source| {
+            (0.0..=5.).contains(&s.intensity) && (2000.0..=12000.).contains(&s.kelvin)
+        };
+        if self.scene.depth > 8
+            || l.lamps.len() > MAX_LAMPS
+            || !valid(l.sun)
+            || !valid(l.sky)
+            || !(-180.0..=180.).contains(&l.azimuth)
+            || !(0.0..=90.).contains(&l.elevation)
+            || !(0.0..=15.).contains(&l.softness)
+        {
+            return Err("Invalid lighting settings.".into());
+        }
+        for lamp in &l.lamps {
+            let ok = match &lamp.emitter {
+                Emitter::Area { size, roll } => {
+                    size.is_finite()
+                        && size.min_element() >= 0.05
+                        && size.max_element() <= 5.
+                        && (-180.0..=180.).contains(roll)
+                }
+                Emitter::Spot { spread, stencil } => {
+                    (5.0..=150.).contains(spread)
+                        && stencil.as_ref().is_none_or(|m| {
+                            (0.05..=4.).contains(&m.scale)
+                                && m.offset.is_finite()
+                                && m.offset.abs().max_element() <= 1.
+                                && (-180.0..=180.).contains(&m.angle)
+                        })
+                }
+            };
+            if !valid(lamp.source) || !lamp.position.is_finite() || !lamp.target.is_finite() || !ok
+            {
+                return Err("Invalid spotlight or area light.".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn read(path: &Path) -> Result<Self, String> {
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .and_then(|f| f.take(MAX_BYTES + 1).read_to_end(&mut bytes))
+            .map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > MAX_BYTES {
+            return Err("Project exceeds 32 MiB.".into());
+        }
+        let project: Self =
+            serde_json::from_slice(&bytes).map_err(|e| format!("Invalid project: {e}"))?;
+        project.validate()?;
+        Ok(project)
+    }
+
+    pub fn write(&self, path: &Path) -> Result<(), String> {
+        self.validate()?;
+        let bytes = serde_json::to_vec(self).map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > MAX_BYTES {
+            return Err("Project exceeds 32 MiB.".into());
+        }
+        let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))
+            .map_err(|e| e.to_string())?;
+        file.write_all(&bytes)
+            .and_then(|_| file.as_file().sync_all())
+            .map_err(|e| e.to_string())?;
+        file.persist(path).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn apply(mut self, app: &mut App) -> Result<(), String> {
+        let limit = app.r.gpu.device.limits().max_storage_buffer_binding_size as usize;
+        let models = Models::build(Some(&self.rigs), limit)?;
+        if let Some(name) = self.active_model {
+            self.scene.figure = models
+                .labels
+                .iter()
+                .find(|(n, _)| *n == name)
+                .ok_or("Missing mannequin.")?
+                .1;
+        }
+        app.r.install(models);
+        app.s = self.scene;
+        app.editors = self.stages.map(Editor::from_shapes);
+        app.nav = Default::default();
+        app.nav.views = self.views;
+        app.nav.is_clean = self.is_clean;
+        app.nav.is_locked = self.is_locked;
+        app.lights = crate::light_ui::LightEditor::for_scene(&app.s.lighting);
+        app.export_message.clear();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        lighting::{Lamp, MASK_PIXELS, Stencil},
+        shapes::{Kind, STUDY},
+    };
+    use glam::{Vec3, vec2, vec3};
+
+    fn example() -> Project {
+        let mut scene = Scene {
+            is_study: true,
+            is_optical: true,
+            depth: 6,
+            ..Default::default()
+        };
+        let mut mask = Stencil::new(
+            "blinds.png".into(),
+            (0..MASK_PIXELS).map(|i| (i % 256) as f32 / 255.).collect(),
+        );
+        mask.is_enabled = false;
+        mask.offset = vec2(-0.1, 0.34);
+        mask.angle = 49.;
+        scene.lighting.lamps[0].emitter = Emitter::Spot {
+            spread: 37.,
+            stencil: Some(mask),
+        };
+        scene.lighting.lamps.push(Lamp::area());
+        let mut angles = [Vec3::ZERO; 15];
+        angles[3].z = 72.3;
+        let rig = SavedRig {
+            human: None,
+            angles,
+            translation: vec3(0.06, -0.45, 0.2),
+            limits: false,
+        };
+        Project {
+            version: VERSION,
+            scene,
+            active_model: Some("Female".into()),
+            rigs: BTreeMap::from([("Female".into(), rig)]),
+            credits: None,
+            stages: [vec![Shape::new(Kind::Cylinder, 0)], STUDY.to_vec()],
+            views: vec![("Portrait".into(), Camera::default())],
+            is_locked: true,
+            is_clean: true,
+        }
+    }
+
+    #[test]
+    fn portable_scene_preserves_both_stages_pose_and_mask_across_replacements() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("Portrait.lightstudy");
+        let mut project = example();
+        for depth in [6, 0] {
+            project.scene.depth = depth;
+            project.write(&path).unwrap();
+            assert!(Project::read(&path).unwrap() == project);
+        }
+        project.stages[1][0].size.z = 9.;
+        assert!(project.write(&path).is_err());
+        assert_eq!(Project::read(&path).unwrap().scene.depth, 0);
+    }
+
+    #[test]
+    fn invalid_files_are_rejected_before_rendering() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("damaged.lightstudy");
+        let mut value = serde_json::to_value(example()).unwrap();
+        for (key, bad) in [
+            ("/version", serde_json::json!(2)),
+            (
+                "/scene/lighting/lamps/0/emitter/Spot/stencil/pixels",
+                serde_json::json!("AA=="),
+            ),
+            ("/views/0/1/fov", serde_json::json!(0)),
+            ("/scene/depth", serde_json::json!(15)),
+            ("/active_model", serde_json::json!("Missing")),
+        ] {
+            let old = value.pointer_mut(key).unwrap().take();
+            *value.pointer_mut(key).unwrap() = bad;
+            std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+            assert!(Project::read(&path).is_err(), "{key}");
+            *value.pointer_mut(key).unwrap() = old;
+        }
+        std::fs::write(&path, b"{").unwrap();
+        assert!(Project::read(&path).is_err());
+    }
+}

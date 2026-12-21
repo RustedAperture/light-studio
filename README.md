@@ -7,6 +7,16 @@ A desktop lighting reference for 2D artists. Pose a mannequin and study how the 
 - [ ] Open **Lighting** to aim a light, soften its shadows or add a stencil.
 - [ ] Toggle **Mirror + glass** and change diffuse bounces from 0 to 8. Zero keeps reflection and refraction.
 
+## Save and reopen projects
+
+- **Save** (Ctrl+S) writes a single `.lightstudy` file. Use **Save as** (Ctrl+Shift+S) to keep a separate version.
+- **Open** (Ctrl+O) loads a project. You can also drop it onto the window or use `cargo run --release -- --project Evening.lightstudy`.
+- **New** (Ctrl+N) starts a fresh scene. New, Open and closing the window prompt you to save any unsaved edits.
+
+Projects preserve both stages, object colours, mannequin poses and limits, lights, stencil pixels, optics, bounces, camera framing, lock, guide visibility, greyscale and named views. Undo history stays in the current session.
+
+The Basic Human meshes and credits travel with the project. Older CGTrader rigs require the matching local OBJ files. Projects have a 32 MiB limit. A failed load keeps the current scene intact.
+
 ## Stage objects
 
 - Use **+ Block**, **+ Sphere** or **+ Cylinder**. Clear **Mannequin** for a still life.
@@ -14,7 +24,7 @@ A desktop lighting reference for 2D artists. Pose a mannequin and study how the 
 - Drag or type the position and size values. Resizing keeps the base at its current height. **Floor** places the object on the ground.
 - Use the colour swatch to edit the matte surface. **Deselect** hides the arrows.
 - **Undo** and **Redo** cover object edits, including a whole drag. Studio and Colour study keep separate objects and histories. Lights and the mannequin are shared.
-- Changes last until **Reset scene** or exit. Shapes stay aligned with the world axes.
+- Shapes stay aligned with the world axes.
 
 ## Lighting
 
@@ -25,14 +35,14 @@ A desktop lighting reference for 2D artists. Pose a mannequin and study how the 
 - Set the spot’s full cone angle with **Spread**. For area lights, change the panel width, height and roll. Larger panels soften shadows while keeping total power constant.
 - Select a spot and drop a PNG onto the window. Black blocks its beam and white transmits it. Adjust the stencil’s offset, scale and rotation. Uncheck **Stencil** to bypass it or drop another image to replace it. Each spotlight has its own mask.
 
-Intensity uses relative units. Colour temperature approximates blackbody colour. The area panels emit from one side and their outlines are viewport guides. Light settings and masks last until scene reset or exit.
+Intensity uses relative units. Colour temperature approximates blackbody colour. The area panels emit from one side and their outlines are viewport guides.
 
 ## Frame a reference
 
 - Point inside the viewport. Hold right-click to look and release it to edit. **WASD** follows your horizontal heading. **Space** rises and **Ctrl** descends. You can fly through objects.
 - **Home** restores the initial view. **Lock** prevents flight and reframing while you edit the scene.
 - **Perspective** uses vertical field of view. **Orthographic** uses the visible height in scene units. Lower the height to zoom in.
-- Under **Saved views**, enter a unique name and click **Save**. Click a name to recall its framing or **Update** to replace it. Views last until scene reset or exit. Camera changes stay out of object undo.
+- Under **Saved views**, enter a unique name and click **Save**. Click a name to recall its framing or **Update** to replace it. Save the project to keep the views. Camera changes stay out of object undo.
 - **Greyscale** changes the displayed values without editing materials. **Hide guides** removes viewport handles and the status label.
 - After 128 samples, **Export PNG** saves the current rendered view without overlays to `references/` in the working directory. The panel shows the saved path. The command-line `--capture` option still includes the interface.
 
@@ -91,7 +101,7 @@ Choose **T-pose**, **Wave**, **Seated**, **Balance** or **Spear** in the scene p
 3. Use **Reset joint** for one joint or **Reset pose** to return to the supplied stance.
 4. Turn off **Pose joints** to hide the handles while keeping the pose.
 
-Each mannequin has 15 editable joints. Both collarbones follow arm movement automatically. Joint limits are approximate. Re-enabling limits preserves existing angles and lets you move back into range. Extreme rotations can pinch the mesh, and feet can pass through the floor. There is no collision detection or pose saving yet.
+Each mannequin has 15 editable joints. Both collarbones follow arm movement automatically. Joint limits are approximate. Re-enabling limits preserves existing angles and lets you move back into range. Extreme rotations can pinch the mesh, and feet can pass through the floor. There is no collision detection.
 
 ## Mannequin asset
 

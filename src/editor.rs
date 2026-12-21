@@ -24,9 +24,12 @@ pub struct Editor {
 
 impl Editor {
     pub fn study() -> Self {
+        Self::from_shapes(STUDY.to_vec())
+    }
+    pub fn from_shapes(items: Vec<Shape>) -> Self {
         Self {
             objects: Objects {
-                items: STUDY.to_vec(),
+                items,
                 selected: None,
             },
             ..Default::default()

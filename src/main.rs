@@ -4,8 +4,11 @@ mod editor;
 mod light_ui;
 mod lighting;
 mod mask;
+mod models;
 mod obj;
 mod pose_ui;
+mod project;
+mod project_ui;
 mod renderer;
 mod rig;
 mod scene;
@@ -15,6 +18,7 @@ use renderer::Renderer;
 use scene::{Figure, Scene};
 const GOLD: Color32 = Color32::from_rgb(255, 191, 104);
 struct App {
+    files: project_ui::Files,
     r: Renderer,
     s: Scene,
     nav: camera::Navigation,
@@ -80,6 +84,7 @@ fn main() -> eframe::Result {
                 }
             }
             let mut app = App {
+                files: Default::default(),
                 nav: Default::default(),
                 export_message: String::new(),
                 editors: [editor::Editor::default(), editor::Editor::study()],
@@ -89,6 +94,10 @@ fn main() -> eframe::Result {
                 bench,
                 lights: Default::default(),
             };
+            app.remember(None);
+            if let Some(pair) = args.windows(2).find(|w| w[0] == "--project") {
+                app.open_project(pair[1].clone().into())?;
+            }
             if let Some(pair) = args.windows(2).find(|w| w[0] == "--mask") {
                 app.lights.load(&mut app.s.lighting, pair[1].as_ref());
             }
@@ -102,6 +111,8 @@ impl App {
         ui.spacing_mut().slider_width = 130.;
         ui.add_space(8.);
         ui.label(RichText::new("LIGHT  STUDY").size(21.).strong().color(GOLD));
+        self.project_controls(ui);
+        ui.separator();
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.lights.is_open, false, "  Stage  ");
             ui.selectable_value(&mut self.lights.is_open, true, "  Lighting  ");
@@ -134,19 +145,6 @@ impl App {
         ui.strong("Diffuse bounces");
         ui.add(egui::Slider::new(&mut self.s.depth, 0..=8));
         ui.small("0 keeps reflections and glass");
-        if ui.button("Reset scene").clicked() {
-            if let Some(rig) = self.r.rigs.get_mut(&self.s.figure) {
-                rig.reset_pose();
-            }
-            self.editors = [editor::Editor::default(), editor::Editor::study()];
-            self.nav = Default::default();
-            self.export_message.clear();
-            self.s = Scene {
-                figure: self.s.figure,
-                ..Default::default()
-            };
-            self.lights = Default::default();
-        }
     }
     fn stage(&mut self, ui: &mut egui::Ui) {
         self.nav.controls(ui, &mut self.s.camera);
@@ -191,9 +189,8 @@ impl eframe::App for App {
             bench.show(ui, &mut self.r);
             return;
         }
-        if let Some(path) = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()))
-        {
-            self.lights.load(&mut self.s.lighting, &path);
+        if self.capture.is_none() {
+            self.file_events(&ctx);
         }
         if let Some(path) = &self.capture
             && let Some(img) = ctx.input(|i| {
@@ -232,11 +229,14 @@ impl eframe::App for App {
                 let h = rect.height().min(rect.width() / 1.49);
                 let view =
                     egui::Rect::from_center_size(rect.center(), vec2(rect.width().min(2.4 * h), h));
-                let mut moving = self.nav.input(&ctx, view, &mut self.s.camera);
+                let mut moving =
+                    !self.files.blocks_flight() && self.nav.input(&ctx, view, &mut self.s.camera);
                 let camera = self.s.camera;
                 let image_slot = ui.painter().add(egui::Shape::Noop);
                 let editor = &mut self.editors[self.s.is_study as usize];
-                let guides = !self.nav.is_clean && !ctx.input(|i| i.pointer.secondary_down());
+                let guides = !self.files.is_busy()
+                    && !self.nav.is_clean
+                    && !ctx.input(|i| i.pointer.secondary_down());
                 if guides {
                     if !self.lights.is_open {
                         moving |= editor.overlay(ui, view, camera);

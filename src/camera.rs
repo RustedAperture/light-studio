@@ -1,7 +1,7 @@
 use eframe::egui::{self, Key, Pos2, Rect, Ui, Vec2, vec2};
 use glam::{Vec3, vec3};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Camera {
     position: Vec3,
     yaw: f32,
@@ -25,6 +25,14 @@ impl Default for Camera {
 }
 
 impl Camera {
+    pub fn is_valid(self) -> bool {
+        self.position.is_finite()
+            && self.yaw.is_finite()
+            && (-1.56..=1.56).contains(&self.pitch)
+            && (10.0..=110.0).contains(&self.fov)
+            && (0.25..=16.).contains(&self.height)
+    }
+
     fn right(self) -> Vec3 {
         vec3(self.yaw.cos(), 0., self.yaw.sin())
     }
@@ -103,9 +111,9 @@ impl Camera {
 pub struct Navigation {
     pub is_looking: bool,
     pub is_clean: bool,
-    is_locked: bool,
+    pub is_locked: bool,
     name: String,
-    views: Vec<(String, Camera)>,
+    pub views: Vec<(String, Camera)>,
 }
 impl Navigation {
     pub fn input(&mut self, ctx: &egui::Context, view: Rect, camera: &mut Camera) -> bool {
@@ -185,6 +193,7 @@ impl Navigation {
                 } else {
                     ui.add(
                         egui::Slider::new(&mut camera.fov, 10.0..=110.)
+                            .clamping(egui::SliderClamping::Edits)
                             .fixed_decimals(1)
                             .suffix("°")
                             .text("FOV"),
@@ -258,6 +267,16 @@ mod tests {
             assert!(c.project(view, c.position - c.forward()).is_none());
         }
     }
+    #[test]
+    fn displaying_camera_controls_preserves_saved_precision() {
+        let ctx = Context::default();
+        let mut nav = Navigation::default();
+        let mut camera = Camera::default();
+        let before = camera;
+        let _ = ctx.run_ui(RawInput::default(), |ui| nav.controls(ui, &mut camera));
+        assert_eq!(camera, before);
+    }
+
     #[test]
     fn movement_uses_heading_even_at_steep_pitch() {
         let mut c = Camera {

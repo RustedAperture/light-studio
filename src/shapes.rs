@@ -1,13 +1,13 @@
 use glam::{Vec3, vec3};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Kind {
     Block,
     Sphere,
     Cylinder,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Shape {
     pub kind: Kind,
     pub center: Vec3,

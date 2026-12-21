@@ -59,6 +59,7 @@ fn slider(
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add(
                 egui::Slider::new(value, range.clone())
+                    .clamping(egui::SliderClamping::Edits)
                     .suffix(suffix)
                     .fixed_decimals(if suffix.is_empty() || *range.end() < 20. {
                         2
@@ -85,6 +86,14 @@ fn coordinates(ui: &mut Ui, v: &mut Vec3) {
 }
 
 impl LightEditor {
+    pub fn for_scene(lights: &Lighting) -> Self {
+        let mut ui = Self::default();
+        if lights.lamps.is_empty() {
+            ui.selected = Selection::Sun;
+        }
+        ui
+    }
+
     fn select(&mut self, selection: Selection) {
         if self.selected != selection {
             self.selected = selection;
