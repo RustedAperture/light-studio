@@ -39,7 +39,7 @@ Choose **Female** or **Male** in the scene panel, or launch with `cargo run --re
 3. Try **Wave** or **T-pose**. Use **Reset joint** for one joint or **Reset pose** to return to the supplied stance.
 4. Turn off **Pose joints** to hide the handles while keeping the pose.
 
-The 15-joint rig is fitted at load time to these two specific OBJ models. Joint limits are approximate. Re-enabling limits preserves existing angles and lets you move back into range. Extreme rotations can pinch the mesh, and feet can pass through the floor. There is no collision detection or pose saving yet.
+The rig fits these two OBJ models at load time. Each mannequin has 15 editable joints. Both collarbones follow arm movement automatically. Joint limits are approximate. Re-enabling limits preserves existing angles and lets you move back into range. Extreme rotations can pinch the mesh, and feet can pass through the floor. There is no collision detection or pose saving yet.
 
 ## Mannequin asset
 

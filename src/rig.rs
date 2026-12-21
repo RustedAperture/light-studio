@@ -27,6 +27,7 @@ pub struct Rig {
     pub selected: usize,
     pub axis: usize,
     pub editing: bool,
+    shoulders: Shoulders,
     original: Vec<Record>,
     posed: Vec<Record>,
     offset: usize,
@@ -43,7 +44,7 @@ impl Rig {
         let (neck, shoulder, elbow, wrist, hip, knee, ankle) = if female {
             (
                 vec3(0., 1.843, -0.033),
-                vec3(0.176, 1.717, -0.045),
+                vec3(0.174, 1.731, -0.045),
                 vec3(0.218, 1.39, -0.073),
                 vec3(0.27, 1.15, -0.01),
                 vec3(0.095, 1.175, -0.02),
@@ -53,7 +54,7 @@ impl Rig {
         } else {
             (
                 vec3(0., 1.825, -0.018),
-                vec3(0.23, 1.632, -0.055),
+                vec3(0.235, 1.675, -0.055),
                 vec3(0.29, 1.33, -0.09),
                 vec3(0.325, 1.1, -0.03),
                 vec3(0.111, 1.095, -0.02),
@@ -84,8 +85,9 @@ impl Rig {
                 i += 2;
             }
         }
-        smooth_shoulders(&mut records, elbow.y);
+        let shoulders = Shoulders::new(&mut records, elbow.y);
         Self {
+            shoulders,
             pivots,
             angles: [Vec3::ZERO; N],
             limits: true,
@@ -125,24 +127,45 @@ impl Rig {
         let old = self.angles[self.selected][self.axis];
         self.angles[self.selected][self.axis] = angle.clamp(lo.min(old), hi.max(old));
     }
-    pub fn transforms(&self) -> [Affine3A; N] {
-        let mut out = [Affine3A::IDENTITY; N];
+    fn transforms(&self) -> [Bone; N] {
+        let mut out = [Bone::default(); N];
         for i in 0..N {
             let a = self.angles[i] * std::f32::consts::PI / 180.;
             let q = Quat::from_euler(EulerRot::ZXY, a.z, a.x, a.y);
-            let p = self.pivots[i];
-            out[i] = out[PARENT[i]] * Affine3A::from_rotation_translation(q, p - q * p);
+            let pivot = self.pivots[i];
+            let parent = out[PARENT[i]].world;
+            let mut bone = Bone {
+                pivot,
+                rotation: q,
+                parent,
+                ..Default::default()
+            };
+            if matches!(i, 3 | 9) {
+                let side = pivot.x.signum();
+                let elevation = Vec3::NEG_Y.angle_between(q * Vec3::NEG_Y);
+                let lift = side * (elevation - 0.35).max(0.) * 0.21;
+                bone.clavicle = Quat::from_rotation_z(lift);
+                bone.root = vec3(side * 0.035, pivot.y + 0.015, 0.);
+                // The control specifies the total arm rotation, including collarbone lift.
+                bone.twist = Quat::from_rotation_y(a.y);
+                bone.rotation = bone.clavicle.inverse() * q * bone.twist.inverse();
+            }
+            let moved = bone.root + bone.clavicle * (pivot - bone.root);
+            bone.world = parent * Affine3A::from_rotation_translation(q, moved - q * pivot);
+            out[i] = bone;
         }
         out
     }
     pub fn position(&self, i: usize) -> Vec3 {
-        self.transforms()[i].transform_point3(self.pivots[i])
+        self.transforms()[i].world.transform_point3(self.pivots[i])
     }
     pub fn update(&mut self) -> Option<&[Record]> {
         if self.applied == self.angles {
             return None;
         }
         let transforms = self.transforms();
+        self.shoulders
+            .pose(&self.original, &mut self.posed, &transforms);
         refit(0, self.offset, &self.original, &mut self.posed, &transforms);
         self.applied = self.angles;
         Some(&self.posed)
@@ -167,15 +190,20 @@ fn skin(p: Vec3, j: &[Vec3; N], female: bool) -> (usize, f32) {
             return (side + 4, blend(-y, -j[4].y, 0.085));
         }
     }
-    if y > j[2].y - 0.052 {
+    if y > j[2].y - 0.052 && (x < 0.085 || y > j[2].y) {
         return (2, blend(y, j[2].y, 0.052));
     }
     if y > j[4].y + 0.085 {
-        let pit = if female { 1.54 } else { 1.46 };
-        let shoulder = blend(y, pit + 0.095, 0.12);
-        let seam = split + (j[3].x - 0.018 - split) * shoulder;
-        let width = 0.009 + 0.051 * blend(y, pit + 0.05, 0.1);
-        return (side + 3, blend(x, seam, width));
+        let shoulder = j[3];
+        let height = y - shoulder.y;
+        let width = blend(height, -0.115, 0.065);
+        let seam = split + (shoulder.x - 0.005 - split) * width;
+        let cap = blend(-height, 0.015, 0.09);
+        let chest = blend(p.z, shoulder.z + 0.093, 0.045);
+        return (
+            side + 3,
+            blend(x, seam, 0.01 + 0.059 * width) * cap * (1. - chest),
+        );
     }
     if y > j[1].y - 0.075 {
         return (1, blend(y, j[1].y, 0.075));
@@ -194,52 +222,181 @@ fn skin(p: Vec3, j: &[Vec3; N], female: bool) -> (usize, f32) {
 }
 
 // Diffuse along connected faces so a narrow armpit gap cannot pull the ribs into the arm.
-fn smooth_shoulders(records: &mut [Record], elbow_y: f32) {
-    let mut indices = std::collections::HashMap::new();
-    let mut weights = Vec::new();
-    let mut corners = Vec::new();
-    let mut edges = Vec::new();
-    let mut i = 0;
-    while i < records.len() {
-        let count = records[i + 1][3] as usize;
-        i += 2;
-        for _ in 0..count {
-            let ids = [i, i + 2, i + 4].map(|k| {
-                if !matches!(records[k][3] as usize, 3 | 9) {
-                    return None;
-                }
-                let key = records[k].map(f32::to_bits);
-                let id = *indices.entry(key).or_insert_with(|| {
-                    weights.push(records[k + 1][3]);
-                    weights.len() - 1
+struct Shoulders {
+    vertices: Vec<usize>,
+    corners: Vec<(usize, usize)>,
+    edges: Vec<(usize, usize)>,
+    faces: Vec<[usize; 3]>,
+}
+impl Shoulders {
+    fn new(records: &mut [Record], elbow_y: f32) -> Self {
+        let mut vertices = Vec::new();
+        let mut faces = Vec::new();
+        let mut indices = std::collections::HashMap::new();
+        let mut weights = Vec::new();
+        let mut corners = Vec::new();
+        let mut edges = Vec::new();
+        let mut i = 0;
+        while i < records.len() {
+            let count = records[i + 1][3] as usize;
+            i += 2;
+            for _ in 0..count {
+                let ids = [i, i + 2, i + 4].map(|k| {
+                    if !matches!(records[k][3] as usize, 3 | 9) {
+                        return None;
+                    }
+                    let key = records[k].map(f32::to_bits);
+                    let id = *indices.entry(key).or_insert_with(|| {
+                        vertices.push(k);
+                        weights.push(records[k + 1][3]);
+                        weights.len() - 1
+                    });
+                    corners.push((k + 1, id));
+                    Some(id)
                 });
-                corners.push((k + 1, id));
-                Some(id)
-            });
-            for j in 0..3 {
-                if let (Some(a), Some(b)) = (ids[j], ids[(j + 1) % 3]) {
-                    edges.push((a, b));
+                if let [Some(a), Some(b), Some(c)] = ids {
+                    faces.push([a, b, c]);
                 }
+                for j in 0..3 {
+                    if let (Some(a), Some(b)) = (ids[j], ids[(j + 1) % 3]) {
+                        edges.push((a, b));
+                    }
+                }
+                i += 6;
             }
-            i += 6;
+        }
+        let mut sums = vec![(0., 0.); weights.len()];
+        for _ in 0..14 {
+            sums.fill((0., 0.));
+            for &(a, b) in &edges {
+                sums[a].0 += weights[b];
+                sums[a].1 += 1.;
+                sums[b].0 += weights[a];
+                sums[b].1 += 1.;
+            }
+            for (w, &(sum, count)) in weights.iter_mut().zip(&sums) {
+                *w = (*w + sum) / (1. + count);
+            }
+        }
+        for &(k, id) in &corners {
+            let strength = blend(records[k - 1][1], elbow_y + 0.14, 0.05);
+            records[k][3] += (weights[id] - records[k][3]) * strength;
+        }
+        Self {
+            vertices,
+            corners,
+            edges,
+            faces,
         }
     }
-    let mut sums = vec![(0., 0.); weights.len()];
-    for _ in 0..14 {
-        sums.fill((0., 0.));
-        for &(a, b) in &edges {
-            sums[a].0 += weights[b];
-            sums[a].1 += 1.;
-            sums[b].0 += weights[a];
-            sums[b].1 += 1.;
+    fn pose(&self, rest: &[Record], out: &mut [Record], bones: &[Bone; N]) {
+        let mut points = Vec::new();
+        let mut normals = Vec::new();
+        let mut strengths = Vec::new();
+        for &k in &self.vertices {
+            let bone = bones[rest[k][3] as usize];
+            let p = Vec3::from_slice(&rest[k]);
+            let (mut point, n) = bone.deform(p, Vec3::from_slice(&rest[k + 1]), rest[k + 1][3]);
+            let lift = bone.clavicle.angle_between(Quat::IDENTITY);
+            let delta = p - bone.pivot;
+            let cap = blend(delta.x * bone.pivot.x.signum(), 0.018, 0.063)
+                * blend(delta.y, -0.123, 0.09)
+                * blend(-delta.y, -0.062, 0.04);
+            let w = rest[k + 1][3];
+            let pit = blend(-delta.y, 0.115, 0.07) * 4. * w * (1. - w);
+            point += bone.parent.transform_vector3(Vec3::Y)
+                * lift.min(0.25)
+                * (0.14 * cap + 0.255 * pit);
+            points.push(point);
+            normals.push(n);
+            let strength = blend(p.x.abs() / bone.pivot.x.abs(), 0.72, 0.27)
+                * blend(p.y, bone.pivot.y - 0.236, 0.027)
+                * blend(-p.y, -bone.pivot.y - 0.065, 0.035)
+                * blend(bone.rotation.angle_between(Quat::IDENTITY), 0.55, 0.55);
+            strengths.push(strength);
         }
-        for (w, &(sum, count)) in weights.iter_mut().zip(&sums) {
-            *w = (*w + sum) / (1. + count);
+        // Relax the bent surface along mesh edges, keeping the neck and ribs anchored.
+        let mut sums = vec![Vec3::ZERO; points.len()];
+        let mut counts = vec![0.; points.len()];
+        for &(a, b) in &self.edges {
+            counts[a] += 1.;
+            counts[b] += 1.;
+        }
+        for _ in 0..14 {
+            sums.fill(Vec3::ZERO);
+            for &(a, b) in &self.edges {
+                sums[a] += points[b];
+                sums[b] += points[a];
+            }
+            for (i, p) in points.iter_mut().enumerate() {
+                *p = p.lerp((sums[i] + *p) / (counts[i] + 1.), strengths[i] * 0.7);
+            }
+        }
+        sums.fill(Vec3::ZERO);
+        for &[a, b, c] in &self.faces {
+            let n = (points[b] - points[a]).cross(points[c] - points[a]);
+            for i in [a, b, c] {
+                sums[i] += n;
+            }
+        }
+        for (i, n) in normals.iter_mut().enumerate() {
+            let face = sums[i].normalize_or(*n);
+            *n = n.lerp(face, strengths[i]).normalize_or(*n);
+        }
+        for &(k, i) in &self.corners {
+            out[k - 1] = points[i].extend(0.).to_array();
+            out[k] = normals[i].extend(0.).to_array();
         }
     }
-    for (k, id) in corners {
-        let strength = blend(records[k - 1][1], elbow_y + 0.14, 0.05);
-        records[k][3] += (weights[id] - records[k][3]) * strength;
+}
+
+#[derive(Clone, Copy, Default)]
+struct Bone {
+    world: Affine3A,
+    parent: Affine3A,
+    pivot: Vec3,
+    rotation: Quat,
+    root: Vec3,
+    clavicle: Quat,
+    twist: Quat,
+}
+impl Bone {
+    fn deform(&self, p: Vec3, n: Vec3, w: f32) -> (Vec3, Vec3) {
+        if w == 1.
+            || (self.rotation == Quat::IDENTITY
+                && self.twist == Quat::IDENTITY
+                && self.clavicle == Quat::IDENTITY)
+        {
+            return (
+                self.world.transform_point3(p),
+                self.world.transform_vector3(n),
+            );
+        }
+        if w == 0. && self.clavicle == Quat::IDENTITY {
+            return (
+                self.parent.transform_point3(p),
+                self.parent.transform_vector3(n),
+            );
+        }
+        // Interpolate around the pivot so partially weighted rings retain their radius.
+        let mut q = Quat::IDENTITY.slerp(self.rotation, w);
+        // Keep upper-arm twist away from the chest and the inside of the armpit.
+        if self.twist != Quat::IDENTITY {
+            q *= Quat::IDENTITY.slerp(self.twist, w * w * w);
+        }
+        let mut point = self.pivot + q * (p - self.pivot);
+        let mut normal = q * n;
+        if self.clavicle != Quat::IDENTITY {
+            let influence = blend(p.x.abs() / self.pivot.x.abs(), 0.69, 0.31)
+                * blend(p.y, self.pivot.y - 0.09, 0.1);
+            let c = Quat::IDENTITY.slerp(self.clavicle, influence.max(w));
+            point = self.root + c * (point - self.root);
+            normal = c * normal;
+        }
+        (
+            self.parent.transform_point3(point),
+            self.parent.transform_vector3(normal),
+        )
     }
 }
 
@@ -248,7 +405,7 @@ fn refit(
     offset: usize,
     rest: &[Record],
     out: &mut [Record],
-    bones: &[Affine3A; N],
+    bones: &[Bone; N],
 ) -> (Vec3, Vec3) {
     let count = rest[index + 1][3] as usize;
     let (mut lo, mut hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
@@ -263,18 +420,17 @@ fn refit(
     } else {
         for i in (index + 2..index + 2 + 6 * count).step_by(2) {
             let j = rest[i][3] as usize;
-            let w = rest[i + 1][3];
-            let a = bones[PARENT[j]];
-            let b = bones[j];
-            let p = Vec3::from_slice(&rest[i]);
-            let n = Vec3::from_slice(&rest[i + 1]);
-            let point = a.transform_point3(p).lerp(b.transform_point3(p), w);
-            let normal = a
-                .transform_vector3(n)
-                .lerp(b.transform_vector3(n), w)
-                .normalize_or(n);
-            out[i] = point.extend(0.).to_array();
-            out[i + 1] = normal.extend(0.).to_array();
+            if !matches!(j, 3 | 9) {
+                let w = rest[i + 1][3];
+                let (point, normal) = bones[j].deform(
+                    Vec3::from_slice(&rest[i]),
+                    Vec3::from_slice(&rest[i + 1]),
+                    w,
+                );
+                out[i] = point.extend(0.).to_array();
+                out[i + 1] = normal.extend(0.).to_array();
+            }
+            let point = Vec3::from_slice(&out[i]);
             lo = lo.min(point);
             hi = hi.max(point);
         }
@@ -302,8 +458,9 @@ mod tests {
             let bent = rig.position(5);
             let shoulder = rig.position(3);
             rig.angles[3].z = 90.;
-            let expected =
-                shoulder + Quat::from_rotation_z(std::f32::consts::FRAC_PI_2) * (bent - shoulder);
+            assert!(rig.position(3).y > shoulder.y + 0.02);
+            let expected = rig.position(3)
+                + Quat::from_rotation_z(std::f32::consts::FRAC_PI_2) * (bent - shoulder);
             assert!(expected.distance(rig.position(5)) < 1e-5);
             let posed = rig.update().unwrap();
             assert!(expected.distance(Vec3::from_slice(&posed[2])) < 1e-5);
@@ -313,6 +470,25 @@ mod tests {
             assert!(wrist.distance(Vec3::from_slice(&rig.update().unwrap()[2])) < 1e-5);
         }
     }
+    #[test]
+    fn partially_weighted_elbow_keeps_its_radius() {
+        for is_female in [true, false] {
+            let elbow = Rig::new(vec![], 0, is_female).position(4);
+            let mut records = vec![[0., 0., 0., 8.], [0., 0., 0., 1.]];
+            for offset in [Vec3::Z * 0.04, Vec3::NEG_Z * 0.04, Vec3::X * 0.04] {
+                records.extend([
+                    (elbow + offset).extend(0.).to_array(),
+                    offset.normalize().extend(0.).to_array(),
+                ]);
+            }
+            let mut rig = Rig::new(records, 0, is_female);
+            rig.angles[4].x = -110.;
+            let mesh = rig.update().unwrap();
+            let diameter = Vec3::from_slice(&mesh[2]).distance(Vec3::from_slice(&mesh[4]));
+            assert!((diameter - 0.08).abs() < 1e-5);
+        }
+    }
+
     #[test]
     fn limits_allow_recovery_from_exaggerated_pose() {
         let mut rig = Rig::new(vec![], 0, false);
