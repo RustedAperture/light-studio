@@ -39,7 +39,6 @@ pub struct RayScene {
     pub tlas: Tlas,
     pub indices: Buffer,
     meshes: HashMap<u32, Mesh>,
-    study_root: u32,
     instances: Vec<(u32, u32, Blas)>,
     is_built: bool,
 }
@@ -103,7 +102,6 @@ impl RayScene {
             tlas,
             indices,
             meshes,
-            study_root: word(0) as u32,
             instances: vec![],
             is_built: false,
         })
@@ -114,16 +112,12 @@ impl RayScene {
         gpu: &RenderState,
         vertices: &Buffer,
         slots: &mut [f32],
-        is_study: bool,
         changed: &[bool],
     ) {
         let mut is_dirty = !self.is_built || slots.len() / 12 != self.instances.len();
         let create_encoder = || gpu.device.create_command_encoder(&Default::default());
         let mut commands = None;
         for (i, slot) in slots.as_chunks_mut::<12>().0.iter_mut().enumerate() {
-            if slot[10] == 0. && is_study {
-                slot[10] = self.study_root as f32;
-            }
             let root = slot[10] as u32;
             let base = root - slot[11] as u32;
             let mesh = &self.meshes[&base];

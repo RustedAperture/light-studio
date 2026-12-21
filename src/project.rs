@@ -125,7 +125,6 @@ impl Project {
                 .to_array()
                 .iter()
                 .all(|x| crate::scene::FLOOR_RANGE.contains(x))
-            || !self.scene.base_mesh.is_valid()
         {
             return Err("Invalid surface material.".into());
         }
@@ -465,7 +464,6 @@ mod tests {
         scene.remove("floor");
         scene.remove("is_floor_finite");
         scene.remove("floor_size");
-        scene.remove("base_mesh");
         value["rigs"]["BodyChan"]
             .as_object_mut()
             .unwrap()
@@ -490,10 +488,6 @@ mod tests {
         assert_eq!(
             restored.rigs["BodyChan"].pose.material.record(),
             [0.39, 0.58, 0.74, 1.]
-        );
-        assert_eq!(
-            restored.scene.base_mesh,
-            restored.rigs["BodyChan"].pose.material
         );
     }
 

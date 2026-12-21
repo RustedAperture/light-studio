@@ -88,8 +88,6 @@ pub struct Scene {
     pub is_floor_finite: bool,
     #[serde(default = "default_floor_size")]
     pub floor_size: glam::Vec2,
-    #[serde(default = "Material::original_figure")]
-    pub base_mesh: Material,
     pub camera: crate::camera::Camera,
     pub is_greyscale: bool,
     pub lighting: crate::lighting::Lighting,
@@ -119,7 +117,6 @@ impl Default for Scene {
             floor_size: default_floor_size(),
             static_materials: static_materials(),
             figure_position: glam::Vec3::ZERO,
-            base_mesh: Material::FIGURE,
             camera: Default::default(),
             is_greyscale: false,
             lighting: Default::default(),

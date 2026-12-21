@@ -10,7 +10,7 @@ struct Layers {
     depth:f32, coat:f32, coat_roughness:f32, tint_strength:f32,
 }
 struct Settings {
-    lamp_count:f32, depth: f32, sample_id: f32, pose: f32,
+    lamp_count:f32, depth: f32, sample_id: f32, padding: f32,
     optics: f32, demo_ior: f32, count:f32, figure_count:f32,
     camera:vec4f, forward:vec4f, right:vec3f, ao:f32, up:vec3f, backdrop_scale:f32,
     sun:vec4f, sun_direction:vec3f, sky_turn:f32, sky:vec3f, grid_width:f32,
@@ -61,10 +61,6 @@ var<private> hit:Hit;
 // Reserve 0 for the backdrop and mirror, 1 for the floor, then primitives,
 // the demo sphere and a distinct ID per visible figure on both backends.
 fn figure_id(i:u32)->u32{return 3u+u32(cfg.count)+i;}
-fn figure_root(figure:Figure)->u32{
-    if figure.root==0. && cfg.pose>0.{return u32(mannequin[0].w);}
-    return u32(figure.root);
-}
 var<private> object_id:u32;
 var<private> o:vec3f;
 var<private> d:vec3f;

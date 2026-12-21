@@ -117,7 +117,7 @@ Each size preserves 128 grid cells per unit. Doubling the side length from 12 to
 
 ## Mannequins
 
-BodyChan and BodyKun are built into the app. Each figure keeps its own pose, joint limits and material. The benchmark continues to use BaseMesh.
+BodyChan and BodyKun are built into the app. Each figure keeps its own pose, joint limits and material. The benchmark uses BodyKun in its default T-pose.
 
 - In **Stage**, click **+ Add** beside **Mannequins**. Up to eight figures can share a scene, depending on GPU storage. You can use the same model more than once.
 - Use the numbered list to select a figure. **Visible** hides one figure and **Remove** deletes it. Clear **Mannequins** to hide the whole group.
@@ -158,26 +158,20 @@ Choose **T-pose**, **Wave**, **Seated**, **Balance** or **Spear** in the scene p
 
 Each bundled mannequin has 15 editable joints. Both collarbones follow arm movement automatically. Dual quaternion skinning helps preserve volume at bent joints. Wrist limits reduce sideways movement near full flexion. Joint limits are approximate. Re-enabling limits preserves existing angles and lets you move back into range. Extreme rotations can pinch the mesh, and feet can pass through the floor. Ground collision applies to placement only. Joint posing and object-to-object collisions are unconstrained.
 
-## Benchmark asset
+## BodyKun benchmark
 
-[BaseMesh Rigged](https://blendswap.com/blend/3500) by Ben Simonds, rigged by Siarhei Chekolian, is [CC0](assets/BLENDSWAP_LICENSE.txt). The bundled mesh contains two fixed poses derived from the original rig weights. Each pose has 12,864 triangles and a bounding volume hierarchy for ray tracing.
+Both renderers use the [bundled BodyKun model](#rebuild-the-bundled-models). Run `cargo run --release -- --benchmark --compute` or replace `--compute` with `--ray-query`. Each pass moves a striped spotlight over the same T-pose with sun and sky, using 30 warm-up frames and 180 measured frames.
 
-To regenerate the asset, extract BaseMeshRig.blend from the linked ZIP and run from the repository root with Blender 5.3.1. The application itself runs without Blender.
+### Local measurement
 
-```sh
-blender -b --factory-startup --disable-autoexec /path/to/BaseMeshRig.blend --python-exit-code 1 -P tools/bake_mannequin.py
-```
-
-## Local measurement
-
-Tested on Linux Wayland with an RX 9070 XT, Mesa 26.3.2 RADV and Vulkan. The driver emitted a non-conformance warning. Each run moved the same striped spotlight over the BaseMesh pose with sun and sky, using 30 warm-up frames and 180 measured frames per configuration. The preview rendered at 960 × 540 and filled a 1920 × 1080 display at 60 Hz.
+Tested on Linux Wayland with an RX 9070 XT, Mesa 26.3.2 RADV and Vulkan. The driver emitted a non-conformance warning. The 960 × 540 preview was displayed at 1920 × 1080 inside a 5120 × 1440 window.
 
 | Renderer | Scene | Mean render | Render p95 | Mean window interval | Window p95 | Window FPS |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Compute | Matte | 1.628 ms | 1.691 ms | 16.679 ms | 17.111 ms | 60.0 |
-| Compute | Mirror and glass | 1.693 ms | 1.735 ms | 16.677 ms | 17.127 ms | 60.0 |
-| Vulkan ray queries | Matte | 0.561 ms | 0.585 ms | 16.686 ms | 16.837 ms | 59.9 |
-| Vulkan ray queries | Mirror and glass | 0.753 ms | 0.770 ms | 16.675 ms | 16.726 ms | 60.0 |
+| Compute | Matte | 1.537 ms | 1.705 ms | 4.166 ms | 4.215 ms | 240.0 |
+| Compute | Mirror and glass | 1.610 ms | 1.754 ms | 4.167 ms | 4.191 ms | 240.0 |
+| Vulkan ray queries | Matte | 1.535 ms | 2.355 ms | 4.175 ms | 4.198 ms | 239.5 |
+| Vulkan ray queries | Mirror and glass | 2.000 ms | 2.205 ms | 4.167 ms | 4.182 ms | 240.0 |
 
 Render times include submission and waiting for GPU completion. Window intervals include presentation. The Windows x64 executable opened a multi-figure project under Wine. Native Windows, RTX 3070 and entry-level GPU measurements remain open.
 

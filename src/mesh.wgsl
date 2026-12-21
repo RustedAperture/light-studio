@@ -15,8 +15,8 @@ fn triangle(i:u32,figure:Figure){
     if t<=.0001 || t>=hit.t{return;}
     shade_triangle(i,figure,t,u,w);
 }
-fn base_mesh(figure:Figure){
-    var node=figure_root(figure);
+fn trace_mesh(figure:Figure){
+    var node=u32(figure.root);
     // Each posed copy keeps the source mesh's escape indices.
     let offset=u32(figure.offset);
     let end=u32(mannequin[node].w)+offset;
@@ -42,7 +42,7 @@ fn figures(origin:vec3f,dir:vec3f){
         o=(origin-figure.placement.xyz)/scale;
         d=dir/scale;
         let previous=hit.t;
-        base_mesh(figure);
+        trace_mesh(figure);
         if hit.t<previous{object_id=figure_id(i);}
     }
 }

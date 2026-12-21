@@ -41,7 +41,7 @@ fn photons(@builtin(global_invocation_id) id:vec3u){
             if figure.finish!=2.{continue;}
             if slot==0u{
                 // The refitted root bounds include the current pose.
-                let root=figure_root(figure);
+                let root=u32(figure.root);
                 let lo=mannequin[root].xyz;
                 let hi=mannequin[root+1u].xyz;
                 center=figure.placement.xyz+.5*(lo+hi)*figure.placement.w;

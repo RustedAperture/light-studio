@@ -8,6 +8,7 @@ const RUN: usize = WARMUP + FRAMES;
 
 fn frame(index: usize, mask: &crate::lighting::Stencil) -> Scene {
     let mut s = Scene {
+        figures: vec![crate::scene::Mannequin::new("BodyKun")],
         is_study: true,
         is_optical: index >= RUN,
         ..Default::default()
@@ -48,7 +49,7 @@ impl Benchmark {
         });
         if self.index == 0 {
             println!(
-                "{:?} / 1920x1080 target, 960x540 internal / {}",
+                "{:?} / BodyKun / 1920x1080 target, 960x540 internal / {}",
                 r.gpu.adapter.get_info(),
                 if r.is_hardware_enabled() {
                     "Vulkan ray queries"
@@ -116,5 +117,15 @@ impl Benchmark {
         );
         self.index += 1;
         ui.ctx().request_repaint();
+    }
+}
+
+#[test]
+fn both_passes_use_the_same_bodykun_pose() {
+    let mask = crate::lighting::Stencil::new("Test".into(), vec![1.; crate::lighting::MASK_PIXELS]);
+    for (index, is_optical) in [(0, false), (RUN, true)] {
+        let scene = frame(index, &mask);
+        assert_eq!(scene.is_optical, is_optical);
+        assert!(scene.figures == [crate::scene::Mannequin::new("BodyKun")]);
     }
 }

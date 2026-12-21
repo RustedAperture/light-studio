@@ -36,7 +36,7 @@ impl Models {
 
     pub fn build(saved: Option<&BTreeMap<String, SavedRig>>, limit: usize) -> Result<Self, String> {
         let mut bank = Self {
-            data: include_bytes!("../assets/mannequin.bin").to_vec(),
+            data: Vec::new(),
             rigs: HashMap::new(),
             labels: Vec::new(),
         };

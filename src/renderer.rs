@@ -374,14 +374,6 @@ impl Renderer {
             return (0, 0);
         }
         let (data, layers) = data.split_at_mut(LAYER_START - FIGURE_START);
-        if s.figures.is_empty() {
-            layers[..12].copy_from_slice(s.base_mesh.layers().as_flattened());
-            data[3] = 1.;
-            data[4..8].copy_from_slice(&s.base_mesh.record());
-            data[8] = s.base_mesh.kind();
-            data[9] = s.base_mesh.ior;
-            return (1, usize::from(s.base_mesh.translucency > 0.));
-        }
         let mut count = 0;
         let mut glass = 0;
         for (i, figure) in s.figures.iter().enumerate() {
@@ -458,7 +450,6 @@ impl Renderer {
                 &self.gpu,
                 &self.mannequin,
                 &mut data[FIGURE_START..FIGURE_START + 12 * count],
-                s.is_study,
                 &changed,
             );
         }
@@ -573,7 +564,7 @@ impl Renderer {
             lights.lamps.len() as f32,
             depth as f32,
             self.samples as f32,
-            s.is_study as u8 as f32,
+            0.,
             s.is_optical as u8 as f32,
             s.demo_ior,
             shapes.len() as f32,
