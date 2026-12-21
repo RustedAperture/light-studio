@@ -12,6 +12,7 @@ struct App {
     mask_name: String,
     error: String,
     capture: Option<String>,
+    bench: Option<benchmark::Benchmark>,
 }
 fn main() -> eframe::Result {
     let args: Vec<_> = std::env::args().collect();
@@ -26,11 +27,11 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             cc.egui_ctx.set_zoom_factor(1.18);
-            let mut r = Renderer::new(cc.wgpu_render_state.clone().unwrap());
-            if args.iter().any(|a| a == "--benchmark") {
-                benchmark::run(&mut r);
-                std::process::exit(0);
-            }
+            let r = Renderer::new(cc.wgpu_render_state.clone().unwrap());
+            let bench = args
+                .iter()
+                .any(|a| a == "--benchmark")
+                .then(benchmark::Benchmark::default);
             let capture = args
                 .windows(2)
                 .find(|w| w[0] == "--capture")
@@ -47,6 +48,7 @@ fn main() -> eframe::Result {
                 r,
                 s,
                 capture,
+                bench,
                 error: String::new(),
                 mask_name: String::new(),
             };
@@ -128,28 +130,32 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if let Some(bench) = &mut self.bench {
+            bench.show(ui, &mut self.r);
+            return;
+        }
         if let Some(path) = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()))
         {
             self.load(&path);
         }
-        if let Some(path) = &self.capture {
-            if let Some(img) = ctx.input(|i| {
+        if let Some(path) = &self.capture
+            && let Some(img) = ctx.input(|i| {
                 i.events.iter().find_map(|e| match e {
                     egui::Event::Screenshot { image, .. } => Some(image.clone()),
                     _ => None,
                 })
-            }) {
-                image::save_buffer(
-                    path,
-                    bytemuck::cast_slice(&img.pixels),
-                    img.width() as u32,
-                    img.height() as u32,
-                    image::ColorType::Rgba8,
-                )
-                .unwrap();
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                return;
-            }
+            })
+        {
+            image::save_buffer(
+                path,
+                bytemuck::cast_slice(&img.pixels),
+                img.width() as u32,
+                img.height() as u32,
+                image::ColorType::Rgba8,
+            )
+            .unwrap();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
         }
         egui::Panel::left("tools")
             .exact_size(254.)
@@ -183,6 +189,7 @@ impl eframe::App for App {
                     self.s.drag_spot(delta.x, delta.y);
                 }
                 let size = view.size() * ctx.pixels_per_point();
+                let size = size / (size.x / 3840.).max(size.y / 2160.).max(1.);
                 let id = self
                     .r
                     .render(self.s, [size.x as u32, size.y as u32], moving);

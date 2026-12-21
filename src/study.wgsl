@@ -77,7 +77,7 @@ fn trace(origin:vec3f,dir:vec3f)->Hit{
         if t<hit.t{hit=Hit(t,vec3f(0,0,1),vec3f(.32,.36,.42),0u);}
     }
     if cfg.pose>0.{
-        let p=o-vec3f(-1.14,.43,.05);
+        let p=o-vec3f(-1.24,.43,.41);
         let a=(-vec3f(.35,.43,.37)-p)/d;
         let b=(vec3f(.35,.43,.37)-p)/d;
         let lo=min(a,b);let hi=max(a,b);
@@ -85,7 +85,7 @@ fn trace(origin:vec3f,dir:vec3f)->Hit{
         if t>.0001 && t<hit.t && t<min(hi.x,min(hi.y,hi.z)){
             hit=Hit(t,-sign(d)*step(vec3f(t),lo),vec3f(.86,.055,.023),0u);
         }
-        ball(vec3f(-.62,.246,.68),.246,vec3f(.9),0u);
+        ball(vec3f(-.63,.246,.61),.246,vec3f(.9),0u);
     }
     if cfg.optics>0.{
         let n=normalize(vec3f(-.59,0,.81));

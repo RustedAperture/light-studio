@@ -36,7 +36,7 @@ pub struct Scene {
 impl Default for Scene {
     fn default() -> Self {
         Self {
-            x: -0.43,
+            x: 0.31,
             y: 0.14,
             is_study: false,
             is_optical: false,

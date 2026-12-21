@@ -1,36 +1,96 @@
 use crate::{renderer::Renderer, scene::Scene};
+use eframe::egui;
 use std::time::Instant;
-pub fn run(r: &mut Renderer) {
-    let info = r.gpu.adapter.get_info();
-    println!("{info:?}");
-    let mask: Vec<f32> = (0..65536).map(|i| ((i / 4096) % 2) as f32).collect();
-    r.mask(&mask);
-    for is_optical in [false, true] {
-        let mut s = Scene {
-            is_study: true,
-            is_optical,
-            ..Default::default()
-        };
-        let mut times = Vec::new();
-        for i in 0..210 {
-            let start = Instant::now();
-            let target = 0.45 * (i as f32 * std::f32::consts::TAU / 90.).sin();
-            s.drag_spot(target - s.x, 0.);
-            r.render(s, [1920, 1080], true);
-            r.gpu
-                .device
-                .poll(eframe::wgpu::PollType::wait_indefinitely())
-                .unwrap();
-            if i >= 30 {
-                times.push(start.elapsed().as_secs_f64() * 1000.);
+
+const WARMUP: usize = 30;
+const FRAMES: usize = 180;
+const RUN: usize = WARMUP + FRAMES;
+
+fn frame(index: usize) -> Scene {
+    let mut s = Scene {
+        is_study: true,
+        is_optical: index >= RUN,
+        ..Default::default()
+    };
+    let target = 0.45 * ((index % RUN) as f32 * std::f32::consts::TAU / 90.).cos();
+    s.drag_spot(target - s.x, 0.);
+    s
+}
+
+fn report(times: &mut [f64], is_optical: bool, mode: &str) {
+    times.sort_by(f64::total_cmp);
+    let mean = times.iter().sum::<f64>() / times.len() as f64;
+    println!(
+        "{mode} optics={is_optical} mean {mean:.3} ms, p95 {:.3} ms, {:.1} FPS",
+        times[(times.len() * 95).div_ceil(100) - 1],
+        1000. / mean
+    );
+}
+
+#[derive(Default)]
+pub struct Benchmark {
+    index: usize,
+    start: Option<Instant>,
+    times: Vec<f64>,
+}
+impl Benchmark {
+    pub fn show(&mut self, ui: &mut egui::Ui, r: &mut Renderer) {
+        if self.index == 0 {
+            println!(
+                "{:?} / 1920x1080 target, 960x540 internal",
+                r.gpu.adapter.get_info()
+            );
+            let mask: Vec<f32> = (0..65536).map(|i| ((i / 4096) % 2) as f32).collect();
+            r.mask(&mask);
+            for offset in [0, RUN] {
+                for i in 0..RUN {
+                    let start = Instant::now();
+                    r.render(frame(i + offset), [1920, 1080], true);
+                    assert_eq!(r.samples, 1, "moving spotlight retained old samples");
+                    r.gpu
+                        .device
+                        .poll(eframe::wgpu::PollType::wait_indefinitely())
+                        .unwrap();
+                    if i >= WARMUP {
+                        self.times.push(start.elapsed().as_secs_f64() * 1000.);
+                    }
+                }
+                report(&mut self.times, offset > 0, "compute");
+                self.times.clear();
             }
         }
-        times.sort_by(f64::total_cmp);
-        let mean = times.iter().sum::<f64>() / times.len() as f64;
-        println!(
-            "optics={is_optical} 1920x1080 preview 960x540: mean {mean:.3} ms, p95 {:.3} ms, {:.1} FPS",
-            times[170],
-            1000. / mean
+        if let Some(start) = self.start.replace(Instant::now()) {
+            let previous = self.index - 1;
+            if previous % RUN >= WARMUP {
+                self.times.push(start.elapsed().as_secs_f64() * 1000.);
+            }
+            if self.index.is_multiple_of(RUN) {
+                report(&mut self.times, previous >= RUN, "window");
+                self.times.clear();
+            }
+        }
+        if self.index >= 2 * RUN {
+            self.start = None;
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        let id = r.render(frame(self.index), [1920, 1080], true);
+        let pixels = ui.ctx().pixels_per_point();
+        let rect =
+            egui::Rect::from_center_size(ui.max_rect().center(), egui::vec2(1920., 1080.) / pixels);
+        if self.index == WARMUP {
+            println!(
+                "Available window pixels {:?}",
+                ui.max_rect().size() * pixels
+            );
+        }
+        ui.painter().image(
+            id,
+            rect,
+            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+            egui::Color32::WHITE,
         );
+        self.index += 1;
+        ui.ctx().request_repaint();
     }
 }
