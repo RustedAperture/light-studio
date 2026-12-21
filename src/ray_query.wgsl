@@ -12,6 +12,7 @@ fn figures(origin:vec3f,dir:vec3f){
     if result.kind==1u {
         let figure=cfg.figures[result.instance_custom_data];
         let i=u32(figure.root)+indices[u32(figure.offset)+3u*result.primitive_index];
+        object_id=figure_id(result.instance_custom_data);
         shade_triangle(i,figure,result.t,result.barycentrics.x,result.barycentrics.y);
     }
 }

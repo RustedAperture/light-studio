@@ -24,7 +24,13 @@ fn random()->f32{
 }
 struct Hit { t:f32, n:vec3f, surface:vec4f, kind:u32, ior:f32, radius:f32 }
 var<private> hit:Hit;
-// 0 is the backdrop or a mesh, 1 the floor, 2+ a primitive or the demo sphere.
+// Reserve 0 for the backdrop and mirror, 1 for the floor, then primitives,
+// the demo sphere and a distinct ID per visible figure on both backends.
+fn figure_id(i:u32)->u32{return 3u+u32(cfg.count)+i;}
+fn figure_root(figure:Figure)->u32{
+    if figure.root==0. && cfg.pose>0.{return u32(mannequin[0].w);}
+    return u32(figure.root);
+}
 var<private> object_id:u32;
 var<private> o:vec3f;
 var<private> d:vec3f;
@@ -43,7 +49,6 @@ fn shade_triangle(i:u32,figure:Figure,t:f32,u:f32,w:f32){
     let n=normalize((1.-u-w)*mannequin[i+1].xyz+u*mannequin[i+3].xyz+w*mannequin[i+5].xyz);
     let finish=u32(figure.finish);
     // Refraction needs the outward normal to distinguish entry from exit.
-    object_id=0u;
     hit=Hit(t,select(n,-n,finish!=2u && dot(n,d)>0.),figure.surface,finish,figure.ior,0.);
 }
 
@@ -162,6 +167,58 @@ fn absorption(tint:vec3f,thickness:f32)->vec3f{
     return pow(tint,vec3f(max(thickness,.0001)));
 }
 
+const MAX_STEPS=18u;
+const AIR=vec4f(1.);
+struct Media {
+    ids:array<u32,MAX_STEPS>,
+    count:u32,
+    current:vec4f,
+}
+struct Boundary { eta:f32, next:vec4f, slot:u32 }
+fn glass(id:u32)->vec4f{
+    if id>=figure_id(0u){
+        let figure=cfg.figures[id-figure_id(0u)];
+        return vec4f(figure.surface.rgb,figure.ior);
+    }
+    if id==2u+u32(cfg.count){return vec4f(.98,1,1,cfg.demo_ior);}
+    let shape=shapes[id-2u];
+    return vec4f(shape.color.rgb,shape.u.w);
+}
+
+// The most recently entered solid takes precedence in an overlap.
+// Compute the transition before lighting() traces its own shadow rays,
+// but only commit it if the ray actually crosses the surface.
+fn boundary(media:ptr<function,Media>,h:Hit,id:u32,entering:bool)->Boundary{
+    let count=(*media).count;
+    let current=(*media).current;
+    if entering{
+        return Boundary(current.w/h.ior,vec4f(h.surface.rgb,h.ior),count);
+    }
+    var slot=count;
+    while slot>0u{
+        slot--;
+        if (*media).ids[slot]!=id{continue;}
+        if slot+1u<count{return Boundary(1.,current,slot);}
+        var next=AIR;
+        if slot>0u{next=glass((*media).ids[slot-1u]);}
+        return Boundary(current.w/next.w,next,slot);
+    }
+    // The ray may have started inside this object.
+    return Boundary(h.ior/current.w,current,count);
+}
+fn cross_surface(media:ptr<function,Media>,b:Boundary,id:u32,entering:bool){
+    if entering{
+        (*media).ids[b.slot]=id;
+        (*media).count++;
+    }else if b.slot<(*media).count{
+        (*media).count--;
+        for(var i=b.slot;i<(*media).count;i++){
+            (*media).ids[i]=(*media).ids[i+1u];
+        }
+    }
+    (*media).current=b.next;
+}
+
 // Approximate a spherical caustic by projecting concentric incident
 // annuli through both interfaces onto the receiver's axial distance.
 fn sphere_gain(h:Hit,dir:vec3f,light_distance:f32)->f32{
@@ -195,27 +252,30 @@ fn sphere_gain(h:Hit,dir:vec3f,light_distance:f32)->f32{
 fn visibility(p:vec3f,dir:vec3f,distance:f32,focus:bool)->vec3f{
     var transmission=vec3f(1.);
     var travelled=0.;
-    var medium=vec3f(1.);
+    var media:Media;
+    media.current=AIR;
     for(var i=0;i<12;i++){
         let h=trace(p+travelled*dir,dir);
-        if any(medium!=vec3f(1.)){
-            transmission*=absorption(medium,min(h.t,distance-travelled));
+        if any(media.current.rgb!=vec3f(1.)){
+            transmission*=absorption(media.current.rgb,min(h.t,distance-travelled));
         }
         travelled+=h.t;
         if travelled>=distance{return transmission;}
         if h.kind<2u{return vec3f(0);}
         // The forward pass already transported this solid's light to the floor.
-        if focus && receiver && h.kind==2u && object_id>=2u{return vec3f(0);}
+        if focus && receiver && h.kind==2u{return vec3f(0);}
         let cosine=dot(h.n,dir);
         if focus && h.radius>0. && cosine<0.{
             transmission*=sphere_gain(h,dir,distance-travelled+h.t);
         }
-        let f=fresnel(abs(cosine),1./h.ior);
         if h.kind==3u{
+            let f=fresnel(abs(cosine),media.current.w/h.ior);
             transmission*=h.surface.rgb*(1.-f)/(1.+f);
         }else{
-            transmission*=1.-f;
-            medium=select(vec3f(1.),h.surface.rgb,cosine<0.);
+            let b=boundary(&media,h,object_id,cosine<0.);
+            // Straight shadow rays approximate the angle on the low-index side.
+            transmission*=1.-fresnel(abs(cosine),min(b.eta,1./b.eta));
+            cross_surface(&media,b,object_id,cosine<0.);
         }
         travelled+=.0005;
     }
@@ -223,7 +283,7 @@ fn visibility(p:vec3f,dir:vec3f,distance:f32,focus:bool)->vec3f{
 }
 
 // GGX with the diffuse 1/pi factor already absorbed in the light powers.
-fn response(surface:vec4f,n:vec3f,v:vec3f,l:vec3f,kind:u32,ior:f32)->vec3f{
+fn response(surface:vec4f,n:vec3f,v:vec3f,l:vec3f,kind:u32,eta:f32)->vec3f{
     let rough=surface.w;
     if rough>=1. && kind==0u{return surface.rgb;}
     let alpha=max(.025,rough*rough);
@@ -234,7 +294,7 @@ fn response(surface:vec4f,n:vec3f,v:vec3f,l:vec3f,kind:u32,ior:f32)->vec3f{
     let spec=alpha*alpha*g/(den*den);
     if kind==1u{return surface.rgb*spec;}
     if kind>=2u{
-        let f=fresnel(dot(normalize(v+l),v),1./ior);
+        let f=fresnel(dot(normalize(v+l),v),eta);
         return vec3f(select(f,2.*f/(1.+f),kind==3u)*spec);
     }
     let f=.04*(1.-rough*rough);
@@ -256,14 +316,14 @@ fn sample_lamp(lamp:Lamp)->vec3f{
         return source;
 }
 var<private> receiver:bool;
-fn lighting(p:vec3f,n:vec3f,view:vec3f,h:Hit)->vec3f{
+fn lighting(p:vec3f,n:vec3f,view:vec3f,h:Hit,eta:f32)->vec3f{
     var l=vec3f(0.);
     receiver=object_id==1u && cfg.finishes.z>0. && all(abs(p.xz)<vec2f(5.98));
     if receiver {l+=floor_flux(p.xz)*h.surface.rgb;}
     if any(cfg.sun.rgb>vec3f(0.)){
         let sun=sunlight();
         if dot(n,sun)>0.{
-            l+=cfg.sun.rgb*dot(n,sun)*visibility(p,sun,1000.,true)*response(h.surface,n,view,sun,h.kind,h.ior);
+            l+=cfg.sun.rgb*dot(n,sun)*visibility(p,sun,1000.,true)*response(h.surface,n,view,sun,h.kind,eta);
         }
     }
     for(var i=0u;i<u32(cfg.lamp_count);i++){
@@ -281,7 +341,7 @@ fn lighting(p:vec3f,n:vec3f,view:vec3f,h:Hit)->vec3f{
         var factor=forward;
         if !area {factor=spot_factor(lamp,i,-dir,forward);}
         if factor>0.{
-            l+=lamp.power.rgb*factor*cosine/r2*visibility(p,dir,sqrt(r2),true)*response(h.surface,n,view,dir,h.kind,h.ior);
+            l+=lamp.power.rgb*factor*cosine/r2*visibility(p,dir,sqrt(r2),true)*response(h.surface,n,view,dir,h.kind,eta);
         }
     }
     return l;
@@ -302,19 +362,23 @@ fn radiance(start:vec3f,dir:vec3f)->vec3f{
     var origin=start;var ray=dir;
     var light=vec3f(0);var weight=vec3f(1);
     var diffuse=0.;
-    var medium=vec3f(1.);
-    for(var i=0;i<18;i++){
+    var media:Media;
+    media.current=AIR;
+    for(var i=0u;i<MAX_STEPS;i++){
         let h=trace(origin,ray);
         if h.t>=1000.{light+=weight*cfg.sky.rgb;break;}
-        if any(medium!=vec3f(1.)){weight*=absorption(medium,h.t);}
+        if any(media.current.rgb!=vec3f(1.)){weight*=absorption(media.current.rgb,h.t);}
         let p=origin+h.t*ray;
         let entering=dot(h.n,ray)<0.;
         let outward=select(-h.n,h.n,entering);
+        let id=object_id;
+        var b=Boundary(media.current.w/h.ior,AIR,0u);
+        if h.kind==2u{b=boundary(&media,h,id,entering);}
         origin=p+.0005*outward;
         // Direct sampling of specular caustics after a diffuse bounce
         // creates rare, extremely bright samples at preview budgets.
         if h.kind==0u || (diffuse==0. && (entering || h.kind!=2u)){
-            light+=weight*lighting(origin,outward,-ray,h);
+            light+=weight*lighting(origin,outward,-ray,h,b.eta);
         }
         if h.kind>0u{
             let n=optical_normal(outward,ray,h.surface.w);
@@ -324,7 +388,7 @@ fn radiance(start:vec3f,dir:vec3f)->vec3f{
                 continue;
             }
             let sheet=h.kind==3u;
-            let eta=select(h.ior,1./h.ior,entering || sheet);
+            let eta=b.eta;
             let f=fresnel(dot(-ray,n),eta);
             let transmitted=select(refract(ray,n,eta),ray,sheet);
             if dot(transmitted,outward)>=0. || random()<select(f,2.*f/(1.+f),sheet){
@@ -332,7 +396,7 @@ fn radiance(start:vec3f,dir:vec3f)->vec3f{
             }else{
                 ray=transmitted;
                 if sheet {weight*=h.surface.rgb;}
-                else {medium=select(vec3f(1.),h.surface.rgb,entering);}
+                else {cross_surface(&media,b,id,entering);}
                 origin=p-.0005*outward;
             }
             continue;

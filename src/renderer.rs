@@ -1,4 +1,5 @@
 use crate::lighting::{LAMP_FLOATS, MASK_PIXELS, MAX_LAMPS};
+const FLUX_WIDTH: u64 = 1536;
 const FIGURE_START: usize = 44 + MAX_LAMPS * LAMP_FLOATS;
 const UNIFORM_FLOATS: usize = FIGURE_START + 12 * crate::scene::MAX_FIGURES;
 use crate::scene::{Figure, Scene};
@@ -20,7 +21,7 @@ impl Pipelines {
             label: Some("Lighting"),
             source: ShaderSource::Wgsl(
                 format!(
-                    "{}\n{}\n{}",
+                    "{}\nconst GRID_WIDTH:u32={FLUX_WIDTH}u;\n{}\n{}",
                     mesh,
                     include_str!("study.wgsl"),
                     include_str!("photons.wgsl")
@@ -98,7 +99,7 @@ impl Renderer {
             pipelines: Pipelines::new(d, is_hardware && hardware.is_some()),
             alternate: None,
             flux: buffer(
-                768 * 768 * 12,
+                FLUX_WIDTH * FLUX_WIDTH * 12,
                 BufferUsages::STORAGE | BufferUsages::COPY_DST,
             ),
             photon_group: None,
@@ -340,18 +341,27 @@ impl Renderer {
         std::io::Write::flush(&mut writer)?;
         Ok(path)
     }
-    fn prepare_figures(&mut self, s: &Scene, data: &mut [f32], changed: &mut [bool]) -> usize {
+    fn prepare_figures(
+        &mut self,
+        s: &Scene,
+        data: &mut [f32],
+        changed: &mut [bool],
+    ) -> (usize, usize) {
         if !s.is_figure_visible {
-            return 0;
+            return (0, 0);
         }
         if s.figures.is_empty() {
             data[3] = 1.;
             data[4..8].copy_from_slice(&s.base_mesh.record());
             data[8] = s.base_mesh.kind();
             data[9] = s.base_mesh.ior;
-            return 1;
+            return (
+                1,
+                usize::from(s.base_mesh.finish == crate::material::Finish::Glass),
+            );
         }
         let mut count = 0;
+        let mut glass = 0;
         for (i, figure) in s.figures.iter().enumerate() {
             if !figure.is_visible {
                 continue;
@@ -403,8 +413,9 @@ impl Renderer {
                 (root - base) as f32,
             ]);
             count += 1;
+            glass += usize::from(pose.material.finish == crate::material::Finish::Glass);
         }
-        count
+        (count, glass)
     }
     pub fn render(
         &mut self,
@@ -415,7 +426,8 @@ impl Renderer {
     ) -> egui::TextureId {
         let mut data = [0.; UNIFORM_FLOATS];
         let mut changed = [false; crate::scene::MAX_FIGURES];
-        let count = self.prepare_figures(s, &mut data[FIGURE_START..], &mut changed);
+        let (count, glass_figures) =
+            self.prepare_figures(s, &mut data[FIGURE_START..], &mut changed);
         if self.is_hardware_enabled()
             && let Some(hw) = &mut self.hardware
         {
@@ -496,7 +508,8 @@ impl Renderer {
                     && shape.material.finish == crate::material::Finish::Glass
             })
             .count()
-            + usize::from(s.is_optical);
+            + usize::from(s.is_optical)
+            + glass_figures;
         let rays = if moving { 32768u32 } else { 131072 };
         if glass > 0 && s.floor.finish == crate::material::Finish::Standard {
             data[42] = rays as f32;

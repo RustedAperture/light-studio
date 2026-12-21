@@ -84,7 +84,9 @@ Capture mode opens the posed study with optics enabled, saves the window after 1
 
 Dragging uses half resolution per axis and one diffuse bounce unless disabled. Releasing returns to the selected depth and refines up to 128 samples at viewport resolution capped at 3840 × 2160.
 
-On a Standard floor, glass spheres, cylinders and blocks focus direct light into bright patterns called caustics. The renderer traces light from the sun and local lights through the glass onto the central 12 × 12 units of floor. It uses fewer rays during motion. Outside this region and on other surfaces, glass shadows use an approximation. Nested media and general caustics are unsupported.
+On a **Standard** floor, glass mannequins, spheres, cylinders and blocks can focus sunlight and local lights into bright patterns called caustics. Light can pass through multiple solids, even with diffuse bounces off. Each crossing uses the refractive indices on both sides. In overlapping volumes, the last solid entered takes priority until the ray leaves it.
+
+Caustics cover the central 12 × 12 units of floor. Elsewhere, glass shadows use a straight-line approximation. The renderer traces up to 18 steps per path and uses fewer rays during motion. Very thin gaps, coincident faces and open meshes can give inaccurate results.
 
 ## Mannequins
 
