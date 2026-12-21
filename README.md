@@ -83,7 +83,15 @@ Glass bends viewing rays. Shadows approximate absorption and interface losses al
 BodyChan and BodyKun are built into the app. Each figure keeps its own pose, joint limits and material. The benchmark continues to use BaseMesh.
 
 - Enable **Move mannequin** in Stage to drag the white centre or an axis tip. You can also enter X, Y and Z offsets, drop the figure to the floor or reset its position. The placement stays the same when switching models or poses.
-- For unrigged CGTrader figures, place your own OBJ files at `models/female.obj` and `models/male.obj` and start the app from the project root. **CG Female** and **CG Male** support movement and materials. Projects reference these local files by name. Opening one on another machine requires the matching OBJ.
+
+### Optional CGTrader mannequins
+
+Download either or both models and save the OBJ files at the paths below.
+
+- [Female Mannequin](https://www.cgtrader.com/free-3d-models/character/woman/female-mannequin-b8c7b948-add1-47c9-a89a-cabfb1353ad9) → `models/female.obj` (**CG Female**)
+- [Male Mannequin](https://www.cgtrader.com/free-3d-models/character/man/male-mannequin-47bd7b36-d645-4a0c-9813-0f9f42c8d0f6) → `models/male.obj` (**CG Male**)
+
+Start the app from the project root. These unrigged figures support movement and materials. Projects reference each OBJ by name, so you’ll need the matching file on any other computer where you open the project.
 
 ### Rebuild the bundled models
 
