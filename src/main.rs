@@ -1,0 +1,226 @@
+mod benchmark;
+mod mask;
+mod renderer;
+mod scene;
+use eframe::egui::{self, Color32, RichText, vec2};
+use renderer::Renderer;
+use scene::Scene;
+const GOLD: Color32 = Color32::from_rgb(255, 191, 104);
+struct App {
+    r: Renderer,
+    s: Scene,
+    mask_name: String,
+    error: String,
+    capture: Option<String>,
+}
+fn main() -> eframe::Result {
+    let args: Vec<_> = std::env::args().collect();
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1240., 760.])
+            .with_min_inner_size([760., 520.]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Light Study",
+        options,
+        Box::new(move |cc| {
+            cc.egui_ctx.set_zoom_factor(1.18);
+            let mut r = Renderer::new(cc.wgpu_render_state.clone().unwrap());
+            if args.iter().any(|a| a == "--benchmark") {
+                benchmark::run(&mut r);
+                std::process::exit(0);
+            }
+            let capture = args
+                .windows(2)
+                .find(|w| w[0] == "--capture")
+                .map(|w| w[1].clone());
+            let mut s = Scene::default();
+            if capture.is_some() {
+                s.is_study = true;
+                s.is_optical = true;
+            }
+            if args.iter().any(|a| a == "--direct") {
+                s.depth = 0;
+            }
+            let mut app = App {
+                r,
+                s,
+                capture,
+                error: String::new(),
+                mask_name: String::new(),
+            };
+            if let Some(pair) = args.windows(2).find(|w| w[0] == "--mask") {
+                app.load(pair[1].as_ref());
+            }
+            Ok(Box::new(app))
+        }),
+    )
+}
+impl App {
+    fn load(&mut self, path: &std::path::Path) {
+        let mut values = Vec::new();
+        match std::fs::read(path)
+            .map_err(image::ImageError::IoError)
+            .and_then(|b| mask::import(&mut values, b))
+        {
+            Ok(()) => {
+                self.r.mask(&values);
+                self.mask_name = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into();
+                self.error.clear();
+            }
+            Err(_) => self.error = "Choose a valid PNG image.".into(),
+        }
+    }
+    fn controls(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing = vec2(9., 12.);
+        ui.spacing_mut().slider_width = 130.;
+        ui.add_space(8.);
+        ui.label(RichText::new("LIGHT  STUDY").size(21.).strong().color(GOLD));
+        ui.small("Lighting reference   /   01");
+        ui.separator();
+        ui.strong("Scene");
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.s.is_study, false, " T-pose ");
+            ui.selectable_value(&mut self.s.is_study, true, " Colour study ");
+        });
+        ui.checkbox(&mut self.s.is_optical, "Mirror + glass");
+        ui.separator();
+        ui.strong("Light intensity");
+        for (label, value) in [
+            ("Spotlight", &mut self.s.spot),
+            ("Sun", &mut self.s.sun),
+            ("Sky", &mut self.s.sky),
+        ] {
+            ui.label(label);
+            ui.add(egui::Slider::new(value, 0.0..=2.0).fixed_decimals(2));
+        }
+        ui.separator();
+        ui.strong("Spotlight mask");
+        if self.mask_name.is_empty() {
+            ui.label("Drop a PNG onto the scene");
+        } else {
+            ui.label(&self.mask_name);
+            if ui.button("Remove mask").clicked() {
+                self.r.mask(&vec![1.; 65536]);
+                self.mask_name.clear();
+            }
+        }
+        if !self.error.is_empty() {
+            ui.colored_label(GOLD, &self.error);
+        }
+        ui.separator();
+        ui.strong("Diffuse bounces");
+        ui.add(egui::Slider::new(&mut self.s.depth, 0..=8));
+        ui.small("0 keeps reflections and glass");
+        if ui.button("Reset scene").clicked() {
+            self.s = Scene::default();
+            self.mask_name.clear();
+            self.error.clear();
+            self.r.mask(&vec![1.; 65536]);
+        }
+    }
+}
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        if let Some(path) = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()))
+        {
+            self.load(&path);
+        }
+        if let Some(path) = &self.capture {
+            if let Some(img) = ctx.input(|i| {
+                i.events.iter().find_map(|e| match e {
+                    egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                    _ => None,
+                })
+            }) {
+                image::save_buffer(
+                    path,
+                    bytemuck::cast_slice(&img.pixels),
+                    img.width() as u32,
+                    img.height() as u32,
+                    image::ColorType::Rgba8,
+                )
+                .unwrap();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+        }
+        egui::Panel::left("tools")
+            .exact_size(254.)
+            .resizable(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(26, 29, 35))
+                    .inner_margin(20),
+            )
+            .show_inside(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| self.controls(ui));
+            });
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show_inside(ui, |ui| {
+                let rect = ui.max_rect();
+                let h = rect.height().min(rect.width() / 1.49);
+                let view =
+                    egui::Rect::from_center_size(rect.center(), vec2(rect.width().min(2.4 * h), h));
+                let pos = |s: Scene| view.center() + vec2(s.x, s.y - 0.5) * h;
+                let handle = ui
+                    .interact(
+                        egui::Rect::from_center_size(pos(self.s), vec2(44., 44.)),
+                        ui.id().with("spot"),
+                        egui::Sense::drag(),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::Grab);
+                let moving = handle.dragged();
+                if moving {
+                    let delta = handle.drag_delta() / h.max(1.);
+                    self.s.drag_spot(delta.x, delta.y);
+                }
+                let size = view.size() * ctx.pixels_per_point();
+                let id = self
+                    .r
+                    .render(self.s, [size.x as u32, size.y as u32], moving);
+                let p = ui.painter();
+                p.image(
+                    id,
+                    view,
+                    egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                    Color32::WHITE,
+                );
+                let center = pos(self.s);
+                p.circle_filled(center, 16., Color32::from_black_alpha(130));
+                p.circle_stroke(center, 16., (2., GOLD));
+                p.circle_filled(center, 6., GOLD);
+                let label = if moving {
+                    "Preview".into()
+                } else {
+                    format!("{} / 128 samples", self.r.samples)
+                };
+                let foot = view.left_bottom() + vec2(18., -46.);
+                p.rect_filled(
+                    egui::Rect::from_min_size(foot, vec2(308., 30.)),
+                    6.,
+                    Color32::from_black_alpha(175),
+                );
+                p.text(
+                    foot + vec2(12., 15.),
+                    egui::Align2::LEFT_CENTER,
+                    format!("Drag the gold handle     /     {label}"),
+                    egui::FontId::proportional(14.),
+                    Color32::WHITE,
+                );
+                if self.r.samples < 128 {
+                    ctx.request_repaint();
+                } else if self.capture.is_some() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+                    ctx.request_repaint();
+                }
+            });
+    }
+}

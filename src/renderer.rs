@@ -1,0 +1,150 @@
+use crate::scene::Scene;
+use eframe::{egui, egui_wgpu::RenderState, wgpu::*};
+pub struct Renderer {
+    pub gpu: RenderState,
+    pipeline: ComputePipeline,
+    params: Buffer,
+    mask: Buffer,
+    output: Option<(BindGroup, egui::TextureId, [u32; 2])>,
+    last: Option<(Scene, bool)>,
+    pub samples: u32,
+}
+impl Renderer {
+    pub fn new(gpu: RenderState) -> Self {
+        let d = &gpu.device;
+        let shader = d.create_shader_module(include_wgsl!("study.wgsl"));
+        let pipeline = d.create_compute_pipeline(&ComputePipelineDescriptor {
+            label: None,
+            layout: None,
+            module: &shader,
+            entry_point: None,
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let buffer = |size, usage| {
+            d.create_buffer(&BufferDescriptor {
+                label: None,
+                size,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let params = buffer(48, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
+        let mask = buffer(
+            256 * 256 * 4,
+            BufferUsages::STORAGE | BufferUsages::COPY_DST,
+        );
+        let mut r = Self {
+            gpu,
+            pipeline,
+            params,
+            mask,
+            output: None,
+            last: None,
+            samples: 0,
+        };
+        r.mask(&vec![1.; 65536]);
+        r
+    }
+    pub fn mask(&mut self, values: &[f32]) {
+        self.gpu
+            .queue
+            .write_buffer(&self.mask, 0, bytemuck::cast_slice(values));
+        self.last = None;
+    }
+    fn resize(&mut self, [width, height]: [u32; 2]) {
+        let d = &self.gpu.device;
+        let view = d
+            .create_texture(&TextureDescriptor {
+                label: None,
+                size: Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::Rgba8Unorm,
+                usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let history = d.create_buffer(&BufferDescriptor {
+            label: None,
+            size: width as u64 * height as u64 * 16,
+            usage: BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let group = d.create_bind_group(&BindGroupDescriptor {
+            label: None,
+            layout: &self.pipeline.get_bind_group_layout(0),
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: self.params.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::TextureView(&view),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: history.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: self.mask.as_entire_binding(),
+                },
+            ],
+        });
+        let mut ui = self.gpu.renderer.write();
+        if let Some((_, id, _)) = self.output.take() {
+            ui.free_texture(&id);
+        }
+        let id = ui.register_native_texture(d, &view, FilterMode::Linear);
+        self.output = Some((group, id, [width, height]));
+        self.samples = 0;
+    }
+    pub fn render(&mut self, s: Scene, size: [u32; 2], moving: bool) -> egui::TextureId {
+        let (extent, depth) = s.preview(size, moving);
+        if self.output.as_ref().is_none_or(|o| o.2 != extent) {
+            self.resize(extent);
+        }
+        if self.last != Some((s, moving)) {
+            self.samples = 0;
+            self.last = Some((s, moving));
+        }
+        let (group, id, [w, h]) = self.output.as_ref().unwrap();
+        if self.samples >= 128 {
+            return *id;
+        }
+        let data = [
+            s.x,
+            s.y,
+            s.sun,
+            s.sky,
+            s.spot,
+            depth as f32,
+            self.samples as f32,
+            s.is_study as u8 as f32,
+            s.is_optical as u8 as f32,
+            0.,
+            0.,
+            0.,
+        ];
+        self.gpu
+            .queue
+            .write_buffer(&self.params, 0, bytemuck::cast_slice(&data));
+        let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, group, &[]);
+            pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
+        }
+        self.gpu.queue.submit([enc.finish()]);
+        self.samples += 1;
+        *id
+    }
+}

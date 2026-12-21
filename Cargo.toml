@@ -1,0 +1,10 @@
+[package]
+name = "light-study"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+
+[dependencies]
+eframe = {version="0.34", default-features=false, features=["wgpu","wayland","x11","default_fonts"]}
+image = {version="0.25",default-features=false,features=["png"]}
+bytemuck="1"
