@@ -1,4 +1,5 @@
 mod benchmark;
+mod camera;
 mod editor;
 mod mask;
 mod obj;
@@ -14,6 +15,8 @@ const GOLD: Color32 = Color32::from_rgb(255, 191, 104);
 struct App {
     r: Renderer,
     s: Scene,
+    nav: camera::Navigation,
+    export_message: String,
     editors: [editor::Editor; 2],
     mask_name: String,
     error: String,
@@ -76,6 +79,8 @@ fn main() -> eframe::Result {
                 }
             }
             let mut app = App {
+                nav: Default::default(),
+                export_message: String::new(),
                 editors: [editor::Editor::default(), editor::Editor::study()],
                 r,
                 s,
@@ -116,6 +121,22 @@ impl App {
         ui.add_space(8.);
         ui.label(RichText::new("LIGHT  STUDY").size(21.).strong().color(GOLD));
         ui.small("Lighting reference   /   01");
+        ui.separator();
+        self.nav
+            .controls(ui, &mut self.s.camera, &mut self.s.is_greyscale);
+        if ui
+            .add_enabled(self.r.samples == 128, egui::Button::new("Export PNG"))
+            .on_disabled_hover_text("Wait for 128 samples")
+            .clicked()
+        {
+            self.export_message = match self.r.export() {
+                Ok(path) => format!("Saved {}", path.display()),
+                Err(e) => format!("Export failed: {e}"),
+            };
+        }
+        if !self.export_message.is_empty() {
+            ui.small(&self.export_message);
+        }
         ui.separator();
         ui.strong("Scene");
         ui.horizontal(|ui| {
@@ -181,6 +202,8 @@ impl App {
                 rig.reset_pose();
             }
             self.editors = [editor::Editor::default(), editor::Editor::study()];
+            self.nav = Default::default();
+            self.export_message.clear();
             self.s = Scene {
                 figure: self.s.figure,
                 ..Default::default()
@@ -239,28 +262,45 @@ impl eframe::App for App {
                 let h = rect.height().min(rect.width() / 1.49);
                 let view =
                     egui::Rect::from_center_size(rect.center(), vec2(rect.width().min(2.4 * h), h));
-                let pos = |s: Scene| view.center() + vec2(s.x, s.y - 0.5) * h;
+                let mut moving = self.nav.input(&ctx, view, &mut self.s.camera);
+                let camera = self.s.camera;
                 let image_slot = ui.painter().add(egui::Shape::Noop);
                 let editor = &mut self.editors[self.s.is_study as usize];
-                let mut moving = editor.overlay(ui, view);
-                let handle = ui
-                    .interact(
-                        egui::Rect::from_center_size(pos(self.s), vec2(44., 44.)),
-                        ui.id().with("spot"),
-                        egui::Sense::drag(),
-                    )
-                    .on_hover_cursor(egui::CursorIcon::Grab);
-                moving |= handle.dragged();
-                if handle.dragged() {
-                    let delta = handle.drag_delta() / h.max(1.);
-                    self.s.drag_spot(delta.x, delta.y);
+                let guides = !self.nav.is_clean && !ctx.input(|i| i.pointer.secondary_down());
+                if guides {
+                    moving |= editor.overlay(ui, view, camera);
+                    let light = glam::vec3(self.s.x * 2.275, 1.14 + (0.5 - self.s.y) * 2.275, 1.5);
+                    if let Some((center, _)) = camera.project(view, light) {
+                        let handle = ui
+                            .interact(
+                                egui::Rect::from_center_size(center, vec2(44., 44.))
+                                    .intersect(view),
+                                ui.id().with("spot"),
+                                egui::Sense::drag(),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::Grab);
+                        if handle.dragged_by(egui::PointerButton::Primary)
+                            && let Some(target) =
+                                camera.light_plane(view, center + handle.drag_delta())
+                        {
+                            self.s.drag_spot(
+                                (target.x - light.x) / 2.275,
+                                (light.y - target.y) / 2.275,
+                            );
+                            moving = true;
+                        }
+                        let p = ui.painter().with_clip_rect(view);
+                        p.circle_filled(center, 16., Color32::from_black_alpha(130));
+                        p.circle_stroke(center, 16., (2., GOLD));
+                        p.circle_filled(center, 6., GOLD);
+                    }
+                    if self.s.is_figure_visible
+                        && let Some(rig) = self.r.rigs.get_mut(&self.s.figure)
+                    {
+                        moving |= rig.overlay(ui, view, camera);
+                    }
                 }
-                if self.s.is_figure_visible
-                    && let Some(rig) = self.r.rigs.get_mut(&self.s.figure)
-                {
-                    moving |= rig.overlay(ui, view);
-                    moving |= rig.editing && ctx.dragged_id().is_some();
-                }
+                moving |= ctx.dragged_id().is_some() && ctx.input(|i| i.pointer.primary_down());
                 let size = view.size() * ctx.pixels_per_point();
                 let size = size / (size.x / 3840.).max(size.y / 2160.).max(1.);
                 let id = self.r.render(
@@ -279,28 +319,26 @@ impl eframe::App for App {
                         Color32::WHITE,
                     ),
                 );
-                let center = pos(self.s);
-                p.circle_filled(center, 16., Color32::from_black_alpha(130));
-                p.circle_stroke(center, 16., (2., GOLD));
-                p.circle_filled(center, 6., GOLD);
-                let label = if moving {
-                    "Preview".into()
-                } else {
-                    format!("{} / 128 samples", self.r.samples)
-                };
-                let foot = view.left_bottom() + vec2(18., -46.);
-                p.rect_filled(
-                    egui::Rect::from_min_size(foot, vec2(308., 30.)),
-                    6.,
-                    Color32::from_black_alpha(175),
-                );
-                p.text(
-                    foot + vec2(12., 15.),
-                    egui::Align2::LEFT_CENTER,
-                    format!("Drag the gold handle     /     {label}"),
-                    egui::FontId::proportional(14.),
-                    Color32::WHITE,
-                );
+                if !self.nav.is_clean {
+                    let label = if moving {
+                        "Preview".into()
+                    } else {
+                        format!("{} / 128 samples", self.r.samples)
+                    };
+                    let foot = view.left_bottom() + vec2(18., -46.);
+                    p.rect_filled(
+                        egui::Rect::from_min_size(foot, vec2(390., 30.)),
+                        6.,
+                        Color32::from_black_alpha(175),
+                    );
+                    p.text(
+                        foot + vec2(12., 15.),
+                        egui::Align2::LEFT_CENTER,
+                        format!("Hold right-click to look · WASD to fly    /    {label}"),
+                        egui::FontId::proportional(14.),
+                        Color32::WHITE,
+                    );
+                }
                 if self.r.samples < 128 {
                     ctx.request_repaint();
                 } else if self.capture.is_some() {

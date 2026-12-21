@@ -10,11 +10,20 @@ A desktop lighting reference for 2D artists. Pose a mannequin and study how the 
 ## Stage objects
 
 - Use **+ Block**, **+ Sphere** or **+ Cylinder**. Clear **Mannequin** for a still life.
-- Click a shape or use the object list. Drag its surface to move across the view. Drag the red X, green Y or blue Z arrowhead for one axis. Blue moves toward the camera.
+- Click a shape or use the object list. Drag its surface to move across the view. Drag the red X, green Y or blue Z arrowhead for one axis. The blue arrow controls world depth.
 - Drag or type the position and size values. Resizing keeps the base at its current height. **Floor** places the object on the ground.
 - Use the colour swatch to edit the matte surface. **Deselect** hides the arrows.
 - **Undo** and **Redo** cover object edits, including a whole drag. Studio and Colour study keep separate objects and histories. Lights and the mannequin are shared.
-- Changes last until **Reset scene** or exit. The camera is still fixed and shapes stay axis-aligned.
+- Changes last until **Reset scene** or exit. Shapes stay aligned with the world axes.
+
+## Frame a reference
+
+- Point inside the viewport. Hold right-click to look and release it to edit. **WASD** follows your horizontal heading. **Space** rises and **Ctrl** descends. You can fly through objects.
+- **Home** restores the initial view. **Lock** prevents flight and reframing while you edit the scene.
+- **Perspective** uses vertical field of view. **Orthographic** uses the visible height in scene units. Lower the height to zoom in.
+- Under **Saved views**, enter a unique name and click **Save**. Click a name to recall its framing or **Update** to replace it. Views last until scene reset or exit. Camera changes stay out of object undo.
+- **Greyscale** changes the displayed values without editing materials. **Hide guides** removes viewport handles and the status label.
+- After 128 samples, **Export PNG** saves the current rendered view without overlays to `references/` in the working directory. The panel shows the saved path. The command-line `--capture` option still includes the interface.
 
 ## Run
 
@@ -32,7 +41,7 @@ Only installed local mannequins appear in the picker. If neither is installed, t
 
 Capture mode opens the posed study with optics enabled, saves the window after 128 samples and exits. Add `--mask path.png` to include a mask. Black blocks light and white transmits it. Masks are resampled to 256 × 256 using luminance.
 
-The fixed camera faces a spotlight movement plane. The light stays aimed at the figure. Dragging uses half resolution per axis and one diffuse bounce unless disabled. Releasing returns to the selected depth and refines up to 128 samples at viewport resolution capped at 3840 × 2160.
+The spotlight moves on a fixed vertical plane and stays aimed at the centre of the stage. Dragging uses half resolution per axis and one diffuse bounce unless disabled. Releasing returns to the selected depth and refines up to 128 samples at viewport resolution capped at 3840 × 2160.
 
 The sun and spot cast hard shadows. Glass refracts viewing rays but blocks direct shadow rays. The prototype does not simulate focused light through glass. Live samples can be noisy.
 

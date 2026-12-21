@@ -12,7 +12,7 @@ pub struct Renderer {
     pub rigs: std::collections::HashMap<Figure, crate::rig::Rig>,
     pub models: Vec<(String, Figure)>,
     pub import_errors: Vec<String>,
-    output: Option<(BindGroup, egui::TextureId, [u32; 2])>,
+    output: Option<(BindGroup, egui::TextureId, [u32; 2], Texture)>,
     last: Option<(Scene, bool)>,
     pub samples: u32,
 }
@@ -36,7 +36,7 @@ impl Renderer {
                 mapped_at_creation: false,
             })
         };
-        let params = buffer(48, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
+        let params = buffer(112, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
         let mask = buffer(
             256 * 256 * 4,
             BufferUsages::STORAGE | BufferUsages::COPY_DST,
@@ -119,7 +119,9 @@ impl Renderer {
                 sample_count: 1,
                 dimension: TextureDimension::D2,
                 format: TextureFormat::Rgba8Unorm,
-                usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
+                usage: TextureUsages::STORAGE_BINDING
+                    | TextureUsages::TEXTURE_BINDING
+                    | TextureUsages::COPY_SRC,
                 view_formats: &[],
             })
             .create_view(&Default::default());
@@ -160,12 +162,67 @@ impl Renderer {
             ],
         });
         let mut ui = self.gpu.renderer.write();
-        if let Some((_, id, _)) = self.output.take() {
+        if let Some((_, id, _, _)) = self.output.take() {
             ui.free_texture(&id);
         }
         let id = ui.register_native_texture(d, &view, FilterMode::Linear);
-        self.output = Some((group, id, [width, height]));
+        self.output = Some((group, id, [width, height], view.texture().clone()));
         self.samples = 0;
+    }
+    pub fn export(&self) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+        let (_, _, [width, height], texture) = self.output.as_ref().ok_or("No image yet")?;
+        let row = *width * 4;
+        let stride = row.next_multiple_of(COPY_BYTES_PER_ROW_ALIGNMENT);
+        let device = &self.gpu.device;
+        let buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("Reference PNG"),
+            size: u64::from(stride) * u64::from(*height),
+            usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(stride),
+                    rows_per_image: None,
+                },
+            },
+            texture.size(),
+        );
+        self.gpu.queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        buffer.slice(..).map_async(MapMode::Read, move |result| {
+            let _ = tx.send(result);
+        });
+        device.poll(PollType::wait_indefinitely())?;
+        rx.recv()??;
+        let bytes = buffer.slice(..).get_mapped_range();
+        let mut pixels = Vec::with_capacity((row * height) as usize);
+        for line in bytes.chunks_exact(stride as usize) {
+            pixels.extend_from_slice(&line[..row as usize]);
+        }
+        let folder = std::env::current_dir()?.join("references");
+        std::fs::create_dir_all(&folder)?;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_millis();
+        let path = folder.join(format!("light-study-{stamp}.png"));
+        let file = std::fs::File::create_new(&path)?;
+        let mut writer = std::io::BufWriter::new(file);
+        image::write_buffer_with_format(
+            &mut writer,
+            &pixels,
+            *width,
+            *height,
+            image::ColorType::Rgba8,
+            image::ImageFormat::Png,
+        )?;
+        std::io::Write::flush(&mut writer)?;
+        Ok(path)
     }
     pub fn render(
         &mut self,
@@ -212,11 +269,12 @@ impl Renderer {
             self.samples = 0;
             self.last = Some((s, moving));
         }
-        let (group, id, [w, h]) = self.output.as_ref().unwrap();
+        let (group, id, [w, h], _) = self.output.as_ref().unwrap();
         if self.samples >= 128 {
             return *id;
         }
-        let data = [
+        let mut data = [0.; 28];
+        data[..12].copy_from_slice(&[
             s.x,
             s.y,
             s.sun,
@@ -233,7 +291,8 @@ impl Renderer {
             },
             shapes.len() as f32,
             s.is_figure_visible as u8 as f32,
-        ];
+        ]);
+        data[12..].copy_from_slice(&s.camera.uniforms(s.is_greyscale));
         self.gpu
             .queue
             .write_buffer(&self.params, 0, bytemuck::cast_slice(&data));

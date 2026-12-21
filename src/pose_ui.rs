@@ -1,3 +1,4 @@
+use crate::camera::Camera;
 use crate::rig::{NAMES, Rig};
 use eframe::egui::{self, Color32, Rect, Stroke, Ui, vec2};
 use glam::Vec3;
@@ -103,57 +104,60 @@ impl Rig {
         });
         ui.small("Select a dot, then drag a coloured ring.");
     }
-    pub fn overlay(&mut self, ui: &mut Ui, view: Rect) -> bool {
+    pub fn overlay(&mut self, ui: &mut Ui, view: Rect, camera: Camera) -> bool {
         if !self.editing {
             return false;
         }
-        let project = |p: Vec3| {
-            view.center() + vec2(p.x, 1.14 - p.y) * view.height() * 5. / (3.25 * (5. - p.z))
-        };
         let painter = ui.painter().with_clip_rect(view);
-        let center = project(self.position(self.selected));
-        let radius = (view.height() * 0.075).clamp(32., 62.);
-        let pointer = ui.input(|i| i.pointer.interact_pos());
         let mut moving = false;
-        for (axis, color) in COLORS.into_iter().enumerate() {
-            let r = radius + axis as f32 * 11.;
-            let id = ui.id().with(("pose-ring", axis));
-            let hovered = pointer.is_some_and(|p| ((p - center).length() - r).abs() < 5.5);
-            let active = ui.ctx().is_being_dragged(id);
-            let selected = self.axis == axis;
-            painter.circle_stroke(
-                center,
-                r,
-                Stroke::new(if selected { 3. } else { 1.5_f32 }, color),
-            );
-            let angle = -self.angles[self.selected][axis].to_radians();
-            painter.circle_filled(
-                center + egui::Vec2::angled(angle) * r,
-                if selected { 5. } else { 3. },
-                color,
-            );
-            if hovered || active {
-                let resp = ui
-                    .interact(view, id, egui::Sense::click_and_drag())
-                    .on_hover_cursor(egui::CursorIcon::Grab);
-                if resp.clicked() || resp.dragged() {
-                    self.axis = axis;
-                }
-                if resp.dragged()
-                    && let Some(p) = pointer
-                {
-                    let now = p - center;
-                    let prev = now - resp.drag_delta();
-                    if now.length() > 5. && prev.length() > 5. {
-                        let diff = egui::emath::normalized_angle(prev.angle() - now.angle());
-                        self.set_angle(self.angles[self.selected][axis] + diff.to_degrees());
+        if let Some((center, _)) = camera.project(view, self.position(self.selected)) {
+            let radius = (view.height() * 0.075).clamp(32., 62.);
+            let pointer = ui.input(|i| i.pointer.interact_pos());
+            for (axis, color) in COLORS.into_iter().enumerate() {
+                let r = radius + axis as f32 * 11.;
+                let id = ui.id().with(("pose-ring", axis));
+                let hovered = pointer.is_some_and(|p| ((p - center).length() - r).abs() < 5.5);
+                let active = ui.ctx().is_being_dragged(id);
+                let selected = self.axis == axis;
+                painter.circle_stroke(
+                    center,
+                    r,
+                    Stroke::new(if selected { 3. } else { 1.5_f32 }, color),
+                );
+                let angle = -self.angles[self.selected][axis].to_radians();
+                painter.circle_filled(
+                    center + egui::Vec2::angled(angle) * r,
+                    if selected { 5. } else { 3. },
+                    color,
+                );
+                if hovered || active {
+                    let resp = ui
+                        .interact(view, id, egui::Sense::click_and_drag())
+                        .on_hover_cursor(egui::CursorIcon::Grab);
+                    if resp.clicked() || resp.dragged() {
+                        self.axis = axis;
                     }
-                    moving = true;
+                    if resp.dragged()
+                        && let Some(p) = pointer
+                    {
+                        let now = p - center;
+                        let prev = now - resp.drag_delta();
+                        if now.length() > 5. && prev.length() > 5. {
+                            let diff = egui::emath::normalized_angle(prev.angle() - now.angle());
+                            self.set_angle(self.angles[self.selected][axis] + diff.to_degrees());
+                        }
+                        moving = true;
+                    }
                 }
             }
         }
         for (i, name) in NAMES.iter().enumerate() {
-            let p = project(self.position(i));
+            let Some((p, _)) = camera.project(view, self.position(i)) else {
+                continue;
+            };
+            if !view.contains(p) {
+                continue;
+            }
             let resp = ui
                 .interact(
                     Rect::from_center_size(p, vec2(16., 16.)),
@@ -198,7 +202,7 @@ fn drag_ring_rotates_shoulder_after_pointer_leaves_ring() {
                 ..Default::default()
             },
             |ui| {
-                rig.overlay(ui, view);
+                rig.overlay(ui, view, Camera::default());
             },
         );
     };

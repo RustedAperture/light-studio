@@ -29,6 +29,8 @@ pub enum Figure {
 }
 #[derive(PartialEq, Clone, Copy)]
 pub struct Scene {
+    pub camera: crate::camera::Camera,
+    pub is_greyscale: bool,
     pub x: f32,
     pub y: f32,
     pub is_study: bool,
@@ -43,6 +45,8 @@ pub struct Scene {
 impl Default for Scene {
     fn default() -> Self {
         Self {
+            camera: Default::default(),
+            is_greyscale: false,
             x: 0.31,
             y: 0.14,
             is_study: false,

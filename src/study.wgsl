@@ -2,6 +2,7 @@ struct Settings {
     light: vec2f, sun: f32, sky: f32,
     spot: f32, depth: f32, sample_id: f32, pose: f32,
     optics: f32, mesh_root: f32, count:f32, show_figure:f32,
+    camera:vec4f, forward:vec4f, right:vec4f, up:vec4f,
 }
 @group(0) @binding(0) var<uniform> cfg: Settings;
 @group(0) @binding(1) var output: texture_storage_2d<rgba8unorm,write>;
@@ -190,10 +191,12 @@ fn main(@builtin(global_invocation_id) id:vec3u){
     let index=id.y*size.x+id.x;
     seed=index+u32(cfg.sample_id)*79219u;
     let uv=(vec2f(id.xy)+vec2f(random(),random())-.5*vec2f(size))/f32(size.y);
-    let ray=normalize(vec3f(uv*vec2f(3.25,-3.25),-5));
-    var c=radiance(vec3f(0,1.14,5),ray);
+    let shift=uv.x*cfg.right.xyz-uv.y*cfg.up.xyz;
+    let ray=normalize(cfg.forward.xyz+(1.-cfg.camera.w)*shift);
+    var c=radiance(cfg.camera.xyz+cfg.camera.w*shift,ray);
     if cfg.sample_id>0.{c=mix(history[index].rgb,c,1./(cfg.sample_id+1.));}
     history[index]=vec4f(c,1);
     let mapped=pow(c/(c+.54),vec3f(1./2.2));
-    textureStore(output,id.xy,vec4f(mapped,1));
+    let value=dot(mapped,vec3f(.2126,.7152,.0722));
+    textureStore(output,id.xy,vec4f(select(mapped,vec3f(value),cfg.forward.w>0.),1));
 }

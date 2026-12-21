@@ -1,11 +1,11 @@
+use crate::camera::Camera;
 use crate::shapes::{Kind, STUDY, Shape};
 use eframe::egui::{self, Color32, DragValue, Pos2, Rect, Sense, Ui, Vec2, vec2};
-use glam::vec3;
 
-const AXES: [(&str, Color32, Vec2); 3] = [
-    ("X", Color32::from_rgb(255, 110, 103), Vec2::RIGHT),
-    ("Y", Color32::from_rgb(107, 225, 150), Vec2::UP),
-    ("Z", Color32::from_rgb(95, 175, 255), vec2(-0.707, 0.707)),
+const AXES: [(&str, Color32); 3] = [
+    ("X", Color32::from_rgb(255, 110, 103)),
+    ("Y", Color32::from_rgb(107, 225, 150)),
+    ("Z", Color32::from_rgb(95, 175, 255)),
 ];
 
 #[derive(Default, Clone)]
@@ -114,7 +114,7 @@ impl Editor {
                 ui.spacing_mut().item_spacing = vec2(4., 6.);
                 ui.small("Position");
                 ui.horizontal(|ui| {
-                    for (axis, (name, color, _)) in AXES.into_iter().enumerate() {
+                    for (axis, (name, color)) in AXES.into_iter().enumerate() {
                         ui.colored_label(color, name);
                         ui.add(
                             DragValue::new(&mut s.center[axis])
@@ -176,17 +176,16 @@ impl Editor {
             self.record(previous);
         }
     }
-    fn pick(&self, view: Rect, pos: Pos2) -> Option<usize> {
-        let uv = (pos - view.center()) * (3.25 / view.height());
-        let dir = vec3(uv.x, -uv.y, -5.);
+    fn pick(&self, view: Rect, pos: Pos2, camera: Camera) -> Option<usize> {
+        let (origin, dir) = camera.ray(view, pos);
         self.shapes()
             .iter()
             .enumerate()
-            .filter_map(|(i, s)| s.hit(vec3(0., 1.14, 5.), dir).map(|t| (i, t)))
+            .filter_map(|(i, s)| s.hit(origin, dir).map(|t| (i, t)))
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(i, _)| i)
     }
-    pub fn overlay(&mut self, ui: &mut Ui, view: Rect) -> bool {
+    pub fn overlay(&mut self, ui: &mut Ui, view: Rect, camera: Camera) -> bool {
         if self.shapes().is_empty() {
             return false;
         }
@@ -197,18 +196,19 @@ impl Editor {
                 .input(|i| i.pointer.press_origin())
                 .or(surface.interact_pointer_pos())
         {
-            self.objects.selected = self.pick(view, pos);
+            self.objects.selected = self.pick(view, pos, camera);
         }
-        if let Some(i) = self.objects.selected {
+        if let Some(i) = self.objects.selected
+            && let Some((center, scale)) = camera.project(view, self.objects.items[i].center)
+        {
             let s = &mut self.objects.items[i];
-            let scale = view.height() * 5. / (3.25 * (5. - s.center.z));
-            let center = view.center() + vec2(s.center.x, 1.14 - s.center.y) * scale;
             let painter = ui.painter().with_clip_rect(view);
-            let mut delta = surface.drag_delta() / scale;
+            let mut delta = surface.drag_delta();
             if surface.dragged() {
                 surface.clone().on_hover_cursor(egui::CursorIcon::Grabbing);
             }
-            for (axis, (name, color, dir)) in AXES.into_iter().enumerate() {
+            for (axis, (name, color)) in AXES.into_iter().enumerate() {
+                let dir = camera.axis(axis);
                 let end = center + dir * 55.;
                 let handle = ui
                     .interact(
@@ -231,7 +231,7 @@ impl Editor {
                 );
             }
             painter.circle_filled(center, 5., Color32::WHITE);
-            s.center += vec3(delta.x, -delta.y, 0.);
+            s.center += camera.drag(delta, scale);
             s.constrain();
         }
         self.change(before, ui);
@@ -257,7 +257,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    editor.overlay(ui, view);
+                    editor.overlay(ui, view, Camera::default());
                 },
             );
         };
@@ -269,7 +269,10 @@ mod tests {
         };
         let start = editor.shapes()[0].center;
         let project = |p: glam::Vec3| view.center() + vec2(p.x, 1.14 - p.y) * 1000. / (5. - p.z);
-        for (offset, axis) in [(Vec2::ZERO, None), (AXES[2].2 * 55., Some(2))] {
+        for (offset, axis) in [
+            (Vec2::ZERO, None),
+            (Camera::default().axis(2) * 55., Some(2)),
+        ] {
             let before = editor.shapes()[0].center;
             let at = project(before) + offset;
             frame(&mut editor, vec![Event::PointerMoved(at)]);
