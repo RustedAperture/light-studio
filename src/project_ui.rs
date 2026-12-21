@@ -96,7 +96,7 @@ impl App {
             Action::New => {
                 let limit = self.r.gpu.device.limits().max_storage_buffer_binding_size as usize;
                 let models =
-                    Models::build(None, limit).expect("Startup skips unavailable local models");
+                    Models::build(None, limit).expect("Cannot load bundled drawing figures");
                 self.s = Scene::default();
                 if let Some((_, id)) = models.labels.first() {
                     self.s.figure = *id;

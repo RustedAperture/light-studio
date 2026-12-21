@@ -5,13 +5,15 @@ use crate::{
 use base64::{Engine, prelude::BASE64_STANDARD};
 use std::collections::{BTreeMap, HashMap};
 
-pub const LABELS: [&str; 4] = ["Female", "Male", "BodyChan", "BodyKun"];
+pub const BUNDLED: [(&str, &[u8]); 2] = [
+    ("BodyChan", include_bytes!("../assets/bodychan.lsh")),
+    ("BodyKun", include_bytes!("../assets/bodykun.lsh")),
+];
 
 pub struct Models {
     pub data: Vec<u8>,
     pub rigs: HashMap<Figure, Rig>,
     pub labels: Vec<(String, Figure)>,
-    pub errors: Vec<String>,
 }
 
 impl Models {
@@ -20,73 +22,57 @@ impl Models {
             data: include_bytes!("../assets/mannequin.bin").to_vec(),
             rigs: HashMap::new(),
             labels: Vec::new(),
-            errors: Vec::new(),
         };
-        for name in LABELS {
-            let state = saved.and_then(|models| models.get(name));
-            if saved.is_some() && state.is_none() {
-                continue;
+        for (name, asset) in BUNDLED {
+            let state = saved.and_then(|rigs| rigs.get(name));
+            let embedded = state
+                .map(|r| BASE64_STANDARD.decode(r.human.as_bytes()))
+                .transpose()
+                .map_err(|_| format!("Invalid embedded {name} model"))?;
+            let offset = bank.data.len() / 16;
+            let mut rig = Rig::human(
+                embedded.as_deref().unwrap_or(asset),
+                offset,
+                name == "BodyChan",
+            )?;
+            if bank.data.len() + rig.records().len() * 16 > limit {
+                return Err("Models exceed GPU buffer limit".into());
             }
-            if let Err(e) = bank.add(name, state, limit) {
-                let message = format!("{name}: {e}");
-                if saved.is_some() {
-                    return Err(message);
-                }
-                bank.errors.push(message);
+            if let Some(state) = state {
+                rig.restore(state);
             }
+            bank.data
+                .extend_from_slice(bytemuck::cast_slice(rig.records()));
+            let figure = Figure::Local(offset as u32);
+            bank.rigs.insert(figure, rig);
+            bank.labels.push((name.to_owned(), figure));
         }
         Ok(bank)
     }
+}
 
-    fn add(&mut self, name: &str, state: Option<&SavedRig>, limit: usize) -> Result<(), String> {
-        let base = format!("models/{}", name.to_lowercase());
-        let is_female = matches!(name, "Female" | "BodyChan");
-        let offset = self.data.len() / 16;
-        let asset = match state {
-            Some(saved) => saved
-                .human
-                .as_ref()
-                .map(|encoded| BASE64_STANDARD.decode(encoded.as_bytes()))
-                .transpose()
-                .map_err(|_| "Invalid embedded model")?,
-            None => match std::fs::read(format!("{base}.lsh")) {
-                Ok(bytes) => Some(bytes),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-                Err(e) => return Err(e.to_string()),
-            },
-        };
-        let mut rig = if let Some(bytes) = asset {
-            Rig::human(&bytes, offset, is_female)?
-        } else {
-            if matches!(name, "BodyChan" | "BodyKun") {
-                return if state.is_some() {
-                    Err("Missing embedded drawing figure".into())
-                } else {
-                    Ok(())
-                };
-            }
-            let path = format!("{base}.obj");
-            let file = match std::fs::File::open(&path) {
-                Ok(file) => file,
-                Err(e) if state.is_none() && e.kind() == std::io::ErrorKind::NotFound => {
-                    return Ok(());
-                }
-                Err(e) => return Err(format!("Requires {path} ({e})")),
-            };
-            let records = crate::obj::load(&mut std::io::BufReader::new(file), offset)?;
-            Rig::new(records, offset, is_female)
-        };
-        if self.data.len() + rig.records().len() * 16 > limit {
-            return Err("Model exceeds GPU buffer limit".into());
-        }
-        if let Some(state) = state {
-            rig.restore(state);
-        }
-        self.data
-            .extend_from_slice(bytemuck::cast_slice(rig.records()));
-        let figure = Figure::Local(offset as u32);
-        self.rigs.insert(figure, rig);
-        self.labels.push((name.to_owned(), figure));
-        Ok(())
+#[cfg(test)]
+pub fn test_rigs() -> impl Iterator<Item = Rig> {
+    BUNDLED
+        .into_iter()
+        .map(|(name, data)| Rig::human(data, 0, name == "BodyChan").unwrap())
+}
+
+#[test]
+fn bundled_figures_reopen_with_independent_poses() {
+    let mut bank = Models::build(None, 128 << 20).unwrap();
+    assert_eq!(bank.labels[0].0, "BodyChan");
+    assert_eq!(bank.labels[1].0, "BodyKun");
+    let kun = bank.labels[1].1;
+    bank.rigs.get_mut(&kun).unwrap().balance();
+    let saved = bank
+        .labels
+        .iter()
+        .map(|(name, id)| (name.clone(), bank.rigs[id].snapshot()))
+        .collect();
+    let restored = Models::build(Some(&saved), 128 << 20).unwrap();
+    for (name, id) in restored.labels {
+        assert!(restored.rigs[&id].snapshot() == saved[&name]);
     }
+    assert_ne!(saved["BodyKun"].angles, saved["BodyChan"].angles);
 }

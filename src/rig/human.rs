@@ -1,5 +1,7 @@
-use super::{N, Rig, Surface};
-use crate::obj::{self, Vertex};
+use super::{
+    N, Rig,
+    bvh::{self, Vertex},
+};
 use glam::{Affine3A, Quat, Vec3};
 
 pub(super) struct Human {
@@ -74,7 +76,7 @@ impl Rig {
             triangles.push([next()?, next()?, next()?]);
         }
         let mut records = Vec::new();
-        obj::build(&mut triangles, offset, &mut records);
+        bvh::build(&mut triangles, offset, &mut records);
         use base64::Engine;
         let skin = Human {
             asset: base64::prelude::BASE64_STANDARD.encode(bytes).into(),
@@ -83,13 +85,7 @@ impl Rig {
             posed: Vec::with_capacity(count),
         };
         let pivots = std::array::from_fn(|i| joints[i]);
-        Ok(Self::from_surface(
-            records,
-            offset,
-            is_female,
-            pivots,
-            Surface::Human(skin),
-        ))
+        Ok(Self::from_surface(records, offset, is_female, pivots, skin))
     }
 }
 

@@ -1,37 +1,10 @@
-"""Convert Basic Human FBX archives or the BodyChan / BodyKun Blender file. See README for credits and usage."""
+"""Bake the bundled BodyChan and BodyKun figures. See README for credits and usage."""
 from pathlib import Path
 import struct
 import sys
-from tempfile import TemporaryDirectory
-from zipfile import ZipFile
 
 import bpy
 from mathutils import Matrix, Vector
-
-bones = ["Hips", "Spine", "Neck"]
-for side in ("Left", "Right"):
-    bones.extend(side + name for name in ("Arm", "ForeArm", "Hand", "UpLeg", "Leg", "Foot"))
-bones.extend(["LeftShoulder", "RightShoulder"])
-
-
-def control(bone):
-    # Fingers and toes inherit their nearest editable ancestor.
-    while bone:
-        name = bone.name.removeprefix("mixamorig:")
-        if name in bones:
-            return bones.index(name)
-        bone = bone.parent
-    raise ValueError("Unmapped skin weight")
-
-
-def bake(source, output):
-    bpy.ops.wm.read_factory_settings(use_empty=True)
-    bpy.ops.wm.fbx_import(filepath=str(source))
-    obj, = (o for o in bpy.context.scene.objects if o.type == "MESH")
-    rig = obj.find_armature()
-    joints = [rig.matrix_world @ rig.data.bones["mixamorig:" + name].head_local for name in bones]
-    groups = {g.name: control(rig.data.bones[g.name]) for g in obj.vertex_groups}
-    write_skin(output, [obj], joints, groups, {})
 
 
 def bake_body(rig, output):
@@ -88,12 +61,12 @@ def write_skin(output, meshes, joints, groups, transforms):
                     weights[i] = weights.get(i, 0) + g.weight
             # The two rigid waist shells meet at the same height. The reduced
             # spine needs matching weights on both lips to keep that seam closed.
-            if transforms and obj.name in {"core", "trunk", "Tummy", "Hips"}:
+            if obj.name in {"core", "trunk", "Tummy", "Hips"}:
                 low, high = joints[6].z, joints[1].z + (joints[2].z - joints[1].z) * 0.45
                 t = min(1., max(0., (p.z - low) / (high - low)))
                 weights = {0: 1 - t, 1: t}
             # BodyChan has open hip sockets. Blend the mating rims together.
-            if transforms and obj.name in {"Thighs", "Hips"}:
+            if obj.name in {"Thighs", "Hips"}:
                 hip = 6 if p.x > 0 else 12
                 upper = joints[hip].z
                 t = (upper - p.z) / (upper - joints[hip + 1].z)
@@ -106,14 +79,12 @@ def write_skin(output, meshes, joints, groups, transforms):
             if not 0 < len(weights) <= 8 or total <= 0:
                 raise ValueError(f"Unexpected influences on {obj.name} vertex {v.index}")
             influences = [(i, w / total) for i, w in weights.items()]
-            if transforms:
-                pos, normal = Vector(), Vector()
-                for i, w in influences:
-                    t = transforms.get(i)
-                    pos += (t @ p if t else p) * w
-                    normal += (t.to_3x3() @ n if t else n) * w
-                p, n = pos, normal.normalized()
-            vertices.append((p, n, influences))
+            pos, normal = Vector(), Vector()
+            for i, w in influences:
+                t = transforms.get(i)
+                pos += (t @ p if t else p) * w
+                normal += (t.to_3x3() @ n if t else n) * w
+            vertices.append((pos, normal.normalized(), influences))
     low = min(p.z for p, _, _ in vertices)
     high = max(p.z for p, _, _ in vertices)
     origin = Vector((joints[0].x, joints[0].y, low))
@@ -138,18 +109,9 @@ def write_skin(output, meshes, joints, groups, transforms):
 
 
 source_path = Path(sys.argv[sys.argv.index("--") + 1]).expanduser().resolve()
-dest = Path(__file__).resolve().parents[1] / "models"
-dest.mkdir(exist_ok=True)
-if source_path.suffix.lower() == ".blend":
-    bpy.ops.wm.open_mainfile(filepath=str(source_path), load_ui=False, use_scripts=False)
-    for label in ("BodyChan", "BodyKun"):
-        collection = bpy.data.collections[label + "_Rig"]
-        rig, = (o for o in collection.objects if o.type == "ARMATURE")
-        bake_body(rig, dest / f"{label.lower()}.lsh")
-else:
-    for sex in ("female", "male"):
-        with TemporaryDirectory() as tmp, ZipFile(source_path / f"basic-human-{sex}.zip") as archive:
-            name, = (n for n in archive.namelist() if n.lower().endswith(".fbx"))
-            source = Path(tmp) / "source.fbx"
-            source.write_bytes(archive.read(name))
-            bake(source, dest / f"{sex}.lsh")
+dest = Path(__file__).resolve().parents[1] / "assets"
+bpy.ops.wm.open_mainfile(filepath=str(source_path), load_ui=False, use_scripts=False)
+for label in ("BodyChan", "BodyKun"):
+    collection = bpy.data.collections[label + "_Rig"]
+    rig, = (o for o in collection.objects if o.type == "ARMATURE")
+    bake_body(rig, dest / f"{label.lower()}.lsh")

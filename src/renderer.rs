@@ -13,7 +13,6 @@ pub struct Renderer {
     uploaded: Vec<Shape>,
     pub rigs: std::collections::HashMap<Figure, crate::rig::Rig>,
     pub models: Vec<(String, Figure)>,
-    pub import_errors: Vec<String>,
     output: Option<(BindGroup, egui::TextureId, [u32; 2], Texture)>,
     last: Option<(Scene, bool, crate::material::Material)>,
     pub samples: u32,
@@ -48,7 +47,7 @@ impl Renderer {
         );
         let models =
             crate::models::Models::build(None, d.limits().max_storage_buffer_binding_size as usize)
-                .expect("local model errors are reported in the sidebar");
+                .expect("Cannot load bundled drawing figures");
         let mannequin = Self::model_buffer(d, &models.data);
         let shapes = buffer(48 * 16, BufferUsages::STORAGE | BufferUsages::COPY_DST);
         Self {
@@ -61,7 +60,6 @@ impl Renderer {
             mannequin,
             rigs: models.rigs,
             models: models.labels,
-            import_errors: models.errors,
             output: None,
             last: None,
             samples: 0,
@@ -82,7 +80,6 @@ impl Renderer {
         self.mannequin = Self::model_buffer(&self.gpu.device, &models.data);
         self.rigs = models.rigs;
         self.models = models.labels;
-        self.import_errors = models.errors;
         self.last = None;
         self.samples = 0;
         if let Some((_, id, _, _)) = self.output.take() {

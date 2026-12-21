@@ -1296,7 +1296,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "tobj",
 ]
 
 [[package]]
@@ -2532,12 +2531,6 @@ dependencies = [
  "displaydoc",
  "zerovec",
 ]
-
-[[package]]
-name = "tobj"
-version = "4.0.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6eb8e04167c1c0c76b5de63226fd733485ad63ef71e40de31e16272f47b099e2"
 
 [[package]]
 name = "tokio"

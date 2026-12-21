@@ -10,7 +10,6 @@ image = {version="0.25",default-features=false,features=["png"]}
 bytemuck="1"
 
 glam = {version="0.32",features=["serde"]}
-tobj = { version = "4", default-features = false }
 serde = { version = "1", features = ["derive","rc"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 egui-file-dialog = { version = "0.13", default-features = false }

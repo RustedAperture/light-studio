@@ -6,7 +6,6 @@ mod lighting;
 mod mask;
 mod material;
 mod models;
-mod obj;
 mod pose_ui;
 mod project;
 mod project_ui;
@@ -66,7 +65,7 @@ fn main() -> eframe::Result {
                     .models
                     .iter()
                     .find(|(label, _)| label.eq_ignore_ascii_case(name))
-                    .ok_or_else(|| format!("No local model {name}: {:?}", r.import_errors))?
+                    .ok_or_else(|| format!("Unknown model {name}. Choose BodyChan or BodyKun."))?
                     .1;
             } else if let Some((_, figure)) = r.models.first() {
                 s.figure = *figure;
@@ -89,7 +88,7 @@ fn main() -> eframe::Result {
                     apply(rig);
                     rig.editing = name == "Wave";
                 } else if name != "T-pose" {
-                    return Err(format!("{name} requires a local mannequin").into());
+                    return Err(format!("{name} requires a mannequin").into());
                 }
             }
             let mut app = App {
@@ -188,16 +187,11 @@ impl App {
         });
         ui.checkbox(&mut self.s.is_figure_visible, "Mannequin");
         if self.s.is_figure_visible {
-            for pair in self.r.models.chunks(2) {
-                ui.horizontal(|ui| {
-                    for (name, model) in pair {
-                        ui.selectable_value(&mut self.s.figure, *model, name);
-                    }
-                });
-            }
-        }
-        for error in &self.r.import_errors {
-            ui.colored_label(GOLD, error);
+            ui.horizontal(|ui| {
+                for (name, model) in &self.r.models {
+                    ui.selectable_value(&mut self.s.figure, *model, name);
+                }
+            });
         }
         if self.s.is_figure_visible
             && let Some(rig) = self.r.rigs.get_mut(&self.s.figure)

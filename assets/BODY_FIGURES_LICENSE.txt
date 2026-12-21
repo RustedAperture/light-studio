@@ -1,0 +1,9 @@
+BodyChan and BodyKun
+
+Source: BodyChan - BodyKun Posable Drawing Figures.blend
+Licence as identified by the contributor: CC0 1.0 Universal
+https://creativecommons.org/publicdomain/zero/1.0/
+
+The converted files bodychan.lsh and bodykun.lsh contain the triangulated
+meshes and skin weights mapped to Light Study's T-pose and joint controls.
+The Blender scripts are excluded.

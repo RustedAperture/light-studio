@@ -11,7 +11,7 @@ const AXES: [&str; 3] = ["X", "Y", "Z"];
 
 type Preset = (&'static str, fn(&mut Rig));
 pub const PRESETS: [Preset; 5] = [
-    ("T-pose", Rig::raised_arms),
+    ("T-pose", Rig::reset_pose),
     ("Wave", Rig::wave),
     ("Seated", Rig::seated),
     ("Balance", Rig::balance),
@@ -135,7 +135,15 @@ impl Rig {
                     if resp.dragged()
                         && let Some(p) = pointer
                     {
-                        let now = p - center;
+                        // The collarbone moves the shoulder during rotation. Measure
+                        // the entire drag around the point where the gesture began.
+                        let pivot = ui.data_mut(|data| {
+                            if resp.drag_started() {
+                                data.insert_temp(id, center);
+                            }
+                            data.get_temp(id).unwrap_or(center)
+                        });
+                        let now = p - pivot;
                         let prev = now - resp.drag_delta();
                         if now.length() > 5. && prev.length() > 5. {
                             let diff = egui::emath::normalized_angle(prev.angle() - now.angle());
@@ -183,8 +191,9 @@ impl Rig {
 fn drag_ring_rotates_shoulder_after_pointer_leaves_ring() {
     use egui::{Context, Event, Modifiers, PointerButton, RawInput, pos2};
     let ctx = Context::default();
-    let mut rig = Rig::new(vec![], 0, true);
+    let mut rig = crate::models::test_rigs().next().unwrap();
     rig.editing = true;
+    rig.angles[3].z = 0.;
     let view = Rect::from_min_size(pos2(0., 0.), vec2(1200., 800.));
     let p = rig.position(3);
     let center = view.center() + vec2(p.x, 1.14 - p.y) * 800. * 5. / (3.25 * (5. - p.z));

@@ -15,7 +15,7 @@ A desktop lighting reference for 2D artists. Pose a mannequin and study how the 
 
 Projects preserve both stages, surface materials, mannequin poses and limits, lights, stencil pixels, optics, bounces, camera framing, lock, guide visibility, greyscale and named views. Undo history stays in the current session.
 
-The Basic Human and BodyChan / BodyKun meshes and credits travel with the project. Older CGTrader rigs require the matching local OBJ files. Projects have a 32 MiB limit. A failed load keeps the current scene intact.
+BodyChan and BodyKun travel with the project, including both meshes and their credits. Projects have a 32 MiB limit. A failed load keeps the current scene intact.
 
 ## Stage objects
 
@@ -34,7 +34,7 @@ The Basic Human and BodyChan / BodyKun meshes and credits travel with the projec
 - Each mannequin has one material. Both stages share the floor and mannequin. **Reset material** restores neutral matte shading.
 - **Mirror + glass** on Stage adds the demo props. Reflections and refraction work at zero diffuse bounces.
 
-New saves use project version 2. Version 1 files open with their original matte colours.
+New saves use project version 2. Projects using the retired Female and Male rigs are unsupported.
 
 ## Lighting
 
@@ -68,7 +68,7 @@ cargo run --release -- --direct --capture direct.png
 cargo run --release -- --benchmark
 ```
 
-Only installed local mannequins appear in the picker. If neither is installed, the bundled BaseMesh appears automatically. Add `--t-pose` to the capture command for the initial pose.
+New scenes start with BodyChan in a T-pose. Choose BodyKun in **Stage** or launch with `--model bodykun`. Add `--t-pose` to the capture command for the initial pose.
 
 Capture mode opens the posed study with optics enabled, saves the window after 128 samples and exits. Add `--mask path.png` to include a mask. Black blocks light and white transmits it. Masks are resampled to 256 × 256 using luminance.
 
@@ -76,41 +76,23 @@ Dragging uses half resolution per axis and one diffuse bounce unless disabled. R
 
 Spotlights cast hard shadows. Glass refracts viewing rays. Shadows approximate tinted transmission along straight rays, without focused caustics. Live samples can be noisy.
 
-## Local mannequins
+## Mannequins
 
-Choose **Female**, **Male**, **BodyChan** or **BodyKun** in the scene panel, or launch with `cargo run --release -- --model male`. Female appears first when available. Each figure keeps its own pose and joint limits during the session. The benchmark continues to use BaseMesh.
+BodyChan and BodyKun are built into the app. Each figure keeps its own pose, joint limits and material. The benchmark continues to use BaseMesh.
 
-### BodyChan and BodyKun
+### Rebuild the bundled models
 
-The supplied *BodyChan - BodyKun Posable Drawing Figures* file was identified by the contributor as CC0 1.0. To install both locally, run this from the project root with the path to your copy.
+The source is *BodyChan - BodyKun Posable Drawing Figures*, supplied as [CC0 1.0](assets/BODY_FIGURES_LICENSE.txt). To regenerate the two assets, run this from the project root with Blender 5.3.1 and your copy of the source file.
 
 ```sh
 blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P tools/bake_humans.py -- "/path/to/BodyChan - BodyKun Posable Drawing Figures.blend"
 ```
 
-Restart Light Study and start a new scene. The converter writes `models/bodychan.lsh` and `models/bodykun.lsh`. It maps the deform bones and skin weights to the 15 pose controls and two collarbones, straightens the arms into a T-pose and blends the segmented waist and hip seams. Fingers and toes follow their hands and feet. Blender’s IK controls and scripts stay in the source file.
+The converter writes `assets/bodychan.lsh` and `assets/bodykun.lsh`. It maps the deform bones and skin weights to the 15 pose controls and two collarbones, straightens the arms into a T-pose and blends the segmented waist and hip seams. Fingers and toes follow their hands and feet. Blender’s IK controls and scripts stay in the source file. Recompile Light Study to use the new files.
 
-### Basic Human
+### Pose a mannequin
 
-The app uses local conversions of [Basic Human Female](https://sketchfab.com/3d-models/basic-human-female-aa64062267dc4324a04dfdd15f2d2c42) and [Basic Human Male](https://sketchfab.com/3d-models/basic-human-male-598d1d1866df48f999fabadb017429d1) by [DNC44](https://sketchfab.com/DNC44), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The conversion triangulates each mesh, normalises its height and maps the supplied skin weights to 15 controls and two automatic collarbones. Fingers and toes follow the hands and feet.
-
-Put the original FBX downloads `basic-human-female.zip` and `basic-human-male.zip` in the same directory. From the project root, run this once with Blender 5.3.1, replacing the final argument with that directory.
-
-```sh
-blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P tools/bake_humans.py -- "$HOME/Downloads"
-```
-
-Restart the app. The converted `models/female.lsh` and `models/male.lsh` take priority over the matching OBJ and start in their original T-pose. You can copy these files to another installation with the credit above. Blender is only needed for conversion.
-
-### CGTrader fallback
-
-Place your own [female](https://www.cgtrader.com/free-3d-models/character/woman/female-mannequin-b8c7b948-add1-47c9-a89a-cabfb1353ad9) and [male](https://www.cgtrader.com/free-3d-models/character/man/male-mannequin-47bd7b36-d645-4a0c-9813-0f9f42c8d0f6) OBJ downloads in the working directory as `models/female.obj` and `models/male.obj`. Either file works alone. Restart the app to load them. The models folder is Git-ignored. These assets stay local and are subject to their own licences.
-
-The app fits a rig at load time for these two unweighted OBJ meshes. It skips external materials and frames the named mannequin separately from the backdrop.
-
-### Pose a local mannequin
-
-Choose **T-pose**, **Wave**, **Seated**, **Balance** or **Spear** in the scene panel. Selecting a preset replaces the current pose. For repeatable captures, use e.g. `cargo run --release -- --model female --balance --capture balance.png`. The other study flags are `--seated` and `--spear`.
+Choose **T-pose**, **Wave**, **Seated**, **Balance** or **Spear** in the scene panel. Selecting a preset replaces the current pose. For repeatable captures, use e.g. `cargo run --release -- --model bodychan --balance --capture balance.png`. The other study flags are `--seated` and `--spear`.
 
 - **Seated** checks the bent legs, the elbow resting on the raised knee and the hand near the cheek. No seat prop is included.
 - [**Balance**](https://www.posemaniacs.com/tools/viewer/poses/01HQDFKPCBXQWMN63S1VQMQVK1) checks the palms, overhead shoulder and raised knee.
@@ -123,9 +105,9 @@ Choose **T-pose**, **Wave**, **Seated**, **Balance** or **Spear** in the scene p
 
 Each mannequin has 15 editable joints. Both collarbones follow arm movement automatically. Joint limits are approximate. Re-enabling limits preserves existing angles and lets you move back into range. Extreme rotations can pinch the mesh, and feet can pass through the floor. There is no collision detection.
 
-## Mannequin asset
+## Benchmark asset
 
-[BaseMesh Rigged](https://blendswap.com/blend/3500) by Ben Simonds, rigged by Siarhei Chekolian, is [CC0](assets/BLENDSWAP_LICENSE.txt). The bundled mesh contains two fixed poses derived from the original rig weights. Each pose has 12,864 triangles and a bounding volume hierarchy for ray tracing. The local mannequin rig does not apply to this bundled mesh.
+[BaseMesh Rigged](https://blendswap.com/blend/3500) by Ben Simonds, rigged by Siarhei Chekolian, is [CC0](assets/BLENDSWAP_LICENSE.txt). The bundled mesh contains two fixed poses derived from the original rig weights. Each pose has 12,864 triangles and a bounding volume hierarchy for ray tracing.
 
 To regenerate the asset, extract BaseMeshRig.blend from the linked ZIP and run from the repository root with Blender 5.3.1. The application itself runs without Blender.
 

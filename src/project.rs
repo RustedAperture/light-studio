@@ -17,23 +17,7 @@ use std::{
 
 const VERSION: u32 = 2;
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
-const HUMAN_CREDITS: &str = "Basic Human Female https://sketchfab.com/3d-models/basic-human-female-aa64062267dc4324a04dfdd15f2d2c42 and Basic Human Male https://sketchfab.com/3d-models/basic-human-male-598d1d1866df48f999fabadb017429d1 by DNC44 https://sketchfab.com/DNC44 under CC BY 4.0 https://creativecommons.org/licenses/by/4.0/ . Meshes triangulated, scaled and mapped to Light Study pose controls.";
-
 const BODY_CREDITS: &str = "BodyChan - BodyKun Posable Drawing Figures, supplied as CC0 1.0 https://creativecommons.org/publicdomain/zero/1.0/ . Converted to a T-pose and mapped to Light Study pose controls.";
-
-fn model_credits(rigs: &BTreeMap<String, SavedRig>) -> Option<String> {
-    let mut credits = Vec::new();
-    if rigs
-        .iter()
-        .any(|(name, rig)| matches!(name.as_str(), "Male" | "Female") && rig.human.is_some())
-    {
-        credits.push(HUMAN_CREDITS);
-    }
-    if rigs.contains_key("BodyChan") || rigs.contains_key("BodyKun") {
-        credits.push(BODY_CREDITS);
-    }
-    (!credits.is_empty()).then(|| credits.join("\n"))
-}
 
 #[derive(Serialize, Deserialize, PartialEq)]
 pub struct Project {
@@ -89,7 +73,7 @@ impl Project {
             version: VERSION,
             scene,
             active_model,
-            credits: model_credits(&rigs),
+            credits: Some(BODY_CREDITS.to_owned()),
             rigs,
             stages: app.editors.each_ref().map(|e| e.shapes().to_vec()),
             views: app.nav.views.clone(),
@@ -105,7 +89,7 @@ impl Project {
         if self
             .rigs
             .keys()
-            .any(|n| !crate::models::LABELS.contains(&n.as_str()))
+            .any(|n| !crate::models::BUNDLED.iter().any(|(name, _)| name == n))
             || self
                 .active_model
                 .as_ref()
@@ -279,7 +263,7 @@ mod tests {
                 roughness: 0.4,
                 ..Material::new([0.3; 3])
             },
-            human: None,
+            human: crate::models::test_rigs().next().unwrap().snapshot().human,
             angles,
             translation: vec3(0.06, -0.45, 0.2),
             limits: false,
@@ -287,8 +271,8 @@ mod tests {
         Project {
             version: VERSION,
             scene,
-            active_model: Some("Female".into()),
-            rigs: BTreeMap::from([("Female".into(), rig)]),
+            active_model: Some("BodyChan".into()),
+            rigs: BTreeMap::from([("BodyChan".into(), rig)]),
             credits: None,
             stages: [vec![Shape::new(Kind::Cylinder, 0)], STUDY.to_vec()],
             views: vec![("Portrait".into(), Camera::default())],
@@ -329,7 +313,7 @@ mod tests {
         let scene = value["scene"].as_object_mut().unwrap();
         scene.remove("floor");
         scene.remove("base_mesh");
-        value["rigs"]["Female"]
+        value["rigs"]["BodyChan"]
             .as_object_mut()
             .unwrap()
             .remove("material");
@@ -344,10 +328,10 @@ mod tests {
         );
         assert_eq!(restored.scene.floor.record(), [0.46, 0.48, 0.52, 1.]);
         assert_eq!(
-            restored.rigs["Female"].material.record(),
+            restored.rigs["BodyChan"].material.record(),
             [0.39, 0.58, 0.74, 1.]
         );
-        assert_eq!(restored.scene.base_mesh, restored.rigs["Female"].material);
+        assert_eq!(restored.scene.base_mesh, restored.rigs["BodyChan"].material);
     }
 
     #[test]
@@ -364,7 +348,7 @@ mod tests {
             ("/views/0/1/fov", serde_json::json!(0)),
             ("/scene/depth", serde_json::json!(15)),
             ("/scene/floor/roughness", serde_json::json!(1.1)),
-            ("/rigs/Female/material/tint/0", serde_json::json!(-0.01)),
+            ("/rigs/BodyChan/material/tint/0", serde_json::json!(-0.01)),
             ("/stages/0/0/optical_roughness", serde_json::json!(2)),
             ("/active_model", serde_json::json!("Missing")),
         ] {
