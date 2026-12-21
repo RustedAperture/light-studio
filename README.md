@@ -18,6 +18,8 @@ cargo run --release -- --direct --capture direct.png
 cargo run --release -- --benchmark
 ```
 
+The mannequin measures 40% from crown to hip joints and 60% from hip joints to soles. Add `--t-pose` to the capture command for the initial pose.
+
 Capture mode opens the posed study with optics enabled, saves the window after 128 samples and exits. Add `--mask path.png` to include a mask. Black blocks light and white transmits it. Masks are resampled to 256 × 256 using luminance.
 
 The fixed camera faces a spotlight movement plane. The light stays aimed at the figure. Dragging uses half resolution per axis and one diffuse bounce unless disabled. Releasing returns to the selected depth and refines up to 128 samples at viewport resolution capped at 3840 × 2160.
@@ -30,8 +32,8 @@ Linux Wayland, RX 9070 XT, Mesa 26.3.2 RADV, Vulkan compute. The driver emitted 
 
 | Scene | Mean compute including submit and wait | Mean window interval | Window p95 | Window FPS |
 | --- | ---: | ---: | ---: | ---: |
-| Matte | 0.451 ms | 4.168 ms | 4.191 ms | 239.9 |
-| Mirror and glass | 0.641 ms | 4.167 ms | 4.223 ms | 240.0 |
+| Matte | 0.682 ms | 4.168 ms | 4.180 ms | 239.9 |
+| Mirror and glass | 0.984 ms | 4.168 ms | 4.324 ms | 239.9 |
 
 Window timing measures application frame intervals during scripted movement. Compute timing excludes presentation. Windows, the RTX 3070 hardware comparison and entry-level GPUs remain untested.
 

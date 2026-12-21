@@ -29,43 +29,93 @@ fn ball(c:vec3f,r:f32,col:vec3f,k:u32){
     if t<.0001{t=-b+sqrt(h);}
     if t>.0001 && t<hit.t{hit=Hit(t,(v+t*d)/r,col,k);}
 }
-fn limb(a:vec3f,b:vec3f,r:f32,col:vec3f){
-    let axis=normalize(b-a);
+fn oval(center:vec3f, radii:vec3f){
+    let v=(o-center)/radii;
+    let w=d/radii;
+    let a=dot(w,w);
+    let b=dot(v,w);
+    let h=b*b-a*(dot(v,v)-1.);
+    if h<0.{return;}
+    let t=(-b-sqrt(h))/a;
+    if t>.0001 && t<hit.t{
+        hit=Hit(t,normalize((v+t*w)/radii),clay,0u);
+    }
+}
+
+// The side is tangent to both end spheres. Its contact rings are offset from the joints.
+fn taper(a:vec3f,b:vec3f,ra:f32,rb:f32){
+    let len=distance(a,b);
+    let axis=(b-a)/len;
+    let slope=(rb-ra)/len;
+    let scale=1.-slope*slope;
     let v=o-a;
-    let q=v-axis*dot(axis,v);
-    let w=d-axis*dot(axis,d);
-    let h=dot(q,w)*dot(q,w)-dot(w,w)*(dot(q,q)-r*r);
-    if h>=0. && dot(w,w)>.000001{
-        let t=(-dot(q,w)-sqrt(h))/dot(w,w);
-        let y=dot(v+t*d,axis);
-        if t>.0001 && t<hit.t && y>=0. && y<=distance(a,b){
-            hit=Hit(t,normalize(q+t*w),col,0u);
+    let y=dot(axis,v);
+    let dy=dot(axis,d);
+    let q=v-y*axis;
+    let w=d-dy*axis;
+    let radius=ra+y*slope;
+    let dr=dy*slope;
+    let A=scale*dot(w,w)-dr*dr;
+    let B=scale*dot(q,w)-radius*dr;
+    let C=scale*dot(q,q)-radius*radius;
+    let h=B*B-A*C;
+    if h>=0. && abs(A)>.000001{
+        let t=(-B-sqrt(h))/A;
+        let along=y+t*dy;
+        if t>.0001 && t<hit.t && along>=-ra*slope && along<=len-rb*slope{
+            let n=scale*(q+t*w)-axis*slope*(radius+t*dr);
+            hit=Hit(t,normalize(n),clay,0u);
         }
     }
-    ball(a,r,col,0u);ball(b,r,col,0u);
+    ball(a,ra,clay,0u);
+    ball(b,rb,clay,0u);
 }
+
+const height=2.12;
+const hip_y=height*.60;
 fn figure(){
-    limb(vec3f(0,1.83,0),vec3f(0,1.96,0),.154,clay);
-    limb(vec3f(0,1.57,0),vec3f(0,1.74,0),.082,joint);
-    limb(vec3f(-.087,1.48,0),vec3f(.087,1.48,0),.177,clay);
-    limb(vec3f(0,1.18,0),vec3f(0,1.4,0),.16,clay);
-    limb(vec3f(-.068,1.035,0),vec3f(.068,1.035,0),.145,clay);
+    let crown=height;
+    oval(vec3f(0,crown-.119,0),vec3f(.095,.119,.112));
+    oval(vec3f(0,crown-.175,.038),vec3f(.078,.093,.085));
+    taper(vec3f(0,crown-.137,.116),vec3f(0,crown-.179,.137),.012,.017);
+    taper(vec3f(0,1.76,-.016),vec3f(0,1.90,.005),.071,.056);
+
+    oval(vec3f(0,1.628,-.007),vec3f(.209,.18,.124));
+    oval(vec3f(0,1.49,0),vec3f(.153,.243,.107));
+    oval(vec3f(0,hip_y+.013,-.01),vec3f(.183,.147,.125));
     for(var i=0;i<2;i++){
         let s=f32(i)*2.-1.;
-        let shoulder=vec3f(.274*s,1.52,0);
-        let elbow=mix(vec3f(.63*s,1.52,0),vec3f(.51*s,1.33+.11*s,.13),cfg.pose);
-        let hand=mix(vec3f(1.03*s,1.52,0),vec3f(.65*s,1.36+.47*s,.23),cfg.pose);
-        ball(shoulder,.1,joint,0u);
-        limb(mix(shoulder,elbow,.25),mix(shoulder,elbow,.8),.078,clay);
-        ball(elbow,.071,joint,0u);
-        limb(mix(elbow,hand,.15),mix(elbow,hand,.72),.065,clay);
-        limb(mix(elbow,hand,.87),hand,.061,clay);
-        let knee=vec3f(.16*s,.55,cfg.pose*(.07-.12*s));
-        let foot=vec3f(s*(.19+.14*cfg.pose),.085,cfg.pose*(-.16*s));
-        limb(vec3f(.121*s,.913,0),mix(knee,vec3f(.12*s,.95,0),.24),.103,clay);
-        ball(knee,.088,joint,0u);
-        limb(mix(knee,foot,.21),mix(knee,foot,.89),.081,clay);
-        limb(foot,foot+vec3f(0,0,.156),.085,clay);
+        oval(vec3f(.091*s,crown-.156,.001),vec3f(.016,.036,.021));
+        let shoulder=vec3f(.226*s,1.711,0);
+        taper(vec3f(.031*s,1.754,-.019),shoulder,.067,.072);
+        ball(shoulder,.087,clay,0u);
+
+        let upper=normalize(mix(vec3f(s,0,0),vec3f(.229*s,-.201+.081*s,.131),cfg.pose));
+        let elbow=shoulder+.358*upper;
+        let arm=normalize(mix(vec3f(s,0,0),vec3f(.115*s,.03+.264*s,.109),cfg.pose));
+        let wrist=elbow+.31*arm;
+        taper(mix(shoulder,elbow,.21),mix(shoulder,elbow,.88),.064,.047);
+        ball(elbow,.048,joint,0u);
+        taper(elbow+.049*arm,elbow+.106*arm,.046,.052);
+        taper(elbow+.106*arm,wrist-.025*arm,.052,.034);
+        ball(wrist,.034,joint,0u);
+        taper(wrist+.034*arm,wrist+.138*arm,.044,.032);
+        taper(wrist+.04*arm+vec3f(0,0,.027),wrist+.089*arm+vec3f(0,0,.063),.021,.015);
+
+        let hip=vec3f(.105*s,hip_y,0);
+        let knee=vec3f((.107+.068*cfg.pose)*s,.659,.026+cfg.pose*(.073-.117*s));
+        let ankle=vec3f(s*(.117+.17*cfg.pose),.116,cfg.pose*(-.14*s));
+        let shin=normalize(ankle-knee);
+        taper(hip,mix(hip,knee,.29),.092,.101);
+        taper(mix(hip,knee,.29),mix(hip,knee,.923),.101,.065);
+        ball(knee,.064,joint,0u);
+        let calf=mix(knee,ankle,.325)-vec3f(0,0,.026);
+        taper(knee+.054*shin,calf,.056,.071);
+        taper(calf,ankle-.019*shin,.071,.043);
+        ball(ankle,.047,joint,0u);
+        let base=vec3f(ankle.x,0,ankle.z);
+        oval(base+vec3f(0,.065,.005),vec3f(.055,.065,.082));
+        oval(base+vec3f(.012*s,.049,.102),vec3f(.065,.049,.143));
     }
 }
 fn trace(origin:vec3f,dir:vec3f)->Hit{

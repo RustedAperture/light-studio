@@ -37,7 +37,7 @@ fn main() -> eframe::Result {
                 .find(|w| w[0] == "--capture")
                 .map(|w| w[1].clone());
             let mut s = Scene::default();
-            if capture.is_some() {
+            if capture.is_some() && !args.iter().any(|a| a == "--t-pose") {
                 s.is_study = true;
                 s.is_optical = true;
             }
