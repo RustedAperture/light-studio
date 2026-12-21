@@ -1,3 +1,4 @@
+mod human;
 use glam::{Affine3A, EulerRot, Quat, Vec3, vec3};
 type Record = [f32; 4];
 const N: usize = 15;
@@ -20,6 +21,21 @@ pub const NAMES: [&str; N] = [
     "Right ankle",
 ];
 
+enum Surface {
+    Obj(JointSurface),
+    Human(human::Human),
+}
+
+impl Surface {
+    fn rest_angle(&self, i: usize) -> Vec3 {
+        match (self, i) {
+            (Self::Human(_), 3) => Vec3::Z * 90.,
+            (Self::Human(_), 9) => Vec3::Z * -90.,
+            _ => Vec3::ZERO,
+        }
+    }
+}
+
 pub struct Rig {
     pivots: [Vec3; N],
     pub angles: [Vec3; N],
@@ -27,7 +43,8 @@ pub struct Rig {
     pub selected: usize,
     pub axis: usize,
     pub editing: bool,
-    surface: JointSurface,
+    surface: Surface,
+    is_female: bool,
     original: Vec<Record>,
     posed: Vec<Record>,
     offset: usize,
@@ -88,10 +105,21 @@ impl Rig {
             }
         }
         let surface = JointSurface::new(&mut records, elbow.y, female);
+        Self::from_surface(records, offset, female, pivots, Surface::Obj(surface))
+    }
+    fn from_surface(
+        records: Vec<Record>,
+        offset: usize,
+        is_female: bool,
+        pivots: [Vec3; N],
+        surface: Surface,
+    ) -> Self {
+        let angles = std::array::from_fn(|i| surface.rest_angle(i));
         Self {
             surface,
+            is_female,
             pivots,
-            angles: [Vec3::ZERO; N],
+            angles,
             limits: true,
             selected: 3,
             axis: 2,
@@ -99,17 +127,32 @@ impl Rig {
             posed: records.clone(),
             original: records,
             offset,
-            applied: [Vec3::ZERO; N],
+            applied: angles,
             translation: Vec3::ZERO,
             applied_translation: Vec3::ZERO,
         }
     }
+    pub fn records(&self) -> &[Record] {
+        &self.original
+    }
+    pub fn reset_joint(&mut self, i: usize) {
+        self.angles[i] = self.surface.rest_angle(i);
+    }
+    pub fn raised_arms(&mut self) {
+        self.reset_pose();
+        if matches!(self.surface, Surface::Obj(_)) {
+            self.angles[3].z = 80.;
+            self.angles[9].z = -80.;
+        }
+    }
     pub fn reset_pose(&mut self) {
         self.translation = Vec3::ZERO;
-        self.angles.fill(Vec3::ZERO);
+        for i in 0..N {
+            self.reset_joint(i);
+        }
     }
     pub fn seated(&mut self) {
-        let (hip, angles) = if self.surface.is_female {
+        let (hip, mut angles) = if self.is_female {
             (
                 vec3(0.158, 0.7739, -0.3718),
                 [
@@ -152,10 +195,33 @@ impl Rig {
                 ],
             )
         };
+        if matches!(self.surface, Surface::Human(_)) {
+            if self.is_female {
+                angles[1] = vec3(27.1, 25.9, -26.6);
+                angles[3] = vec3(-59.0, -79.0, -15.0);
+                angles[4] = vec3(-7.4, 18.4, 0.0);
+                angles[5] = vec3(-3.0, -10.5, 8.6);
+                angles[9] = vec3(-110.0, 26.0, -11.5);
+                angles[10] = vec3(-128.8, 29.6, 0.0);
+                angles[11] = vec3(8.7, -3.8, -38.3);
+                angles[12] = vec3(-130.0, -45.0, -19.2);
+                angles[13] = vec3(98.3, 0.0, 0.0);
+            } else {
+                angles[1] = vec3(29.8, 18.6, -23.7);
+                angles[3] = vec3(-57.9, -79.0, -11.0);
+                angles[4] = vec3(-15.1, 8.1, 0.0);
+                angles[5] = vec3(4.8, -4.2, 28.4);
+                angles[9] = vec3(-102.8, 27.5, -13.5);
+                angles[10] = vec3(-131.4, 50.3, 0.0);
+                angles[11] = vec3(11.3, 0.4, -36.7);
+                angles[12] = vec3(-130.0, -45.0, -2.4);
+                angles[13] = vec3(101.9, 0.0, 0.0);
+            }
+        }
         self.place_pose(hip, angles);
     }
     pub fn balance(&mut self) {
-        let (hip, angles) = if self.surface.is_female {
+        let (hip, angles) = if self.is_female {
             (
                 vec3(-0.3055, 1.0918, 0.0791),
                 [
@@ -201,7 +267,7 @@ impl Rig {
         self.place_pose(hip, angles);
     }
     pub fn spear(&mut self) {
-        let (hip, angles) = if self.surface.is_female {
+        let (hip, angles) = if self.is_female {
             (
                 vec3(-0.0967, 0.8137, -0.4726),
                 [
@@ -249,6 +315,10 @@ impl Rig {
     fn place_pose(&mut self, hip: Vec3, angles: [Vec3; N]) {
         self.translation = hip - self.pivots[0];
         self.angles = angles;
+        if let Surface::Human(human) = &mut self.surface {
+            self.translation.y -= human.pose(&self.pivots, &self.angles, self.translation);
+            return;
+        }
         // Each OBJ has a different heel height. Ground the preset once, then allow free edits.
         let bones = self.transforms();
         let mut bottom = f32::INFINITY;
@@ -339,16 +409,30 @@ impl Rig {
         out
     }
     pub fn position(&self, i: usize) -> Vec3 {
-        self.transforms()[i].world.transform_point3(self.pivots[i])
+        match &self.surface {
+            Surface::Obj(_) => self.transforms()[i].world,
+            Surface::Human(human) => {
+                human.transforms(&self.pivots, &self.angles, self.translation)[i]
+            }
+        }
+        .transform_point3(self.pivots[i])
     }
     pub fn update(&mut self) -> Option<&[Record]> {
         if self.applied == self.angles && self.applied_translation == self.translation {
             return None;
         }
-        let transforms = self.transforms();
-        self.surface
-            .pose(&self.original, &mut self.posed, &transforms);
-        refit(0, self.offset, &self.original, &mut self.posed, &transforms);
+        let bones;
+        let pose = if let Surface::Human(human) = &mut self.surface {
+            human.pose(&self.pivots, &self.angles, self.translation);
+            Pose::Weighted(&human.posed)
+        } else {
+            bones = self.transforms();
+            if let Surface::Obj(surface) = &self.surface {
+                surface.pose(&self.original, &mut self.posed, &bones);
+            }
+            Pose::Fitted(&bones)
+        };
+        refit(0, self.offset, &self.original, &mut self.posed, &pose);
         self.applied = self.angles;
         self.applied_translation = self.translation;
         Some(&self.posed)
@@ -622,12 +706,17 @@ impl Bone {
     }
 }
 
+enum Pose<'a> {
+    Fitted(&'a [Bone; N]),
+    Weighted(&'a [(Vec3, Vec3)]),
+}
+
 fn refit(
     index: usize,
     offset: usize,
     rest: &[Record],
     out: &mut [Record],
-    bones: &[Bone; N],
+    pose: &Pose<'_>,
 ) -> (Vec3, Vec3) {
     let count = rest[index + 1][3] as usize;
     let (mut lo, mut hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
@@ -635,20 +724,23 @@ fn refit(
         let left = index + 2;
         let right = rest[left][3] as usize - offset;
         for child in [left, right] {
-            let (a, b) = refit(child, offset, rest, out, bones);
+            let (a, b) = refit(child, offset, rest, out, pose);
             lo = lo.min(a);
             hi = hi.max(b);
         }
     } else {
         for i in (index + 2..index + 2 + 6 * count).step_by(2) {
             let j = rest[i][3] as usize;
-            if !JointSurface::includes(j) {
-                let w = rest[i + 1][3];
-                let (point, normal) = bones[j].deform(
+            let transformed = match pose {
+                Pose::Weighted(vertices) => Some(vertices[j]),
+                Pose::Fitted(_) if JointSurface::includes(j) => None,
+                Pose::Fitted(bones) => Some(bones[j].deform(
                     Vec3::from_slice(&rest[i]),
                     Vec3::from_slice(&rest[i + 1]),
-                    w,
-                );
+                    rest[i + 1][3],
+                )),
+            };
+            if let Some((point, normal)) = transformed {
                 out[i] = point.extend(0.).to_array();
                 out[i + 1] = normal.extend(0.).to_array();
             }

@@ -2,9 +2,10 @@ use glam::Vec3;
 use std::io::BufRead;
 
 #[derive(Clone, Copy)]
-struct Vertex {
-    pos: Vec3,
-    normal: Vec3,
+pub struct Vertex {
+    pub pos: Vec3,
+    pub normal: Vec3,
+    pub index: usize,
 }
 type Triangle = [Vertex; 3];
 type Record = [f32; 4];
@@ -32,6 +33,7 @@ pub fn load(reader: &mut impl BufRead, offset: usize) -> Result<Vec<Record>, Str
             let mut tri = [Vertex {
                 pos: Vec3::ZERO,
                 normal: Vec3::ZERO,
+                index: 0,
             }; 3];
             for (v, &index) in tri.iter_mut().zip(face) {
                 let i = index as usize * 3;
@@ -79,7 +81,7 @@ pub fn load(reader: &mut impl BufRead, offset: usize) -> Result<Vec<Record>, Str
 }
 
 // Escape indices point past each subtree in the combined GPU buffer.
-fn build(tris: &mut [Triangle], offset: usize, out: &mut Vec<Record>) {
+pub fn build(tris: &mut [Triangle], offset: usize, out: &mut Vec<Record>) {
     let (lo, hi) = bounds(tris.iter().flatten().map(|v| v.pos));
     let start = out.len();
     let leaf_count = if tris.len() <= 4 { tris.len() } else { 0 };
@@ -87,7 +89,7 @@ fn build(tris: &mut [Triangle], offset: usize, out: &mut Vec<Record>) {
     out.push(hi.extend(leaf_count as f32).to_array());
     if leaf_count > 0 {
         for v in tris.iter().flatten() {
-            out.push(v.pos.extend(0.).to_array());
+            out.push(v.pos.extend(v.index as f32).to_array());
             out.push(v.normal.extend(0.).to_array());
         }
     } else {

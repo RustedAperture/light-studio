@@ -27,11 +27,6 @@ impl Rig {
             _ => 0,
         };
     }
-    pub fn raised_arms(&mut self) {
-        self.reset_pose();
-        self.angles[3].z = 80.;
-        self.angles[9].z = -80.;
-    }
     pub fn wave(&mut self) {
         self.reset_pose();
         self.angles[3] = Vec3::new(-20., 65., 77.);
@@ -96,7 +91,7 @@ impl Rig {
         ui.checkbox(&mut self.limits, "Joint limits");
         ui.horizontal(|ui| {
             if ui.button("Reset joint").clicked() {
-                self.angles[self.selected] = Vec3::ZERO;
+                self.reset_joint(self.selected);
             }
             if ui.button("Reset pose").clicked() {
                 self.reset_pose();

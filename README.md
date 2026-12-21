@@ -45,11 +45,27 @@ The spotlight moves on a fixed vertical plane and stays aimed at the centre of t
 
 The sun and spot cast hard shadows. Glass refracts viewing rays but blocks direct shadow rays. The prototype does not simulate focused light through glass. Live samples can be noisy.
 
-## Local CGTrader mannequins
+## Local mannequins
+
+Choose **Female** or **Male** in the scene panel, or launch with `cargo run --release -- --model male`. Female appears first when available. Each figure keeps its own pose and joint limits during the session. The benchmark continues to use BaseMesh.
+
+### Basic Human
+
+The app uses local conversions of [Basic Human Female](https://sketchfab.com/3d-models/basic-human-female-aa64062267dc4324a04dfdd15f2d2c42) and [Basic Human Male](https://sketchfab.com/3d-models/basic-human-male-598d1d1866df48f999fabadb017429d1) by [DNC44](https://sketchfab.com/DNC44), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The conversion triangulates each mesh, normalises its height and maps the supplied skin weights to 15 controls and two automatic collarbones. Fingers and toes follow the hands and feet.
+
+Put the original FBX downloads `basic-human-female.zip` and `basic-human-male.zip` in the same directory. From the project root, run this once with Blender 5.3.1, replacing the final argument with that directory.
+
+```sh
+blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P tools/bake_humans.py -- "$HOME/Downloads"
+```
+
+Restart the app. The converted `models/female.lsh` and `models/male.lsh` take priority over the matching OBJ and start in their original T-pose. You can copy these files to another installation with the credit above. Blender is only needed for conversion.
+
+### CGTrader fallback
 
 Place your own [female](https://www.cgtrader.com/free-3d-models/character/woman/female-mannequin-b8c7b948-add1-47c9-a89a-cabfb1353ad9) and [male](https://www.cgtrader.com/free-3d-models/character/man/male-mannequin-47bd7b36-d645-4a0c-9813-0f9f42c8d0f6) OBJ downloads in the working directory as `models/female.obj` and `models/male.obj`. Either file works alone. Restart the app to load them. The models folder is Git-ignored. These assets stay local and are subject to their own licences.
 
-Choose **Female** or **Male** in the scene panel, or launch with `cargo run --release -- --model male`. The first available figure is selected on startup, with Female first. Each local mannequin keeps its own pose and joint limits while the app is open. The loader uses matte shading, skips external materials and frames the named mannequin separately from the backdrop. The built-in benchmark continues to use BaseMesh.
+The app fits a rig at load time for these two unweighted OBJ meshes. It skips external materials and frames the named mannequin separately from the backdrop.
 
 ### Pose a local mannequin
 
@@ -64,7 +80,7 @@ Choose **T-pose**, **Wave**, **Seated**, **Balance** or **Spear** in the scene p
 3. Use **Reset joint** for one joint or **Reset pose** to return to the supplied stance.
 4. Turn off **Pose joints** to hide the handles while keeping the pose.
 
-The rig fits these two OBJ models at load time. Each mannequin has 15 editable joints. Both collarbones follow arm movement automatically. Joint limits are approximate. Re-enabling limits preserves existing angles and lets you move back into range. Extreme rotations can pinch the mesh, and feet can pass through the floor. There is no collision detection or pose saving yet.
+Each mannequin has 15 editable joints. Both collarbones follow arm movement automatically. Joint limits are approximate. Re-enabling limits preserves existing angles and lets you move back into range. Extreme rotations can pinch the mesh, and feet can pass through the floor. There is no collision detection or pose saving yet.
 
 ## Mannequin asset
 

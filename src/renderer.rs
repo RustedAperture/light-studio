@@ -46,26 +46,30 @@ impl Renderer {
         let mut models = Vec::new();
         let mut import_errors = Vec::new();
         for name in ["Female", "Male"] {
-            let path = format!("models/{}.obj", name.to_lowercase());
-            let file = match std::fs::File::open(&path) {
-                Ok(f) => f,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => {
-                    import_errors.push(format!("{name}: {e}"));
-                    continue;
-                }
-            };
             let offset = data.len() / 16;
-            match crate::obj::load(&mut std::io::BufReader::new(file), offset) {
-                Ok(records)
-                    if data.len() + records.len() * 16
+            let base = format!("models/{}", name.to_lowercase());
+            let is_female = name == "Female";
+            let rig = match std::fs::read(format!("{base}.lsh")) {
+                Ok(bytes) => {
+                    crate::rig::Rig::human(&bytes, offset, is_female).map_err(String::from)
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    match std::fs::File::open(format!("{base}.obj")) {
+                        Ok(file) => crate::obj::load(&mut std::io::BufReader::new(file), offset)
+                            .map(|records| crate::rig::Rig::new(records, offset, is_female)),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(e) => Err(e.to_string()),
+                    }
+                }
+                Err(e) => Err(e.to_string()),
+            };
+            match rig {
+                Ok(rig)
+                    if data.len() + rig.records().len() * 16
                         <= d.limits().max_storage_buffer_binding_size as usize =>
                 {
-                    data.extend_from_slice(bytemuck::cast_slice(&records));
-                    rigs.insert(
-                        Figure::Local(offset as u32),
-                        crate::rig::Rig::new(records, offset, name == "Female"),
-                    );
+                    data.extend_from_slice(bytemuck::cast_slice(rig.records()));
+                    rigs.insert(Figure::Local(offset as u32), rig);
                     models.push((name.to_owned(), Figure::Local(offset as u32)));
                 }
                 Ok(_) => import_errors.push(format!("{name} exceeds GPU buffer limit")),
