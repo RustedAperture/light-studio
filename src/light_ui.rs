@@ -85,6 +85,12 @@ fn coordinates(ui: &mut Ui, v: &mut Vec3) {
 }
 
 impl LightEditor {
+    pub fn select_sky(&mut self) {
+        self.select(Selection::Sky);
+    }
+    pub fn is_sky_selected(&self) -> bool {
+        self.selected == Selection::Sky
+    }
     pub fn for_scene(lights: &Lighting) -> Self {
         let mut ui = Self::default();
         if lights.lamps.is_empty() {

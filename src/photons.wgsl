@@ -102,7 +102,7 @@ fn photons(@builtin(global_invocation_id) id:vec3u){
         power*=absorption(media.current.rgb,h.t);
         if h.kind==3u{
             let f=fresnel(abs(dot(h.n,ray)),media.current.w/h.ior);
-            power*=h.surface.rgb*(1.-f)/(1.+f);
+            power*=absorption(h.surface.rgb,.1)*(1.-f)/(1.+f);
             origin=p+ray*.0005;
             continue;
         }

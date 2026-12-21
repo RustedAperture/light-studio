@@ -110,7 +110,11 @@ impl App {
         let rig = self.r.rig_for(&f.model);
         if self.is_placing {
             let bottom = rig.map_or(0., |rig| rig.posed_records(f.pose())[0][1]) * f.scale;
+            ui.checkbox(&mut f.is_ground_ignored, "Ignore ground collision");
             editor::figure_controls(ui, &mut f.position, bottom);
+            if !f.is_ground_ignored {
+                f.position.y = f.position.y.max(-bottom);
+            }
         } else if let Some(rig) = rig {
             rig.restore(f.pose());
             rig.controls(ui);

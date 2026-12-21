@@ -1,0 +1,200 @@
+use image::{DynamicImage, ImageFormat, ImageReader, imageops::FilterType};
+use serde::{Deserialize, Serialize};
+use std::{
+    path::Path,
+    sync::{Arc, LazyLock},
+};
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Picture {
+    pub name: String,
+    width: u32,
+    height: u32,
+    #[serde(with = "encoded")]
+    pixels: Arc<[u8]>,
+}
+
+impl PartialEq for Picture {
+    fn eq(&self, other: &Self) -> bool {
+        self.width == other.width
+            && self.height == other.height
+            && self.name == other.name
+            && (Arc::ptr_eq(&self.pixels, &other.pixels) || self.pixels == other.pixels)
+    }
+}
+
+mod encoded {
+    use base64::{Engine, prelude::BASE64_STANDARD};
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+    use std::sync::Arc;
+    pub fn serialize<S: Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&BASE64_STANDARD.encode(bytes))
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<[u8]>, D::Error> {
+        BASE64_STANDARD
+            .decode(String::deserialize(d)?)
+            .map(Into::into)
+            .map_err(D::Error::custom)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub enum Sky {
+    #[default]
+    Studio,
+    Desert,
+    Imported,
+}
+
+#[derive(Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Environment {
+    pub sky: Sky,
+    pub image: Option<Picture>,
+    pub rotation: f32,
+}
+
+impl Environment {
+    pub fn current(&self) -> Option<&Picture> {
+        static DESERT: LazyLock<Picture> = LazyLock::new(|| {
+            let image = image::load_from_memory_with_format(
+                include_bytes!("../assets/klippad_dawn_2.hdr"),
+                ImageFormat::Hdr,
+            )
+            .expect("Bundled desert panorama");
+            Picture::panorama("Desert".into(), image).expect("Valid desert panorama")
+        });
+        match self.sky {
+            Sky::Studio => None,
+            Sky::Desert => Some(&DESERT),
+            Sky::Imported => self.image.as_ref(),
+        }
+    }
+    pub fn is_valid(&self) -> bool {
+        (-180.0..=180.).contains(&self.rotation)
+            && (self.sky != Sky::Imported || self.image.is_some())
+            && self
+                .image
+                .as_ref()
+                .is_none_or(|p| p.is_valid() && p.width == 2 * p.height)
+    }
+}
+
+pub const PLANE_BUDGET: usize = 32 * 1024 * 1024;
+impl Picture {
+    pub fn import(path: &Path, is_sky: bool) -> Result<Self, String> {
+        let mut reader = ImageReader::open(path)
+            .and_then(|r| r.with_guessed_format())
+            .map_err(|e| e.to_string())?;
+        match (is_sky, reader.format()) {
+            (true, Some(ImageFormat::Hdr | ImageFormat::OpenExr))
+            | (false, Some(ImageFormat::Png | ImageFormat::Jpeg)) => {}
+            (true, _) => return Err("Choose a 2:1 Radiance HDR or OpenEXR panorama.".into()),
+            _ => return Err("Choose a PNG or JPEG image.".into()),
+        }
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(16384);
+        limits.max_image_height = Some(16384);
+        reader.limits(limits);
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let image = reader.decode().map_err(|e| e.to_string())?;
+        if is_sky {
+            return Self::panorama(name, image);
+        }
+        let image = if image.width().max(image.height()) > 2048 {
+            image.resize(2048, 2048, FilterType::Triangle)
+        } else {
+            image
+        };
+        Ok(Self {
+            name,
+            width: image.width(),
+            height: image.height(),
+            pixels: image.into_rgba8().into_raw().into(),
+        })
+    }
+    fn panorama(name: String, image: DynamicImage) -> Result<Self, String> {
+        if image.width() != image.height() * 2 {
+            return Err("Use an equirectangular panorama twice as wide as it is tall.".into());
+        }
+        let image = if image.width() > 2048 {
+            image.resize_exact(2048, 1024, FilterType::Triangle)
+        } else {
+            image
+        };
+        let image = image.into_rgb32f();
+        let (width, height) = image.dimensions();
+        if image.as_raw().iter().any(|x| !x.is_finite()) {
+            return Err("Non-finite HDR colour.".into());
+        }
+        // Normalise exposure across HDR files, preserving radiance ratios in RGBE.
+        let mean = image.as_raw().iter().map(|v| v.max(0.) as f64).sum::<f64>()
+            / image.as_raw().len() as f64;
+        let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+        for p in image.pixels() {
+            let c = p.0.map(|v| (v.max(0.) as f64 / mean.max(1e-12)) as f32);
+            let peak = c[0].max(c[1]).max(c[2]);
+            let exp = (peak.log2().floor() as i32).clamp(-32, 24);
+            let scale = 128. * 2f32.powi(-exp);
+            pixels.extend(c.map(|v| (v * scale).round() as u8));
+            pixels.push((exp + 128) as u8);
+        }
+        Ok(Self {
+            name,
+            width,
+            height,
+            pixels: pixels.into(),
+        })
+    }
+    pub fn is_valid(&self) -> bool {
+        (1..=2048).contains(&self.width)
+            && (1..=2048).contains(&self.height)
+            && self.pixels.len() == (self.width * self.height * 4) as usize
+    }
+    pub fn bytes(&self) -> usize {
+        self.pixels.len()
+    }
+    pub fn aspect(&self) -> f32 {
+        self.width as f32 / self.height as f32
+    }
+    pub fn append(&self, words: &mut Vec<u32>) {
+        words.extend([self.width, self.height]);
+        words.extend(
+            self.pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .copied()
+                .map(u32::from_le_bytes),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panorama_import_keeps_hdr_contrast_and_rejects_wrong_aspect() {
+        let dir = tempfile::tempdir().unwrap();
+        for ext in ["hdr", "exr"] {
+            let file = dir.path().join(format!("sun.{ext}"));
+            let image = image::Rgb32FImage::from_fn(8, 4, |x, _| {
+                image::Rgb([if x == 0 { 16. } else { 1. }; 3])
+            });
+            image.save(&file).unwrap();
+            let picture = Picture::import(&file, true).unwrap();
+            let mut words = vec![];
+            picture.append(&mut words);
+            assert_eq!(&words[..2], &[8, 4]);
+            let value =
+                |i: usize| (words[i] & 255) as f32 * 2f32.powi((words[i] >> 24) as i32 - 135);
+            assert!((value(2) / value(3) - 16.).abs() < 0.2);
+            image::Rgb32FImage::new(8, 8).save(&file).unwrap();
+            assert!(Picture::import(&file, true).is_err());
+        }
+    }
+}

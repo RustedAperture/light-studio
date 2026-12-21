@@ -5,7 +5,7 @@ A desktop lighting reference for 2D artists. Pose a mannequin and study how the 
 - [ ] Start in **Studio** or choose **Colour study** for a red block and white sphere.
 - [ ] Add objects, move them by dragging and use the colour swatch to study reflected light.
 - [ ] Open **Lighting** to aim a light, soften its shadows or add a stencil.
-- [ ] Open **Materials** to edit colour, roughness, mirrors and glass.
+- [ ] Open **Materials** to edit colour, roughness, reflective finishes and glass.
 
 ## Save and reopen projects
 
@@ -15,32 +15,38 @@ A desktop lighting reference for 2D artists. Pose a mannequin and study how the 
 
 Projects preserve both stages, surface materials, mannequin poses and limits, lights, stencil pixels, optics, bounces, camera framing, lock, guide visibility, greyscale and named views. Undo history stays in the current session.
 
-BodyChan and BodyKun travel with the project, including both meshes and their credits. Projects have a 32 MiB limit. A failed load keeps the current scene intact.
+BodyChan and BodyKun travel with the project, including both meshes and their credits. Version 5 projects also embed plane images, imported panoramas and the sample target. Projects have a 64 MiB limit. A failed load keeps the current scene intact.
 
 ## Stage objects
 
 - Use **+ Block**, **+ Sphere**, **+ Cylinder** or **+ Plane**. Clear **Mannequins** for a still life.
 - Click a shape or use the object list. Drag its surface to move across the view. Drag the red X, green Y or blue Z arrowhead for one axis. The blue arrow controls world depth.
-- Drag or type the position and size values. Resizing keeps the base at its current height. **Floor** places the object on the ground.
+- Drag or type the position and size values. Resizing keeps the base at its current height. **Floor** places the object on the ground. Check **Ignore ground collision** to lower a shape through the floor. This is also available under **Move mannequin**. The floor stays visible.
 - Use the swatch to edit colour or tint. **Deselect** hides the arrows.
 - **Undo** (Ctrl+Z) and **Redo** (Ctrl+Shift+Z or Ctrl+Y) cover objects, figures, poses, materials, lights, masks, bounce settings and saved view edits. Each drag takes one step. History keeps the last 100 edits. Flying and recalling views stay out of history.
 - Studio and Colour study have separate objects. They share the figures, lights, floor and history.
 - Planes are two-sided rectangles with no thickness. Set width and height, then drag or type the X, Y and Z rotations in degrees. The other shapes stay aligned with the world axes.
+- Select a plane and choose **Import PNG / JPEG** or drop an image on the window in Stage or Materials. Import fits the aspect ratio and sets the base colour to white. The picture receives light and casts shadows, including PNG cutouts. Adjust its colour using the swatch. Use **Remove image** to clear it.
+- Plane images keep up to 2,048 pixels on the longest side, with a combined 32 MiB budget for decoded RGBA pixels across both stages.
 
 ## Materials
 
 - Choose the floor, mannequin or an object in **Materials**. Click a primitive in the viewport to select it without moving it.
 - **Standard** uses a base colour. Roughness 0 gives sharp highlights and 1 is matte. Try a red floor under a white sphere and compare 0 and 2 diffuse bounces.
-- **Mirror** and **Glass** share a tint and roughness setting. Start at 0 for a sharp reflection or clear glass. Switching back to Standard restores the painted colour and roughness.
+- **Reflective** and **Glass** share a tint and roughness setting. Start at 0 for a sharp reflection or clear glass. Switching back to Standard restores the painted colour and roughness.
 - Each mannequin has one material. Choose a figure by number in **Materials**. **Reset material** restores neutral matte shading.
-- For glass, drag **Index of refraction** or click its number and type a value from 1 to 4. Compare 1.333 for water with 1.5 for glass. Solid glass absorbs more colour over longer paths. A glass plane acts as a thin sheet.
-- **Mirror + glass** on Stage adds the demo props. Reflections and refraction work at zero diffuse bounces.
+- For glass, drag **Index of refraction** or click its number and type a value from 1 to 4. Compare 1.333 for water with 1.5 for glass. Solid glass absorbs more colour over longer paths. A glass plane acts as a thin sheet. Even black glass transmits about 5% of light over one scene unit, with more transmission through thinner objects.
+- **Reflective** retains a surface reflection at black. Raise **Subsurface scattering** to let light travel into the material. Its value is the average distance between scattering events, in scene units. The renderer follows up to eight internal scattering events on solids. The floor and planes use a local approximation. Start around 0.05 and increase the sample count to reduce grain.
+- **Reflective + glass** on Stage adds the demo props. Reflections and refraction work at zero diffuse bounces.
 
-New saves use version 4. Compatible older projects reopen with a single mannequin. Projects using the retired Female and Male rigs are unsupported.
+Older projects keep the studio backdrop and open Mirror materials as Reflective with scattering off. Projects using the retired Female and Male rigs are unsupported.
 
 ## Lighting
 
 - Start with **Sun**, **Sky** and **Spot 1**. Click a light’s name to edit intensity and colour temperature (2,000–12,000 K). The checkbox switches it off and keeps its settings.
+- Under **Sky**, choose **Desert** for the included panorama, **Studio** for the plain backdrop or **Import HDR / EXR** for a 2∶1 equirectangular image. Drop an HDR or EXR directly onto the window to import it. Rotate the environment to align landmarks and reflections.
+- The skybox provides background, reflections and directional fill. The app normalises the panorama’s average brightness and stores up to 2,048 × 1,024 pixels in RGBE. Use Sky intensity to adjust brightness. The direct Sun is independent.
+- New scenes use [Klippad Dawn 2](https://polyhaven.com/a/klippad_dawn_2) by Greg Zaal via Poly Haven, [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
 - Set the sun’s azimuth around the stage, elevation above the horizon and softness in degrees. Zero softness makes sharp shadows. Sky provides independent fill.
 - Add up to eight local lights in any combination of **+ Spot** and **+ Area**. Drag a numbered circle or rectangle to move it parallel to the camera. Type or drag the X, Y and Z fields for precise placement.
 - Turn on **Show aim handle** and drag the crosshair, or change the aim target coordinates. **Reset aim** points back to the centre of the figure’s starting position.
@@ -57,7 +63,7 @@ Intensity uses relative units. Colour temperature approximates blackbody colour.
 - **Perspective** uses vertical field of view. **Orthographic** uses the visible height in scene units. Lower the height to zoom in.
 - Under **Saved views**, enter a unique name and click **Save**. Click a name to recall its framing or **Update** to replace it. Save the project to keep the views. Camera changes stay out of object undo.
 - **Greyscale** changes the displayed values without editing materials. **Hide guides** removes viewport handles and the status label.
-- After 128 samples, **Export PNG** saves the current rendered view without overlays to `references/` in the working directory. The panel shows the saved path. The command-line `--capture` option still includes the interface.
+- After the chosen number of samples, **Export PNG** saves the current rendered view without overlays to `references/` in the working directory. The panel shows the saved path. The command-line `--capture` option still includes the interface.
 
 ## Run
 
@@ -76,15 +82,15 @@ On Windows, install stable Rust with the Visual Studio C++ build tools and a cur
 
 Scroll down to **Rendering** in any tab and toggle **Hardware ray tracing**. Switching restarts sample accumulation and keeps the scene and camera intact. The choice stays active across projects until you quit. Each launch starts in compute mode unless you pass `--ray-query` for a capture or benchmark.
 
-**Show FPS** displays the viewport frame rate beside the sample count or Preview label. It starts off each launch. At 128 samples the renderer stops and the counter keeps the last active reading. Hide guides hides both counters.
+**Show FPS** displays the viewport frame rate beside the sample count or Preview label. It starts off each launch. At the sample target the renderer stops and the counter keeps the last active reading. Hide guides hides both counters.
 
 Hardware ray tracing uses experimental Vulkan ray queries for mannequin triangles. The other shapes use the same analytic intersections in both modes. The toggle is disabled if the current GPU or driver lacks support. The full-screen benchmark exits automatically.
 
 New scenes start with BodyChan in a T-pose. Choose BodyKun in **Stage** or launch with `--model bodykun`. Add `--t-pose` to the capture command for the initial pose.
 
-Capture mode opens the posed study with optics enabled, saves the window after 128 samples and exits. Add `--mask path.png` to include a mask. Black blocks light and white transmits it. Masks are resampled to 256 × 256 using luminance.
+Capture mode opens the posed study with optics enabled, saves the window at the selected sample count and exits. Add `--mask path.png` to include a mask. Black blocks light and white transmits it. Masks are resampled to 256 × 256 using luminance.
 
-Dragging uses half resolution per axis and one diffuse bounce unless disabled. Releasing returns to the selected depth and refines up to 128 samples at viewport resolution capped at 3840 × 2160.
+**Rendering → Samples** selects powers of two from 1 to 4,096. The default is 128. Dragging uses half resolution per axis and one diffuse bounce unless disabled. Releasing returns to the selected depth and refines up to the chosen sample count at viewport resolution capped at 3840 × 2160.
 
 On a **Standard** floor, glass mannequins, spheres, cylinders and blocks can focus sunlight and local lights into bright patterns called caustics. Light can pass through multiple solids, even with diffuse bounces off. Each crossing uses the refractive indices on both sides. In overlapping volumes, the last solid entered takes priority until the ray leaves it.
 
@@ -133,7 +139,7 @@ Choose **T-pose**, **Wave**, **Seated**, **Balance** or **Spear** in the scene p
 3. Use **Reset joint** for one joint or **Reset pose** to return to the supplied stance.
 4. Turn off **Pose joints** to hide the handles while keeping the pose.
 
-Each bundled mannequin has 15 editable joints. Both collarbones follow arm movement automatically. Dual quaternion skinning helps preserve volume at bent joints. Wrist limits reduce sideways movement near full flexion. Joint limits are approximate. Re-enabling limits preserves existing angles and lets you move back into range. Extreme rotations can pinch the mesh, and feet can pass through the floor. There is no collision detection.
+Each bundled mannequin has 15 editable joints. Both collarbones follow arm movement automatically. Dual quaternion skinning helps preserve volume at bent joints. Wrist limits reduce sideways movement near full flexion. Joint limits are approximate. Re-enabling limits preserves existing angles and lets you move back into range. Extreme rotations can pinch the mesh, and feet can pass through the floor. Ground collision applies to placement only. Joint posing and object-to-object collisions are unconstrained.
 
 ## Benchmark asset
 

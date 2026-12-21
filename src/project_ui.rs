@@ -3,6 +3,14 @@ use eframe::egui::{self, Key, ViewportCommand};
 use egui_file_dialog::{DialogMode, DialogState, FileDialog};
 use std::path::{Path, PathBuf};
 
+use crate::picture::{Picture, Sky};
+
+#[derive(Clone, Copy)]
+enum Import {
+    Sky,
+    Plane,
+}
+
 const EXT: &str = "lightstudy";
 
 enum Action {
@@ -16,6 +24,7 @@ pub struct Files {
     path: Option<PathBuf>,
     saved: Option<Project>,
     dialog: Option<FileDialog>,
+    import: Option<Import>,
     pending: Option<Action>,
     error: String,
     is_shortcut: bool,
@@ -32,6 +41,21 @@ impl Files {
     }
     pub fn blocks_flight(&self) -> bool {
         self.is_busy() || self.is_shortcut
+    }
+
+    fn browse_image(&mut self, kind: Import) {
+        let (title, extensions) = match kind {
+            Import::Sky => ("HDR panorama", vec!["hdr", "exr"]),
+            Import::Plane => ("Image", vec!["png", "jpeg", "jpg"]),
+        };
+        let mut dialog = FileDialog::new()
+            .as_modal(true)
+            .default_size([640., 400.])
+            .add_file_filter_extensions(title, extensions)
+            .default_file_filter(title);
+        dialog.pick_file();
+        self.dialog = Some(dialog);
+        self.import = Some(kind);
     }
 
     fn browse(&mut self, mode: DialogMode) {
@@ -64,6 +88,92 @@ impl Files {
 }
 
 impl App {
+    pub fn sky_controls(&mut self, ui: &mut egui::Ui) {
+        let environment = &mut self.s.lighting.environment;
+        ui.strong("Skybox");
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut environment.sky, Sky::Studio, "Studio");
+            ui.selectable_value(&mut environment.sky, Sky::Desert, "Desert");
+            if environment.image.is_some() {
+                ui.selectable_value(&mut environment.sky, Sky::Imported, "Imported");
+            }
+        });
+        if environment.sky != Sky::Studio {
+            ui.label("Rotation");
+            ui.add(egui::Slider::new(&mut environment.rotation, -180.0..=180.).suffix("°"));
+        }
+        if ui.button("Import HDR / EXR…").clicked() {
+            self.files.browse_image(Import::Sky);
+        }
+        if let Some(image) = &environment.image {
+            ui.add(egui::Label::new(&image.name).truncate());
+            if ui.button("Remove panorama").clicked() {
+                environment.image = None;
+                if environment.sky == Sky::Imported {
+                    environment.sky = Sky::Desert;
+                }
+            }
+        }
+    }
+    pub fn plane_image_controls(&mut self, ui: &mut egui::Ui) {
+        let Some(plane) = self.editors[self.s.is_study as usize].selected_plane() else {
+            return;
+        };
+        ui.strong("Plane image");
+        if ui.button("Import PNG / JPEG…").clicked() {
+            self.files.browse_image(Import::Plane);
+        }
+        if let Some(image) = &plane.image {
+            ui.add(egui::Label::new(&image.name).truncate());
+            if ui.button("Remove image").clicked() {
+                plane.image = None;
+            }
+        }
+    }
+    fn load_picture(&mut self, kind: Import, path: &Path) {
+        let result = Picture::import(path, matches!(kind, Import::Sky)).and_then(|image| {
+            match kind {
+                Import::Sky => {
+                    let e = &mut self.s.lighting.environment;
+                    e.image = Some(image);
+                    e.sky = Sky::Imported;
+                    e.rotation = 0.;
+                    self.lights.select_sky();
+                    self.tab = crate::Tab::Lighting;
+                }
+                Import::Plane => {
+                    let bytes: usize = self
+                        .editors
+                        .iter()
+                        .flat_map(|e| e.shapes())
+                        .filter_map(|s| s.image.as_ref())
+                        .map(Picture::bytes)
+                        .sum();
+                    let plane = self.editors[self.s.is_study as usize]
+                        .selected_plane()
+                        .ok_or("Select a plane first.")?;
+                    if bytes - plane.image.as_ref().map_or(0, Picture::bytes) + image.bytes()
+                        > crate::picture::PLANE_BUDGET
+                    {
+                        return Err(
+                            "Plane images would exceed 32 MiB. Use a smaller image.".to_owned()
+                        );
+                    }
+                    let height = 2. * plane.half_height();
+                    let aspect = image.aspect();
+                    let width = plane.size.x.min(5. * aspect);
+                    plane.size.x = width.max(0.02);
+                    plane.size.y = (width / aspect).clamp(0.02, 5.);
+                    plane.resize_from_base(height);
+                    plane.material.color = [1.; 3];
+                    plane.image = Some(image);
+                }
+            }
+            Ok(())
+        });
+        self.files.error = result.err().unwrap_or_default();
+    }
+
     pub fn remember(&mut self, path: Option<PathBuf>) {
         self.files.path = path;
         self.files.saved = Some(Project::capture(self));
@@ -222,6 +332,17 @@ impl App {
             {
                 if is_project(&path) {
                     self.request(ctx, Action::Open(path));
+                } else if path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("hdr") || e.eq_ignore_ascii_case("exr"))
+                {
+                    self.load_picture(Import::Sky, &path);
+                } else if self.tab != crate::Tab::Lighting
+                    && self.editors[self.s.is_study as usize]
+                        .selected_plane()
+                        .is_some()
+                {
+                    self.load_picture(Import::Plane, &path);
                 } else {
                     self.tab = crate::Tab::Lighting;
                     self.lights.load(&mut self.s.lighting, &path);
@@ -250,13 +371,16 @@ impl App {
             let mode = dialog.mode();
             if let Some(path) = dialog.take_picked() {
                 self.files.dialog = None;
-                if mode == DialogMode::SaveFile {
+                if let Some(kind) = self.files.import.take() {
+                    self.load_picture(kind, &path);
+                } else if mode == DialogMode::SaveFile {
                     self.save(ctx, Some(path));
                 } else {
                     self.request(ctx, Action::Open(path));
                 }
             } else if matches!(dialog.state(), DialogState::Cancelled | DialogState::Closed) {
                 self.files.dialog = None;
+                self.files.import = None;
                 self.files.pending = None;
             }
         } else if self.files.pending.is_some() {

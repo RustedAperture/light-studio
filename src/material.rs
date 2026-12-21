@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 pub enum Finish {
     #[default]
     Standard,
-    Mirror,
+    #[serde(alias = "Mirror")]
+    Reflective,
     Glass,
 }
 
@@ -22,6 +23,8 @@ pub struct Material {
     pub optical_roughness: f32,
     #[serde(default = "glass_index")]
     pub ior: f32,
+    #[serde(default)]
+    pub scatter_depth: f32,
 }
 
 pub const IOR_RANGE: std::ops::RangeInclusive<f32> = 1.0..=4.;
@@ -44,6 +47,7 @@ impl Material {
         Self {
             color,
             ior: glass_index(),
+            scatter_depth: 0.,
             finish: Finish::Standard,
             roughness: matte(),
             tint: white(),
@@ -58,7 +62,8 @@ impl Material {
     }
 
     pub fn is_valid(self) -> bool {
-        IOR_RANGE.contains(&self.ior)
+        (0.0..=0.5).contains(&self.scatter_depth)
+            && IOR_RANGE.contains(&self.ior)
             && self
                 .color
                 .into_iter()
@@ -70,15 +75,24 @@ impl Material {
     pub fn record(self) -> [f32; 4] {
         let ([r, g, b], roughness) = match self.finish {
             Finish::Standard => (self.color, self.roughness),
-            Finish::Mirror | Finish::Glass => (self.tint, self.optical_roughness),
+            Finish::Reflective | Finish::Glass => (self.tint, self.optical_roughness),
         };
         [r, g, b, roughness]
+    }
+
+    // Reflective surfaces reuse the glass IOR slot for mean scattering distance.
+    pub fn optical_parameter(self) -> f32 {
+        if self.finish == Finish::Reflective {
+            self.scatter_depth
+        } else {
+            self.ior
+        }
     }
 
     pub fn kind(self) -> f32 {
         match self.finish {
             Finish::Standard => 0.,
-            Finish::Mirror => 1.,
+            Finish::Reflective => 1.,
             Finish::Glass => 2.,
         }
     }
@@ -96,9 +110,10 @@ impl Material {
     }
 
     pub fn controls(&mut self, ui: &mut Ui, initial: Self) {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.;
             ui.selectable_value(&mut self.finish, Finish::Standard, "Standard");
-            ui.selectable_value(&mut self.finish, Finish::Mirror, "Mirror");
+            ui.selectable_value(&mut self.finish, Finish::Reflective, "Reflective");
             ui.selectable_value(&mut self.finish, Finish::Glass, "Glass");
         });
         ui.horizontal(|ui| {
@@ -113,6 +128,11 @@ impl Material {
         if self.finish == Finish::Glass {
             index_control(ui, &mut self.ior);
         }
+        if self.finish == Finish::Reflective {
+            ui.label("Subsurface scattering");
+            ui.add(egui::Slider::new(&mut self.scatter_depth, 0.0..=0.5).fixed_decimals(3));
+            ui.small("Depth in scene units · 0 for surface only");
+        }
         let roughness = match self.finish {
             Finish::Standard => &mut self.roughness,
             _ => &mut self.optical_roughness,
@@ -125,7 +145,7 @@ impl Material {
         );
         ui.small(match self.finish {
             Finish::Standard => "Sharp highlights at 0, matte at 1.",
-            Finish::Mirror => "Sharp at 0. Increase to blur reflections.",
+            Finish::Reflective => "Sharp at 0. Increase to blur reflections.",
             Finish::Glass => "Clear at 0. Increase for frosted glass.",
         });
         if ui.button("Reset material").clicked() {

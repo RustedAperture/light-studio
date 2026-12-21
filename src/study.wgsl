@@ -7,7 +7,7 @@ struct Settings {
     lamp_count:f32, depth: f32, sample_id: f32, pose: f32,
     optics: f32, demo_ior: f32, count:f32, figure_count:f32,
     camera:vec4f, forward:vec4f, right:vec4f, up:vec4f,
-    sun:vec4f, sun_direction:vec4f, sky:vec3f, grid_width:f32,
+    sun:vec4f, sun_direction:vec3f, sky_turn:f32, sky:vec3f, grid_width:f32,
     floor_surface:vec4f, finishes:vec4f,
     lamps:array<Lamp,8>, figures:array<Figure,8>,
 }
@@ -22,6 +22,33 @@ fn random()->f32{
     x=(x^(x>>16u))*2246822519u;
     return f32(x^(x>>13u))/4294967296.;
 }
+@group(0) @binding(9) var<storage,read> pictures:array<u32>;
+fn texel(base:u32,ij:vec2i,size:vec2i)->vec4f{
+    var x=clamp(ij.x,0,size.x-1);
+    if base==0u{x=(ij.x+size.x)%size.x;}
+    let packed=pictures[base+2u+u32(clamp(ij.y,0,size.y-1)*size.x+x)];
+    let rgba=unpack4x8unorm(packed);
+    if base==0u{
+        let scale=exp2(clamp(f32(packed>>24u)-128.,-32.,24.))*255./128.;
+        return vec4f(rgba.rgb*scale,1.);
+    }
+    let linear=select(pow((rgba.rgb+.055)/1.055,vec3f(2.4)),rgba.rgb/12.92,rgba.rgb<=vec3f(.04045));
+    return vec4f(linear*rgba.a,rgba.a);
+}
+fn picture(base:u32,uv:vec2f)->vec4f{
+    let size=vec2i(vec2u(pictures[base],pictures[base+1u]));
+    let p=uv*vec2f(size)-.5;
+    let i=vec2i(floor(p));
+    let f=fract(p);
+    return mix(mix(texel(base,i,size),texel(base,i+vec2i(1,0),size),f.x),
+               mix(texel(base,i+vec2i(0,1),size),texel(base,i+vec2i(1),size),f.x),f.y);
+}
+fn environment(ray:vec3f)->vec3f{
+    if pictures[0]==0u{return cfg.sky;}
+    let uv=vec2f(fract(.5+cfg.sky_turn+atan2(ray.x,-ray.z)/6.283185),acos(clamp(ray.y,-1.,1.))/3.141593);
+    return cfg.sky*picture(0u,uv).rgb;
+}
+
 struct Hit { t:f32, n:vec3f, surface:vec4f, kind:u32, ior:f32, radius:f32 }
 var<private> hit:Hit;
 // Reserve 0 for the backdrop and mirror, 1 for the floor, then primitives,
@@ -64,7 +91,14 @@ fn primitive(shape:Primitive){
         let t=-dot(n,p)/den;
         let q=p+t*d;
         if t>.0001 && t<hit.t && abs(dot(q,shape.u.xyz))<=r.x && abs(dot(q,shape.v.xyz))<=r.y{
-            hit=Hit(t,n,shape.color,select(u32(shape.finish),3u,shape.finish==2.),shape.u.w,0.);
+            var color=shape.color;
+            if shape.v.w>0.{
+                let uv=.5+vec2f(dot(q,shape.u.xyz),-dot(q,shape.v.xyz))/(2.*r.xy);
+                let pixel=picture(u32(shape.v.w),uv);
+                if pixel.a<=0. || (pixel.a<1. && random()>=pixel.a){return;}
+                color=vec4f(color.rgb*pixel.rgb/pixel.a,color.w);
+            }
+            hit=Hit(t,n,color,select(u32(shape.finish),3u,shape.finish==2.),shape.u.w,0.);
         }
         return;
     }
@@ -108,7 +142,7 @@ fn trace(origin:vec3f,dir:vec3f)->Hit{
     o=origin;d=dir;object_id=0u;
     hit=Hit(1000.,vec3f(0),vec4f(0),0u,1.,0.);
     if d.y<0. && o.y>0.{object_id=1u;hit=Hit(-o.y/d.y,vec3f(0,1,0),cfg.floor_surface,select(u32(cfg.finishes.x),3u,cfg.finishes.x==2.),cfg.finishes.y,0.);}
-    if d.z<0. && o.z> -1.7{
+    if pictures[0]==0u && d.z<0. && o.z> -1.7{
         let t=(-1.7-o.z)/d.z;
         if t<hit.t{object_id=0u;hit=Hit(t,vec3f(0,0,1),vec4f(.32,.36,.42,1),0u,1.,0.);}
     }
@@ -123,7 +157,7 @@ fn trace(origin:vec3f,dir:vec3f)->Hit{
         let t=dot(v,n)/dot(d,n);
         let q=t*d-v;
         if t>.0001 && t<hit.t && abs(q.y)<1.13 && abs(dot(q,vec3f(n.z,0,-n.x)))<.65{
-            object_id=0u;hit=Hit(t,n,vec4f(vec3f(.93),0),1u,1.,0.);
+            object_id=0u;hit=Hit(t,n,vec4f(vec3f(.93),0),1u,0.,0.);
         }
         let previous=hit.t;
         ball(vec3f(.85,.365,.51),.365,vec4f(.98,1,1,0),2u,cfg.demo_ior);
@@ -164,7 +198,9 @@ fn fresnel(cosine:f32,eta:f32)->f32{
 }
 
 fn absorption(tint:vec3f,thickness:f32)->vec3f{
-    return pow(tint,vec3f(max(thickness,.0001)));
+    // Tint is an artist colour. Limit extinction to three optical depths
+    // per unit so a zero channel still transmits through thin glass.
+    return exp(log(.05+.95*tint)*max(thickness,0.));
 }
 
 const MAX_STEPS=18u;
@@ -270,7 +306,7 @@ fn visibility(p:vec3f,dir:vec3f,distance:f32,focus:bool)->vec3f{
         }
         if h.kind==3u{
             let f=fresnel(abs(cosine),media.current.w/h.ior);
-            transmission*=h.surface.rgb*(1.-f)/(1.+f);
+            transmission*=absorption(h.surface.rgb,.1)*(1.-f)/(1.+f);
         }else{
             let b=boundary(&media,h,object_id,cosine<0.);
             // Straight shadow rays approximate the angle on the low-index side.
@@ -280,6 +316,11 @@ fn visibility(p:vec3f,dir:vec3f,distance:f32,focus:bool)->vec3f{
         travelled+=.0005;
     }
     return vec3f(0);
+}
+
+fn reflectance(tint:vec3f,cosine:f32)->vec3f{
+    let base=mix(vec3f(.12),vec3f(1.),tint);
+    return mix(base,vec3f(1.),pow(1.-clamp(cosine,0.,1.),5.));
 }
 
 // GGX with the diffuse 1/pi factor already absorbed in the light powers.
@@ -292,7 +333,7 @@ fn response(surface:vec4f,n:vec3f,v:vec3f,l:vec3f,kind:u32,eta:f32)->vec3f{
     let k=(rough+1.)*(rough+1.)*.125;
     let g=.25/(mix(max(dot(n,v),0.),1.,k)*mix(dot(n,l),1.,k));
     let spec=alpha*alpha*g/(den*den);
-    if kind==1u{return surface.rgb*spec;}
+    if kind==1u{return reflectance(surface.rgb,dot(normalize(v+l),v))*spec;}
     if kind>=2u{
         let f=fresnel(dot(normalize(v+l),v),eta);
         return vec3f(select(f,2.*f/(1.+f),kind==3u)*spec);
@@ -358,6 +399,13 @@ fn optical_normal(n:vec3f,ray:vec3f,rough:f32)->vec3f{
     return select(n,m,dot(reflect(ray,m),n)>0.);
 }
 
+fn sphere_direction()->vec3f{
+    let z=2.*random()-1.;
+    let phi=6.283185*random();
+    let r=sqrt(1.-z*z);
+    return vec3f(r*cos(phi),r*sin(phi),z);
+}
+
 fn radiance(start:vec3f,dir:vec3f)->vec3f{
     var origin=start;var ray=dir;
     var light=vec3f(0);var weight=vec3f(1);
@@ -365,14 +413,55 @@ fn radiance(start:vec3f,dir:vec3f)->vec3f{
     var media:Media;
     media.current=AIR;
     for(var i=0u;i<MAX_STEPS;i++){
-        let h=trace(origin,ray);
-        if h.t>=1000.{light+=weight*cfg.sky.rgb;break;}
+        var h=trace(origin,ray);
+        if h.t>=1000.{light+=weight*environment(ray);break;}
         if any(media.current.rgb!=vec3f(1.)){weight*=absorption(media.current.rgb,h.t);}
-        let p=origin+h.t*ray;
+        var p=origin+h.t*ray;
         let entering=dot(h.n,ray)<0.;
-        let outward=select(-h.n,h.n,entering);
+        var outward=select(-h.n,h.n,entering);
         let id=object_id;
-        var b=Boundary(media.current.w/h.ior,AIR,0u);
+        if id==1u && i==0u && pictures[0]!=0u {
+            // Blend the distant floor into the panorama beyond all caustic grids.
+            let horizon=smoothstep(18.,60.,length(p.xz));
+            if horizon>0.{
+                light+=weight*horizon*environment(ray);
+                weight*=1.-horizon;
+            }
+        }
+        // Split reflective samples between the coating and a bounded
+        // isotropic random walk. The IOR slot holds mean free path here.
+        if h.kind==1u && h.ior>0. && random()<.65*clamp(h.ior/.02,0.,1.) {
+            let depth=h.ior;
+            var travel=0.;
+            let sheet=id==1u || (id>=2u && id<2u+u32(cfg.count) && shapes[id-2u].kind==3.);
+            if !sheet {
+                var q=p-.0005*outward;
+                var inside=refract(ray,outward,1./1.45);
+                var escaped=false;
+                for(var j=0;j<8;j++){
+                    let distance=-log(max(1.-random(),1e-6))*depth;
+                    let exit_hit=trace(q,inside);
+                    if exit_hit.t<=distance {
+                        if object_id!=id {break;}
+                        travel+=exit_hit.t;
+                        p=q+inside*exit_hit.t;
+                        outward=select(-exit_hit.n,exit_hit.n,dot(exit_hit.n,inside)>0.);
+                        escaped=true;
+                        break;
+                    }
+                    q+=inside*distance;
+                    travel+=distance;
+                    inside=sphere_direction();
+                }
+                if !escaped {break;}
+            }else{
+                travel=depth;
+            }
+            h.surface=vec4f(h.surface.rgb*absorption(h.surface.rgb,travel*3.),1.);
+            h.kind=0u;
+            ray=-outward;
+        }
+        var b=Boundary(media.current.w/max(1.,h.ior),AIR,0u);
         if h.kind==2u{b=boundary(&media,h,id,entering);}
         origin=p+.0005*outward;
         // Direct sampling of specular caustics after a diffuse bounce
@@ -383,7 +472,7 @@ fn radiance(start:vec3f,dir:vec3f)->vec3f{
         if h.kind>0u{
             let n=optical_normal(outward,ray,h.surface.w);
             if h.kind==1u{
-                weight*=h.surface.rgb;
+                weight*=reflectance(h.surface.rgb,dot(-ray,n));
                 ray=reflect(ray,n);
                 continue;
             }
@@ -395,19 +484,16 @@ fn radiance(start:vec3f,dir:vec3f)->vec3f{
                 ray=reflect(ray,n);
             }else{
                 ray=transmitted;
-                if sheet {weight*=h.surface.rgb;}
+                if sheet {weight*=absorption(h.surface.rgb,.1);}
                 else {cross_surface(&media,b,id,entering);}
                 origin=p-.0005*outward;
             }
             continue;
         }
         weight*=h.surface.rgb;
-        let z=2.*random()-1.;
-        let phi=6.283185*random();
-        let r=sqrt(1.-z*z);
-        ray=normalize(outward+vec3f(r*cos(phi),r*sin(phi),z));
+        ray=normalize(outward+sphere_direction());
         if diffuse>=cfg.depth{
-            light+=weight*cfg.sky.rgb*visibility(origin,ray,1000.,false);
+            light+=weight*environment(ray)*visibility(origin,ray,1000.,false);
             break;
         }
         diffuse+=1.;

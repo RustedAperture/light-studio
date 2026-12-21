@@ -15,8 +15,8 @@ use std::{
     path::Path,
 };
 
-const VERSION: u32 = 4;
-const MAX_BYTES: u64 = 32 * 1024 * 1024;
+const VERSION: u32 = 5;
+const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const BODY_CREDITS: &str = "BodyChan - BodyKun Posable Drawing Figures, supplied as CC0 1.0 https://creativecommons.org/publicdomain/zero/1.0/ . Converted to a T-pose and mapped to Light Study pose controls.";
 
 #[derive(Serialize, Deserialize, PartialEq)]
@@ -133,7 +133,17 @@ impl Project {
         {
             return Err("Invalid camera or saved view.".into());
         }
+        let mut image_bytes = 0;
         for shape in self.stages.iter().flatten() {
+            if let Some(image) = &shape.image {
+                image_bytes += image.bytes();
+                if !image.is_valid()
+                    || shape.kind != crate::shapes::Kind::Plane
+                    || image_bytes > crate::picture::PLANE_BUDGET
+                {
+                    return Err("Invalid plane image or images exceed 32 MiB.".into());
+                }
+            }
             if !shape.center.is_finite()
                 || !shape.size.is_finite()
                 || !shape.rotation.is_finite()
@@ -145,7 +155,7 @@ impl Project {
             {
                 return Err("Invalid object dimensions or material.".into());
             }
-            let mut checked = *shape;
+            let mut checked = shape.clone();
             checked.constrain();
             if checked != *shape {
                 return Err("Invalid object placement.".into());
@@ -155,7 +165,10 @@ impl Project {
         let valid = |s: crate::lighting::Source| {
             (0.0..=5.).contains(&s.intensity) && (2000.0..=12000.).contains(&s.kelvin)
         };
-        if self.scene.depth > 8
+        if !l.environment.is_valid()
+            || self.scene.depth > 8
+            || !self.scene.samples.is_power_of_two()
+            || self.scene.samples > (1 << crate::scene::MAX_SAMPLE_POWER)
             || !crate::scene::CAUSTIC_SIZES.contains(&self.scene.caustic_size)
             || l.lamps.len() > MAX_LAMPS
             || !valid(l.sun)
@@ -202,7 +215,7 @@ impl Project {
             .and_then(|f| f.take(MAX_BYTES + 1).read_to_end(&mut bytes))
             .map_err(|e| e.to_string())?;
         if bytes.len() as u64 > MAX_BYTES {
-            return Err("Project exceeds 32 MiB.".into());
+            return Err("Project exceeds 64 MiB.".into());
         }
         let project: Self =
             serde_json::from_slice(&bytes).map_err(|e| format!("Invalid project: {e}"))?;
@@ -214,7 +227,7 @@ impl Project {
         self.validate()?;
         let bytes = serde_json::to_vec(self).map_err(|e| e.to_string())?;
         if bytes.len() as u64 > MAX_BYTES {
-            return Err("Project exceeds 32 MiB.".into());
+            return Err("Project exceeds 64 MiB.".into());
         }
         let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))
             .map_err(|e| e.to_string())?;
@@ -337,8 +350,26 @@ mod tests {
         project.scene.lighting.lamps[0].radius = 0.34;
         let mut plane = Shape::new(Kind::Plane, 0);
         plane.rotation.y = 35.;
+        plane.is_ground_ignored = true;
+        plane.center.y = -0.12;
+        let png = directory.path().join("cutout.png");
+        image::RgbaImage::from_raw(2, 1, vec![255, 0, 0, 255, 0, 0, 0, 0])
+            .unwrap()
+            .save(&png)
+            .unwrap();
+        plane.image = Some(crate::picture::Picture::import(&png, false).unwrap());
+        std::fs::remove_file(png).unwrap();
+        project.scene.lighting.environment = crate::picture::Environment {
+            sky: crate::picture::Sky::Imported,
+            image: Some(
+                crate::picture::Picture::import(Path::new("assets/klippad_dawn_2.hdr"), true)
+                    .unwrap(),
+            ),
+            rotation: 45.,
+        };
         project.stages[1].push(plane);
-        project.stages[1][0].material.finish = Finish::Mirror;
+        project.stages[1][0].material.finish = Finish::Reflective;
+        project.stages[1][0].material.scatter_depth = 0.05;
         project.stages[0][0].material = Material {
             finish: Finish::Glass,
             tint: [0.3, 0.8, 1.],
@@ -348,6 +379,7 @@ mod tests {
         };
         for (depth, size) in [(6, 2), (0, 24)] {
             project.scene.caustic_size = size;
+            project.scene.samples = if depth == 0 { 1 } else { 4096 };
             project.scene.depth = depth;
             project.write(&path).unwrap();
             assert!(Project::read(&path).unwrap() == project);
@@ -364,6 +396,11 @@ mod tests {
         let mut value = serde_json::to_value(example()).unwrap();
         value["version"] = 1.into();
         let scene = value["scene"].as_object_mut().unwrap();
+        scene["lighting"]
+            .as_object_mut()
+            .unwrap()
+            .remove("environment");
+        scene.remove("samples");
         scene.remove("caustic_size");
         scene.remove("floor");
         scene.remove("base_mesh");
@@ -380,6 +417,8 @@ mod tests {
             restored.stages[1][0].material,
             Material::new([0.5, 0.2, 0.1])
         );
+        assert!(restored.scene.lighting.environment.current().is_none());
+        assert_eq!(restored.scene.samples, 128);
         assert_eq!(restored.scene.caustic_size, 12);
         assert_eq!(restored.scene.floor.record(), [0.46, 0.48, 0.52, 1.]);
         assert_eq!(
@@ -430,6 +469,10 @@ mod tests {
                 serde_json::json!("AA=="),
             ),
             ("/views/0/1/fov", serde_json::json!(0)),
+            ("/scene/samples", serde_json::json!(0)),
+            ("/scene/samples", serde_json::json!(127)),
+            ("/scene/samples", serde_json::json!(8192)),
+            ("/scene/floor/scatter_depth", serde_json::json!(-0.5)),
             ("/scene/depth", serde_json::json!(15)),
             ("/scene/caustic_size", serde_json::json!(0)),
             ("/scene/caustic_size", serde_json::json!(25)),

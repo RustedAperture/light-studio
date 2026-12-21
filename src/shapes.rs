@@ -9,9 +9,13 @@ pub enum Kind {
     Plane,
 }
 
-#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Shape {
     pub kind: Kind,
+    #[serde(default)]
+    pub is_ground_ignored: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<crate::picture::Picture>,
     pub center: Vec3,
     pub size: Vec3,
     #[serde(default)]
@@ -25,6 +29,8 @@ pub const STUDY: [Shape; 2] = [
         kind: Kind::Block,
         center: vec3(-1.24, 0.43, 0.41),
         size: vec3(0.7, 0.86, 0.74),
+        image: None,
+        is_ground_ignored: false,
         rotation: Vec3::ZERO,
         material: Material::new([0.86, 0.055, 0.023]),
     },
@@ -32,6 +38,8 @@ pub const STUDY: [Shape; 2] = [
         kind: Kind::Sphere,
         center: vec3(-0.63, 0.246, 0.61),
         size: Vec3::splat(0.492),
+        image: None,
+        is_ground_ignored: false,
         rotation: Vec3::ZERO,
         material: Material::new([0.9; 3]),
     },
@@ -46,6 +54,8 @@ impl Shape {
                 kind,
                 center: vec3(x, 0.651, z),
                 size: vec3(1., 1.3, 0.),
+                image: None,
+                is_ground_ignored: false,
                 rotation: Vec3::ZERO,
                 material: Material::OBJECT,
             };
@@ -55,6 +65,8 @@ impl Shape {
             kind,
             center: vec3(x, height * 0.5, z),
             size: vec3(0.56, height, 0.56),
+            image: None,
+            is_ground_ignored: false,
             rotation: Vec3::ZERO,
             material: Material::OBJECT,
         }
@@ -83,7 +95,7 @@ impl Shape {
             self.center.extend(kind).to_array(),
             (self.size * 0.5).extend(self.material.kind()).to_array(),
             self.material.record(),
-            u.extend(self.material.ior).to_array(),
+            u.extend(self.material.optical_parameter()).to_array(),
             v.extend(0.).to_array(),
         ]
     }
@@ -98,6 +110,9 @@ impl Shape {
         self.center.y += (height - previous_height) * 0.5;
         self.constrain();
     }
+    pub fn floor_height(&self) -> f32 {
+        self.half_height() + if self.kind == Kind::Plane { 0.001 } else { 0. }
+    }
     pub fn constrain(&mut self) {
         match self.kind {
             Kind::Sphere => self.size = Vec3::splat(self.size.x),
@@ -106,14 +121,18 @@ impl Shape {
                 self.size.z = 0.;
                 let (u, v) = self.plane_axes();
                 let depth = (u.z.abs() * self.size.x + v.z.abs() * self.size.y) * 0.5;
-                self.center.y = self.center.y.max(self.half_height() + 0.001);
+                if !self.is_ground_ignored {
+                    self.center.y = self.center.y.max(self.floor_height());
+                }
                 self.center.z = self.center.z.clamp(-1.699 + depth, 4.799);
                 return;
             }
             Kind::Block => {}
         }
         let half = self.size * 0.5;
-        self.center.y = self.center.y.max(half.y);
+        if !self.is_ground_ignored {
+            self.center.y = self.center.y.max(half.y);
+        }
         self.center.z = self.center.z.clamp(-1.7 + half.z, 4.8 - half.z);
     }
     pub fn hit(&self, origin: Vec3, dir: Vec3) -> Option<f32> {
@@ -176,9 +195,9 @@ mod tests {
     #[test]
     fn switching_finishes_preserves_the_painted_surface() {
         use crate::material::Finish;
-        let mut shape = STUDY[0];
+        let mut shape = STUDY[0].clone();
         shape.material.roughness = 0.35;
-        for (finish, kind) in [(Finish::Glass, 2.), (Finish::Mirror, 1.)] {
+        for (finish, kind) in [(Finish::Glass, 2.), (Finish::Reflective, 1.)] {
             shape.material.finish = finish;
             let record = shape.record();
             assert_eq!(record[1][3], kind);
@@ -191,6 +210,19 @@ mod tests {
         assert_eq!(shape.record()[2], [0.86, 0.055, 0.023, 0.35]);
     }
 
+    #[test]
+    fn ground_override_preserves_negative_height_until_collision_returns() {
+        for kind in [Kind::Plane, Kind::Sphere, Kind::Block, Kind::Cylinder] {
+            let mut s = Shape::new(kind, 0);
+            s.is_ground_ignored = true;
+            s.center.y = -1.;
+            s.constrain();
+            assert_eq!(s.center.y, -1.);
+            s.is_ground_ignored = false;
+            s.constrain();
+            assert_eq!(s.center.y, s.floor_height());
+        }
+    }
     #[test]
     fn resizing_keeps_base_and_round_cross_sections() {
         for kind in [Kind::Block, Kind::Cylinder, Kind::Sphere] {
@@ -238,6 +270,8 @@ mod tests {
                 kind,
                 center: Vec3::ZERO,
                 size: Vec3::splat(2.),
+                image: None,
+                is_ground_ignored: false,
                 rotation: Vec3::ZERO,
                 material: Material::new([1.; 3]),
             };

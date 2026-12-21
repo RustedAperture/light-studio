@@ -34,6 +34,12 @@ impl Editor {
             ..Default::default()
         }
     }
+    pub fn selected_plane(&mut self) -> Option<&mut Shape> {
+        self.objects
+            .items
+            .get_mut(self.objects.selected?)
+            .filter(|s| s.kind == Kind::Plane)
+    }
     pub fn shapes(&self) -> &[Shape] {
         &self.objects.items
     }
@@ -150,6 +156,7 @@ impl Editor {
             let s = &mut self.objects.items[i];
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing = vec2(4., 6.);
+                ui.checkbox(&mut s.is_ground_ignored, "Ignore ground collision");
                 ui.small("Position");
                 ui.horizontal(|ui| {
                     for (axis, (name, color)) in AXES.into_iter().enumerate() {
@@ -200,7 +207,7 @@ impl Editor {
                 ui.horizontal(|ui| {
                     s.material.colour_control(ui);
                     if ui.button("Floor").clicked() {
-                        s.center.y = 0.;
+                        s.center.y = s.floor_height();
                     }
                 });
                 s.constrain();

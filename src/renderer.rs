@@ -67,6 +67,7 @@ pub struct Renderer {
     hardware: Option<crate::ray_query::RayScene>,
     params: Buffer,
     mask: Buffer,
+    pictures: Buffer,
     mannequin: Buffer,
     pub capacity: usize,
     stride: usize,
@@ -115,9 +116,10 @@ impl Renderer {
             ),
             photon_group: None,
             hardware,
-            gpu,
             params,
             mask,
+            pictures: buffer(8, BufferUsages::STORAGE | BufferUsages::COPY_DST),
+            gpu,
             mannequin,
             capacity,
             stride: models.stride(),
@@ -278,6 +280,10 @@ impl Renderer {
             binding: 8,
             resource: self.flux.as_entire_binding(),
         });
+        entries.push(BindGroupEntry {
+            binding: 9,
+            resource: self.pictures.as_entire_binding(),
+        });
         let group = d.create_bind_group(&BindGroupDescriptor {
             label: None,
             layout: &self.pipelines.main.get_bind_group_layout(0),
@@ -365,7 +371,7 @@ impl Renderer {
             data[3] = 1.;
             data[4..8].copy_from_slice(&s.base_mesh.record());
             data[8] = s.base_mesh.kind();
-            data[9] = s.base_mesh.ior;
+            data[9] = s.base_mesh.optical_parameter();
             return (
                 1,
                 usize::from(s.base_mesh.finish == crate::material::Finish::Glass),
@@ -419,7 +425,7 @@ impl Renderer {
             slot[4..8].copy_from_slice(&pose.material.record());
             slot[8..].copy_from_slice(&[
                 pose.material.kind(),
-                pose.material.ior,
+                pose.material.optical_parameter(),
                 root as f32,
                 (root - base) as f32,
             ]);
@@ -452,7 +458,37 @@ impl Renderer {
         }
         let (extent, depth) = s.preview(size, moving);
         let grow = shapes.len() as u64 * 80 > self.shapes.size();
-        if self.uploaded != shapes {
+        let sky = s.lighting.environment.current();
+        let is_new_pixels = self
+            .last
+            .as_ref()
+            .is_none_or(|(old, _)| old.lighting.environment.current() != sky)
+            || self
+                .uploaded
+                .iter()
+                .filter_map(|s| s.image.as_ref())
+                .ne(shapes.iter().filter_map(|s| s.image.as_ref()));
+        if is_new_pixels {
+            use eframe::wgpu::util::DeviceExt;
+            let mut words = Vec::new();
+            if let Some(image) = sky {
+                image.append(&mut words);
+            } else {
+                words.extend([0, 0]);
+            }
+            for image in shapes.iter().filter_map(|s| s.image.as_ref()) {
+                image.append(&mut words);
+            }
+            self.pictures = self
+                .gpu
+                .device
+                .create_buffer_init(&util::BufferInitDescriptor {
+                    label: Some("Panorama and plane images"),
+                    contents: bytemuck::cast_slice(&words),
+                    usage: BufferUsages::STORAGE,
+                });
+        }
+        if is_new_pixels || self.uploaded != shapes {
             if grow {
                 self.shapes = self.gpu.device.create_buffer(&BufferDescriptor {
                     label: Some("Primitives"),
@@ -462,7 +498,18 @@ impl Renderer {
                 });
             }
             if !shapes.is_empty() {
-                let records: Vec<_> = shapes.iter().map(Shape::record).collect();
+                let mut offset = 2 + sky.map_or(0, |img| img.bytes() / 4);
+                let records: Vec<_> = shapes
+                    .iter()
+                    .map(|shape| {
+                        let mut record = shape.record();
+                        if let Some(image) = &shape.image {
+                            record[4][3] = offset as f32;
+                            offset += 2 + image.bytes() / 4;
+                        }
+                        record
+                    })
+                    .collect();
                 self.gpu
                     .queue
                     .write_buffer(&self.shapes, 0, bytemuck::cast_slice(&records));
@@ -495,7 +542,11 @@ impl Renderer {
                 mapped_at_creation: false,
             });
         }
-        if grow || is_grid_changed || self.output.as_ref().is_none_or(|o| o.2 != extent) {
+        if grow
+            || is_new_pixels
+            || is_grid_changed
+            || self.output.as_ref().is_none_or(|o| o.2 != extent)
+        {
             self.resize(extent);
         }
         if self
@@ -508,7 +559,7 @@ impl Renderer {
             self.last = Some((s.clone(), moving));
         }
         let (group, id, [w, h], _) = self.output.as_ref().unwrap();
-        if self.samples >= 128 {
+        if self.samples >= s.samples {
             return *id;
         }
 
@@ -532,10 +583,11 @@ impl Renderer {
                 .to_array(),
         );
         data[28..31].copy_from_slice(&lights.sun_direction().to_array());
+        data[31] = lights.environment.rotation / 360.;
         data[32..35].copy_from_slice(&lights.sky.emission().to_array());
         data[36..40].copy_from_slice(&s.floor.record());
         data[40] = s.floor.kind();
-        data[41] = s.floor.ior;
+        data[41] = s.floor.optical_parameter();
         let rays = if moving { 32768u32 } else { 131072 };
         if size_units > 0 {
             data[35] = grid_width(size_units) as f32;

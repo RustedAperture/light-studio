@@ -179,6 +179,8 @@ impl Lamp {
 pub struct Lighting {
     pub sun: Source,
     pub sky: Source,
+    #[serde(default)]
+    pub environment: crate::picture::Environment,
     pub azimuth: f32,
     pub elevation: f32,
     pub softness: f32,
@@ -189,7 +191,12 @@ impl Default for Lighting {
     fn default() -> Self {
         Self {
             sun: Source::new(0.55, 5900.),
-            sky: Source::new(0.16, 8700.),
+            sky: Source::new(0.22, 6500.),
+            environment: crate::picture::Environment {
+                sky: crate::picture::Sky::Desert,
+                rotation: -76.,
+                ..Default::default()
+            },
             azimuth: -60.,
             elevation: 46.,
             softness: 1.2,

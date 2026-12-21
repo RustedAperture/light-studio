@@ -20,6 +20,12 @@ pub enum Figure {
     Local(u32),
     Static(u32),
 }
+pub const MAX_SAMPLE_POWER: u32 = 12;
+
+fn default_samples() -> u32 {
+    128
+}
+
 pub const CAUSTIC_SIZES: [u32; 7] = [2, 4, 8, 12, 16, 20, 24];
 
 fn default_caustic_size() -> u32 {
@@ -34,8 +40,15 @@ pub struct Mannequin {
     pub position: glam::Vec3,
     pub scale: f32,
     pub is_visible: bool,
+    #[serde(default = "legacy_free_placement")]
+    pub is_ground_ignored: bool,
     pub poses: std::collections::BTreeMap<String, crate::rig::Pose>,
 }
+// Existing projects allowed moving figures below the floor without restriction.
+fn legacy_free_placement() -> bool {
+    true
+}
+
 impl Mannequin {
     pub fn new(model: &str) -> Self {
         Self {
@@ -43,6 +56,7 @@ impl Mannequin {
             position: glam::Vec3::ZERO,
             scale: 1.,
             is_visible: true,
+            is_ground_ignored: false,
             poses: std::collections::BTreeMap::from([(model.to_owned(), Default::default())]),
         }
     }
@@ -79,6 +93,8 @@ pub struct Scene {
     pub demo_ior: f32,
     #[serde(default = "default_caustic_size")]
     pub caustic_size: u32,
+    #[serde(default = "default_samples")]
+    pub samples: u32,
     pub depth: u32,
 }
 fn static_materials() -> [Material; 2] {
@@ -100,6 +116,7 @@ impl Default for Scene {
             is_optical: false,
             demo_ior: crate::material::glass_index(),
             caustic_size: default_caustic_size(),
+            samples: default_samples(),
             depth: 2,
         }
     }

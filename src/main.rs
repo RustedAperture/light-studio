@@ -8,6 +8,7 @@ mod lighting;
 mod mask;
 mod material;
 mod models;
+mod picture;
 mod pose_ui;
 mod project;
 mod project_ui;
@@ -206,14 +207,26 @@ impl App {
                 );
             }
         }
+        if self.tab == Tab::Lighting && self.lights.is_sky_selected() {
+            self.sky_controls(ui);
+        } else if self.tab != Tab::Lighting
+            && self.editors[self.s.is_study as usize]
+                .selected_plane()
+                .is_some()
+        {
+            self.plane_image_controls(ui);
+        }
         ui.separator();
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.s.is_greyscale, "Greyscale");
             ui.checkbox(&mut self.nav.is_clean, "Hide guides");
         });
         if ui
-            .add_enabled(self.r.samples == 128, egui::Button::new("Export PNG"))
-            .on_disabled_hover_text("Wait for 128 samples")
+            .add_enabled(
+                self.r.samples == self.s.samples,
+                egui::Button::new("Export PNG"),
+            )
+            .on_disabled_hover_text(format!("Wait for {} samples", self.s.samples))
             .clicked()
         {
             self.export_message = match self.r.export() {
@@ -262,6 +275,23 @@ impl App {
                 }
             });
         ui.small("Centred on the floor origin. Larger areas use more GPU memory.");
+        ui.label("Samples");
+        let mut power = self.s.samples.ilog2();
+        if ui
+            .add(
+                egui::Slider::new(&mut power, 0..=scene::MAX_SAMPLE_POWER)
+                    .custom_formatter(|v, _| (1u32 << v as u32).to_string())
+                    .custom_parser(|s| {
+                        s.parse::<u32>()
+                            .ok()
+                            .filter(|v| v.is_power_of_two())
+                            .map(|v| v.ilog2() as f64)
+                    }),
+            )
+            .changed()
+        {
+            self.s.samples = 1 << power;
+        }
         ui.label("Diffuse bounces");
         ui.add(egui::Slider::new(&mut self.s.depth, 0..=8));
         ui.small("0 keeps reflections and glass");
@@ -276,7 +306,7 @@ impl App {
         });
         self.figure_controls(ui);
         self.editors[self.s.is_study as usize].controls(ui);
-        ui.checkbox(&mut self.s.is_optical, "Mirror + glass");
+        ui.checkbox(&mut self.s.is_optical, "Reflective + glass");
         if self.s.is_optical {
             material::index_control(ui, &mut self.s.demo_ior);
         }
@@ -345,11 +375,20 @@ impl eframe::App for App {
                         self.s.is_figure_visible && f.is_visible && self.tab == Tab::Stage;
                     let rig = self.r.rig_for(&f.model);
                     if is_visible && self.is_placing {
-                        let anchor = rig.map_or(glam::Vec3::Y, |r| {
-                            r.restore(f.pose());
-                            r.position(0)
-                        }) * f.scale;
-                        moving |= editor::move_figure(ui, view, camera, &mut f.position, anchor);
+                        let (anchor, bottom) = rig.map_or((glam::Vec3::Y, 0.), |r| {
+                            let bottom = r.posed_records(f.pose())[0][1];
+                            (r.position(0), bottom)
+                        });
+                        moving |= editor::move_figure(
+                            ui,
+                            view,
+                            camera,
+                            &mut f.position,
+                            anchor * f.scale,
+                        );
+                        if !f.is_ground_ignored {
+                            f.position.y = f.position.y.max(-bottom * f.scale);
+                        }
                     } else if self.tab == Tab::Stage {
                         moving |= editor.overlay(ui, view, camera);
                         if is_visible && let Some(rig) = rig {
@@ -385,13 +424,13 @@ impl eframe::App for App {
                 self.frame_rate.update(
                     ctx.cumulative_frame_nr(),
                     ctx.input(|i| i.time),
-                    self.r.samples == 128,
+                    !moving && self.r.samples == self.s.samples,
                 );
                 if !self.nav.is_clean {
                     let mut label = if moving {
                         "Preview".into()
                     } else {
-                        format!("{} / 128 samples", self.r.samples)
+                        format!("{} / {} samples", self.r.samples, self.s.samples)
                     };
                     if self.is_fps_visible {
                         let fps = self
@@ -420,7 +459,7 @@ impl eframe::App for App {
                         Color32::WHITE,
                     );
                 }
-                if self.r.samples < 128 {
+                if moving || self.r.samples < self.s.samples {
                     ctx.request_repaint();
                 } else if self.capture.is_some() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
