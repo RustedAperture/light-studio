@@ -1,4 +1,5 @@
 use crate::scene::{Figure, Scene};
+use crate::shapes::Shape;
 use eframe::{egui, egui_wgpu::RenderState, wgpu::*};
 pub struct Renderer {
     pub gpu: RenderState,
@@ -6,6 +7,8 @@ pub struct Renderer {
     params: Buffer,
     mask: Buffer,
     mannequin: Buffer,
+    shapes: Buffer,
+    uploaded: Vec<Shape>,
     pub rigs: std::collections::HashMap<Figure, crate::rig::Rig>,
     pub models: Vec<(String, Figure)>,
     pub import_errors: Vec<String>,
@@ -77,7 +80,10 @@ impl Renderer {
                 usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
             },
         );
+        let shapes = buffer(48 * 16, BufferUsages::STORAGE | BufferUsages::COPY_DST);
         let mut r = Self {
+            shapes,
+            uploaded: Vec::new(),
             gpu,
             pipeline,
             params,
@@ -147,6 +153,10 @@ impl Renderer {
                     binding: 4,
                     resource: self.mannequin.as_entire_binding(),
                 },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: self.shapes.as_entire_binding(),
+                },
             ],
         });
         let mut ui = self.gpu.renderer.write();
@@ -157,7 +167,13 @@ impl Renderer {
         self.output = Some((group, id, [width, height]));
         self.samples = 0;
     }
-    pub fn render(&mut self, s: Scene, size: [u32; 2], moving: bool) -> egui::TextureId {
+    pub fn render(
+        &mut self,
+        s: Scene,
+        shapes: &[Shape],
+        size: [u32; 2],
+        moving: bool,
+    ) -> egui::TextureId {
         if let Figure::Local(offset) = s.figure
             && let Some(records) = self.rigs.get_mut(&s.figure).and_then(|rig| rig.update())
         {
@@ -169,7 +185,27 @@ impl Renderer {
             self.samples = 0;
         }
         let (extent, depth) = s.preview(size, moving);
-        if self.output.as_ref().is_none_or(|o| o.2 != extent) {
+        let grow = shapes.len() as u64 * 48 > self.shapes.size();
+        if self.uploaded != shapes {
+            if grow {
+                self.shapes = self.gpu.device.create_buffer(&BufferDescriptor {
+                    label: Some("Primitives"),
+                    size: 48 * shapes.len().next_power_of_two() as u64,
+                    usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+            }
+            if !shapes.is_empty() {
+                let records: Vec<_> = shapes.iter().map(Shape::record).collect();
+                self.gpu
+                    .queue
+                    .write_buffer(&self.shapes, 0, bytemuck::cast_slice(&records));
+            }
+            self.uploaded.clear();
+            self.uploaded.extend_from_slice(shapes);
+            self.samples = 0;
+        }
+        if grow || self.output.as_ref().is_none_or(|o| o.2 != extent) {
             self.resize(extent);
         }
         if self.last != Some((s, moving)) {
@@ -195,8 +231,8 @@ impl Renderer {
             } else {
                 0.
             },
-            0.,
-            0.,
+            shapes.len() as f32,
+            s.is_figure_visible as u8 as f32,
         ];
         self.gpu
             .queue

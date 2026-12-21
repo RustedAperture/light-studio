@@ -2,9 +2,19 @@
 
 A desktop lighting reference for 2D artists. Pose a mannequin and study how the lighting changes as you move a spotlight.
 
-- [ ] Start with a T-pose or choose **Colour study** for a posed figure beside a red block and white sphere.
+- [ ] Start in **Studio** or choose **Colour study** for a red block and white sphere.
+- [ ] Add objects, move them by dragging and use the colour swatch to study reflected light.
 - [ ] Drag the gold handle to move the spotlight. Drop a black-and-white PNG onto the window to mask only that light.
 - [ ] Toggle **Mirror + glass** and change diffuse bounces from 0 to 8. Zero keeps reflection and refraction.
+
+## Stage objects
+
+- Use **+ Block**, **+ Sphere** or **+ Cylinder**. Clear **Mannequin** for a still life.
+- Click a shape or use the object list. Drag its surface to move across the view. Drag the red X, green Y or blue Z arrowhead for one axis. Blue moves toward the camera.
+- Drag or type the position and size values. Resizing keeps the base at its current height. **Floor** places the object on the ground.
+- Use the colour swatch to edit the matte surface. **Deselect** hides the arrows.
+- **Undo** and **Redo** cover object edits, including a whole drag. Studio and Colour study keep separate objects and histories. Lights and the mannequin are shared.
+- Changes last until **Reset scene** or exit. The camera is still fixed and shapes stay axis-aligned.
 
 ## Run
 

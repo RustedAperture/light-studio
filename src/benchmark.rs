@@ -45,7 +45,7 @@ impl Benchmark {
             for offset in [0, RUN] {
                 for i in 0..RUN {
                     let start = Instant::now();
-                    r.render(frame(i + offset), [1920, 1080], true);
+                    r.render(frame(i + offset), &crate::shapes::STUDY, [1920, 1080], true);
                     assert_eq!(r.samples, 1, "moving spotlight retained old samples");
                     r.gpu
                         .device
@@ -74,7 +74,7 @@ impl Benchmark {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
-        let id = r.render(frame(self.index), [1920, 1080], true);
+        let id = r.render(frame(self.index), &crate::shapes::STUDY, [1920, 1080], true);
         let pixels = ui.ctx().pixels_per_point();
         let rect =
             egui::Rect::from_center_size(ui.max_rect().center(), egui::vec2(1920., 1080.) / pixels);

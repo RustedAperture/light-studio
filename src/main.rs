@@ -1,10 +1,12 @@
 mod benchmark;
+mod editor;
 mod mask;
 mod obj;
 mod pose_ui;
 mod renderer;
 mod rig;
 mod scene;
+mod shapes;
 use eframe::egui::{self, Color32, RichText, vec2};
 use renderer::Renderer;
 use scene::{Figure, Scene};
@@ -12,6 +14,7 @@ const GOLD: Color32 = Color32::from_rgb(255, 191, 104);
 struct App {
     r: Renderer,
     s: Scene,
+    editors: [editor::Editor; 2],
     mask_name: String,
     error: String,
     capture: Option<String>,
@@ -73,6 +76,7 @@ fn main() -> eframe::Result {
                 }
             }
             let mut app = App {
+                editors: [editor::Editor::default(), editor::Editor::study()],
                 r,
                 s,
                 capture,
@@ -126,7 +130,8 @@ impl App {
             );
             ui.selectable_value(&mut self.s.is_study, true, " Colour study ");
         });
-        if !self.r.models.is_empty() {
+        ui.checkbox(&mut self.s.is_figure_visible, "Mannequin");
+        if self.s.is_figure_visible && !self.r.models.is_empty() {
             ui.horizontal(|ui| {
                 for (name, model) in &self.r.models {
                     ui.selectable_value(&mut self.s.figure, *model, name);
@@ -136,9 +141,12 @@ impl App {
         for error in &self.r.import_errors {
             ui.colored_label(GOLD, error);
         }
-        if let Some(rig) = self.r.rigs.get_mut(&self.s.figure) {
+        if self.s.is_figure_visible
+            && let Some(rig) = self.r.rigs.get_mut(&self.s.figure)
+        {
             rig.controls(ui);
         }
+        self.editors[self.s.is_study as usize].controls(ui);
         ui.checkbox(&mut self.s.is_optical, "Mirror + glass");
         ui.separator();
         ui.strong("Light intensity");
@@ -172,6 +180,7 @@ impl App {
             if let Some(rig) = self.r.rigs.get_mut(&self.s.figure) {
                 rig.reset_pose();
             }
+            self.editors = [editor::Editor::default(), editor::Editor::study()];
             self.s = Scene {
                 figure: self.s.figure,
                 ..Default::default()
@@ -231,6 +240,9 @@ impl eframe::App for App {
                 let view =
                     egui::Rect::from_center_size(rect.center(), vec2(rect.width().min(2.4 * h), h));
                 let pos = |s: Scene| view.center() + vec2(s.x, s.y - 0.5) * h;
+                let image_slot = ui.painter().add(egui::Shape::Noop);
+                let editor = &mut self.editors[self.s.is_study as usize];
+                let mut moving = editor.overlay(ui, view);
                 let handle = ui
                     .interact(
                         egui::Rect::from_center_size(pos(self.s), vec2(44., 44.)),
@@ -238,21 +250,25 @@ impl eframe::App for App {
                         egui::Sense::drag(),
                     )
                     .on_hover_cursor(egui::CursorIcon::Grab);
-                let mut moving = handle.dragged();
+                moving |= handle.dragged();
                 if handle.dragged() {
                     let delta = handle.drag_delta() / h.max(1.);
                     self.s.drag_spot(delta.x, delta.y);
                 }
-                let image_slot = ui.painter().add(egui::Shape::Noop);
-                if let Some(rig) = self.r.rigs.get_mut(&self.s.figure) {
+                if self.s.is_figure_visible
+                    && let Some(rig) = self.r.rigs.get_mut(&self.s.figure)
+                {
                     moving |= rig.overlay(ui, view);
                     moving |= rig.editing && ctx.dragged_id().is_some();
                 }
                 let size = view.size() * ctx.pixels_per_point();
                 let size = size / (size.x / 3840.).max(size.y / 2160.).max(1.);
-                let id = self
-                    .r
-                    .render(self.s, [size.x as u32, size.y as u32], moving);
+                let id = self.r.render(
+                    self.s,
+                    editor.shapes(),
+                    [size.x as u32, size.y as u32],
+                    moving,
+                );
                 let p = ui.painter();
                 p.set(
                     image_slot,
