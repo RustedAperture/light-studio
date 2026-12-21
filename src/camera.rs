@@ -53,13 +53,20 @@ impl Camera {
             2. * (self.fov.to_radians() * 0.5).tan()
         }
     }
-    pub fn uniforms(self, is_greyscale: bool) -> [f32; 16] {
+    pub fn uniforms(self, is_greyscale: bool, ao: f32, backdrop_scale: f32) -> [f32; 16] {
+        // Orthographic rays are parallel. Project the backdrop with the saved
+        // perspective field of view so it stays independent of world zoom.
+        let backdrop_scale = if self.is_ortho {
+            backdrop_scale * self.height / (2. * (self.fov.to_radians() * 0.5).tan())
+        } else {
+            backdrop_scale
+        };
         let mut result = [0.; 16];
         for (dst, src) in result.as_chunks_mut::<4>().0.iter_mut().zip([
             self.position.extend(self.is_ortho as u8 as f32),
             self.forward().extend(is_greyscale as u8 as f32),
-            (self.right() * self.span()).extend(0.),
-            (self.up() * self.span()).extend(0.),
+            (self.right() * self.span()).extend(ao),
+            (self.up() * self.span()).extend(backdrop_scale),
         ]) {
             dst.copy_from_slice(&src.to_array());
         }
@@ -392,6 +399,22 @@ impl Navigation {
 mod tests {
     use super::*;
     use egui::{Context, Event, Modifiers, PointerButton, RawInput, pos2};
+    #[test]
+    fn backdrop_uses_the_same_angular_scale_across_camera_modes() {
+        let camera = Camera::default();
+        let reference = camera.uniforms(false, 0., 1.);
+        for (is_ortho, height) in [(false, 3.), (true, 1.), (true, 6.)] {
+            let c = Camera {
+                is_ortho,
+                height,
+                ..camera
+            };
+            let data = c.uniforms(false, 2., 0.5);
+            assert_eq!(data[11], 2.);
+            assert!((data[13] / data[15] - 2. * reference[13]).abs() < 1e-5);
+        }
+    }
+
     #[test]
     fn projected_points_match_pick_rays_and_drag() {
         let view = Rect::from_min_size(pos2(180., 54.), vec2(900., 660.));

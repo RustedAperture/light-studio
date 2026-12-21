@@ -184,14 +184,20 @@ impl LightEditor {
         let lights = &mut scene.lighting;
         ui.spacing_mut().item_spacing = vec2(6., 7.);
         ui.spacing_mut().slider_width = 79.;
+        slider(ui, "AO intensity", &mut lights.ao_intensity, 0.0..=4.0, "");
+        ui.small("Adds contact shading to ambient light.");
+        ui.separator();
+        ui.strong("Lights");
         ui.horizontal(|ui| {
-            ui.strong("Lights");
             ui.add_enabled_ui(lights.lamps.len() < MAX_LAMPS, |ui| {
                 if ui.button("+ Spot").clicked() {
                     self.add(lights, Lamp::spot());
                 }
                 if ui.button("+ Area").clicked() {
                     self.add(lights, Lamp::area());
+                }
+                if ui.button("+ Point").clicked() {
+                    self.add(lights, Lamp::point());
                 }
             });
         });
@@ -205,6 +211,7 @@ impl LightEditor {
             let kind = match lamp.emitter {
                 Emitter::Spot { .. } => "Spot",
                 Emitter::Area { .. } => "Area",
+                Emitter::Point => "Point",
             };
             row(
                 ui,
@@ -260,65 +267,67 @@ impl LightEditor {
                 ui.separator();
                 ui.strong("Position");
                 coordinates(ui, &mut lamp.position);
-                ui.horizontal(|ui| {
-                    ui.strong("Aim target");
-                    if ui.button("Reset aim").clicked() {
-                        lamp.follow = None;
-                        lamp.target = Vec3::Y;
-                    }
-                });
-                let label = |target| match target {
-                    None => "Manual point".to_owned(),
-                    Some(AimTarget::Mannequin(i)) => {
-                        format!("{} · {}", i + 1, scene.figures[i].model)
-                    }
-                    Some(AimTarget::Shape { is_study, index }) => {
-                        let suffix = if is_study == scene.is_study {
-                            ""
-                        } else {
-                            " · other stage"
-                        };
-                        format!(
-                            "{:?} {}{suffix}",
-                            stages[is_study as usize][index].kind,
-                            index + 1
-                        )
-                    }
-                };
-                egui::ComboBox::from_id_salt("light_target")
-                    .width(203.)
-                    .selected_text(label(lamp.follow))
-                    .show_ui(ui, |ui| {
-                        let mut option = |target| {
-                            ui.selectable_value(&mut lamp.follow, target, label(target));
-                        };
-                        option(None);
-                        for (i, f) in scene.figures.iter().enumerate() {
-                            if scene.is_figure_visible && f.is_visible {
-                                option(Some(AimTarget::Mannequin(i)));
-                            }
-                        }
-                        let is_study = scene.is_study;
-                        for index in 0..stages[is_study as usize].len() {
-                            option(Some(AimTarget::Shape { is_study, index }));
+                if !matches!(lamp.emitter, Emitter::Point) {
+                    ui.horizontal(|ui| {
+                        ui.strong("Aim target");
+                        if ui.button("Reset aim").clicked() {
+                            lamp.follow = None;
+                            lamp.target = Vec3::Y;
                         }
                     });
-                if let Some(center) = lamp
-                    .follow
-                    .and_then(|target| target.center(&scene.figures, stages))
-                {
-                    lamp.target = center;
+                    let label = |target| match target {
+                        None => "Manual point".to_owned(),
+                        Some(AimTarget::Mannequin(i)) => {
+                            format!("{} · {}", i + 1, scene.figures[i].model)
+                        }
+                        Some(AimTarget::Shape { is_study, index }) => {
+                            let suffix = if is_study == scene.is_study {
+                                ""
+                            } else {
+                                " · other stage"
+                            };
+                            format!(
+                                "{:?} {}{suffix}",
+                                stages[is_study as usize][index].kind,
+                                index + 1
+                            )
+                        }
+                    };
+                    egui::ComboBox::from_id_salt("light_target")
+                        .width(203.)
+                        .selected_text(label(lamp.follow))
+                        .show_ui(ui, |ui| {
+                            let mut option = |target| {
+                                ui.selectable_value(&mut lamp.follow, target, label(target));
+                            };
+                            option(None);
+                            for (i, f) in scene.figures.iter().enumerate() {
+                                if scene.is_figure_visible && f.is_visible {
+                                    option(Some(AimTarget::Mannequin(i)));
+                                }
+                            }
+                            let is_study = scene.is_study;
+                            for index in 0..stages[is_study as usize].len() {
+                                option(Some(AimTarget::Shape { is_study, index }));
+                            }
+                        });
+                    if let Some(center) = lamp
+                        .follow
+                        .and_then(|target| target.center(&scene.figures, stages))
+                    {
+                        lamp.target = center;
+                    }
+                    let aim = lamp.target;
+                    coordinates(ui, &mut lamp.target);
+                    if lamp.target != aim {
+                        lamp.follow = None;
+                    }
+                    ui.checkbox(&mut self.is_aiming, "Show aim handle");
+                    if lamp.position.distance(lamp.target) < 0.001 {
+                        ui.colored_label(GOLD, "Move the target away from the light.");
+                    }
+                    self.orbit_controls(ui, lamp);
                 }
-                let aim = lamp.target;
-                coordinates(ui, &mut lamp.target);
-                if lamp.target != aim {
-                    lamp.follow = None;
-                }
-                ui.checkbox(&mut self.is_aiming, "Show aim handle");
-                if lamp.position.distance(lamp.target) < 0.001 {
-                    ui.colored_label(GOLD, "Move the target away from the light.");
-                }
-                self.orbit_controls(ui, lamp);
                 ui.separator();
                 ui.checkbox(&mut lamp.is_source_visible, "Show source")
                     .on_hover_text(
@@ -326,6 +335,10 @@ impl LightEditor {
                     );
                 slider(ui, "Sharpness", &mut lamp.sharpness, 0.0..=1., "");
                 match &mut lamp.emitter {
+                    Emitter::Point => {
+                        slider(ui, "Source radius", &mut lamp.radius, 0.0..=1., "");
+                        ui.small("Emits in all directions. Sharpness concentrates the glow at the centre for harder shadows.");
+                    }
                     Emitter::Area {
                         size,
                         roll,
@@ -458,6 +471,10 @@ impl LightEditor {
                 }
                 let fill = Color32::from_black_alpha(160);
                 match lamp.emitter {
+                    Emitter::Point => {
+                        painter.circle(pos, 15., fill, (1.8, color));
+                        painter.circle_stroke(pos, 19., (1., color));
+                    }
                     Emitter::Spot { .. } => {
                         painter.circle(pos, 15., fill, (1.8, color));
                     }
@@ -482,6 +499,7 @@ impl LightEditor {
             if *tab == Tab::Lighting
                 && is_selected
                 && self.is_aiming
+                && !matches!(lamp.emitter, Emitter::Point)
                 && let Some((pos, scale)) = camera.project(view, lamp.target)
             {
                 if let Some((start, _)) = center {

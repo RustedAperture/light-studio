@@ -15,7 +15,7 @@ use std::{
     path::Path,
 };
 
-const VERSION: u32 = 9;
+const VERSION: u32 = 10;
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const BODY_CREDITS: &str = "BodyChan - BodyKun Posable Drawing Figures, supplied as CC0 1.0 https://creativecommons.org/publicdomain/zero/1.0/ . Converted to a T-pose and mapped to Light Study pose controls.";
 
@@ -119,6 +119,12 @@ impl Project {
             || !self.scene.figure_position.is_finite()
             || self.scene.static_materials.iter().any(|m| !m.is_valid())
             || !self.scene.floor.is_valid()
+            || !self
+                .scene
+                .floor_size
+                .to_array()
+                .iter()
+                .all(|x| crate::scene::FLOOR_RANGE.contains(x))
             || !self.scene.base_mesh.is_valid()
         {
             return Err("Invalid surface material.".into());
@@ -171,6 +177,8 @@ impl Project {
                     .all(|v| (0.0..=1.).contains(&v))
         };
         if !l.environment.is_valid()
+            || !(0.0..=4.).contains(&l.ao_intensity)
+            || !(0.25..=3.).contains(&l.backdrop_scale)
             || self.scene.depth > 8
             || !self.scene.samples.is_power_of_two()
             || self.scene.samples > (1 << crate::scene::MAX_SAMPLE_POWER)
@@ -186,6 +194,7 @@ impl Project {
         }
         for lamp in &l.lamps {
             let ok = match &lamp.emitter {
+                Emitter::Point => lamp.follow.is_none(),
                 Emitter::Area {
                     size,
                     roll,
@@ -224,7 +233,7 @@ impl Project {
                 })
                 || !ok
             {
-                return Err("Invalid spotlight or area light.".into());
+                return Err("Invalid local light.".into());
             }
         }
         Ok(())
@@ -365,10 +374,15 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("Portrait.lightstudy");
         let mut project = example();
+        project.scene.is_floor_finite = true;
+        project.scene.floor_size = vec2(3.4, 2.5);
         project.scene.floor = Material::new([0.8, 0.05, 0.05]);
         project.scene.figure_position = vec3(0.2, 0.1, -0.3);
         project.scene.camera.orbit_point = Some(vec3(0.2, 1.55, -0.5));
         project.active_model = Some("CG Male".into());
+        project.scene.lighting.ao_intensity = 2.4;
+        project.scene.lighting.backdrop_scale = 0.65;
+        project.scene.lighting.lamps.push(Lamp::point());
         project.scene.lighting.lamps[0].radius = 0.34;
         project.scene.lighting.lamps[0].follow = Some(crate::lighting::AimTarget::Shape {
             is_study: true,
@@ -442,13 +456,15 @@ mod tests {
         let mut value = serde_json::to_value(example()).unwrap();
         value["version"] = 1.into();
         let scene = value["scene"].as_object_mut().unwrap();
-        scene["lighting"]
-            .as_object_mut()
-            .unwrap()
-            .remove("environment");
+        let lights = scene["lighting"].as_object_mut().unwrap();
+        for key in ["environment", "ao_intensity", "backdrop_scale"] {
+            lights.remove(key);
+        }
         scene.remove("samples");
         scene.remove("caustic_size");
         scene.remove("floor");
+        scene.remove("is_floor_finite");
+        scene.remove("floor_size");
         scene.remove("base_mesh");
         value["rigs"]["BodyChan"]
             .as_object_mut()
@@ -464,6 +480,10 @@ mod tests {
             Material::new([0.5, 0.2, 0.1])
         );
         assert!(restored.scene.lighting.environment.current().is_none());
+        assert_eq!(restored.scene.lighting.ao_intensity, 0.);
+        assert_eq!(restored.scene.lighting.backdrop_scale, 1.);
+        assert!(!restored.scene.is_floor_finite);
+        assert_eq!(restored.scene.floor_size, vec2(4., 4.));
         assert_eq!(restored.scene.samples, 128);
         assert_eq!(restored.scene.caustic_size, 12);
         assert_eq!(restored.scene.floor.record(), [0.46, 0.48, 0.52, 1.]);
@@ -518,6 +538,7 @@ mod tests {
             ("/scene/samples", serde_json::json!(0)),
             ("/scene/samples", serde_json::json!(127)),
             ("/scene/samples", serde_json::json!(8192)),
+            ("/scene/floor_size", serde_json::json!([1., 0.])),
             ("/scene/floor/scatter_depth", serde_json::json!(-0.5)),
             ("/scene/floor/light_absorption", serde_json::json!(1.1)),
             ("/scene/floor/under_colour", serde_json::json!([1, -1, 0])),
@@ -525,6 +546,8 @@ mod tests {
                 "/scene/lighting/lamps/0/follow",
                 serde_json::json!({"Mannequin": 999}),
             ),
+            ("/scene/lighting/ao_intensity", serde_json::json!(4.1)),
+            ("/scene/lighting/backdrop_scale", serde_json::json!(0)),
             ("/scene/lighting/lamps/0/sharpness", serde_json::json!(1.1)),
             (
                 "/scene/lighting/lamps/1/emitter/Area/ring_width",

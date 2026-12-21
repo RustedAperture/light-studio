@@ -84,6 +84,10 @@ pub struct Scene {
     pub static_materials: [Material; 2],
     #[serde(default = "Material::original_floor")]
     pub floor: Material,
+    #[serde(default)]
+    pub is_floor_finite: bool,
+    #[serde(default = "default_floor_size")]
+    pub floor_size: glam::Vec2,
     #[serde(default = "Material::original_figure")]
     pub base_mesh: Material,
     pub camera: crate::camera::Camera,
@@ -100,6 +104,10 @@ pub struct Scene {
     pub samples: u32,
     pub depth: u32,
 }
+pub const FLOOR_RANGE: std::ops::RangeInclusive<f32> = 0.1..=100.;
+fn default_floor_size() -> glam::Vec2 {
+    glam::Vec2::splat(4.)
+}
 fn static_materials() -> [Material; 2] {
     [Material::FIGURE; 2]
 }
@@ -107,6 +115,8 @@ impl Default for Scene {
     fn default() -> Self {
         Self {
             floor: Material::FLOOR,
+            is_floor_finite: false,
+            floor_size: default_floor_size(),
             static_materials: static_materials(),
             figure_position: glam::Vec3::ZERO,
             base_mesh: Material::FIGURE,

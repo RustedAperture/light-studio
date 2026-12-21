@@ -89,7 +89,8 @@ impl Files {
 
 impl App {
     pub fn sky_controls(&mut self, ui: &mut egui::Ui) {
-        let environment = &mut self.s.lighting.environment;
+        let lighting = &mut self.s.lighting;
+        let environment = &mut lighting.environment;
         ui.strong("Skybox");
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut environment.sky, Sky::Studio, "Studio");
@@ -101,6 +102,19 @@ impl App {
         if environment.sky != Sky::Studio {
             ui.label("Rotation");
             ui.add(egui::Slider::new(&mut environment.rotation, -180.0..=180.).suffix("°"));
+            ui.horizontal(|ui| {
+                ui.label("Backdrop scale");
+                if ui.button("Reset").clicked() {
+                    lighting.backdrop_scale = 1.;
+                }
+            });
+            ui.add(
+                egui::Slider::new(&mut lighting.backdrop_scale, 0.25..=3.)
+                    .logarithmic(true)
+                    .fixed_decimals(2)
+                    .suffix("×"),
+            );
+            ui.small("Lower for a smaller backdrop. Reflections and lighting stay fixed.");
         }
         if ui.button("Import HDR / EXR…").clicked() {
             self.files.browse_image(Import::Sky);
@@ -138,6 +152,7 @@ impl App {
                     e.image = Some(image);
                     e.sky = Sky::Imported;
                     e.rotation = 0.;
+                    self.s.lighting.backdrop_scale = 1.;
                     self.lights.select_sky();
                     self.tab = crate::Tab::Lighting;
                 }

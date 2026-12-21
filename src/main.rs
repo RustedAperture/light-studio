@@ -321,6 +321,24 @@ impl App {
             ui.selectable_value(&mut self.s.is_study, false, " Studio ");
             ui.selectable_value(&mut self.s.is_study, true, " Colour study ");
         });
+        ui.checkbox(&mut self.s.is_floor_finite, "Limit floor size");
+        if self.s.is_floor_finite {
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6., 6.);
+                ui.spacing_mut().slider_width = 88.;
+                for (i, label) in ["Width X", "Depth Z"].into_iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(label);
+                        ui.add(
+                            egui::Slider::new(&mut self.s.floor_size[i], scene::FLOOR_RANGE)
+                                .logarithmic(true)
+                                .fixed_decimals(2),
+                        );
+                    });
+                }
+                ui.small("Centred at the origin. Ground collision stays at Y = 0.");
+            });
+        }
         self.figure_controls(ui);
         if let Some(index) = self.editors[self.s.is_study as usize].controls(ui) {
             self.s.lighting.target_removed(lighting::AimTarget::Shape {

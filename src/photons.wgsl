@@ -77,7 +77,7 @@ fn photons(@builtin(global_invocation_id) id:vec3u){
         var spread=select(1.-sqrt(max(0.,1.-radius*radius/(dist*dist))),2.,dist<=radius);
         // All contributing rays lie in both cones. Sample the smaller one.
         let beam=1.-select(sqrt(beam_edge(lamp).x),inverseSqrt(1.+lamp.position.w*lamp.position.w),lamp.position.w>0.);
-        if beam<spread{
+        if lamp.position.w>=0. && beam<spread{
             axis=lamp.axis.xyz;
             spread=beam;
         }
@@ -85,8 +85,14 @@ fn photons(@builtin(global_invocation_id) id:vec3u){
         let c=1.-spread*random();
         ray=normalize(axis*c+sqrt(max(0.,1.-c*c))*(cos(phi)*u+sin(phi)*cross(axis,u)));
         let forward=dot(ray,lamp.axis.xyz);
-        if forward<=0.{return;}
-        let factor=lamp_factor(lamp,choice-1u,origin,ray,forward);
+        if lamp.position.w>=0. && forward<=0.{return;}
+        var factor=lamp_factor(lamp,choice-1u,origin,ray,forward);
+        if lamp.position.w<0. && lamp.power.w>0.{
+            // Uniform surface sampling covers four projected disc areas.
+            let mu=dot((origin-lamp.position.xyz)/lamp.power.w,ray);
+            if mu<=0.{return;}
+            factor=4.*mu*point_profile(lamp,mu);
+        }
         power=lamp.power.rgb*(factor*6.283185*spread);
     }
     if all(power==vec3f(0.)){return;}

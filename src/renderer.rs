@@ -1,7 +1,8 @@
 use crate::lighting::{LAMP_FLOATS, MASK_PIXELS, MAX_LAMPS};
 const FIGURE_START: usize = 44 + MAX_LAMPS * LAMP_FLOATS;
 const LAYER_START: usize = FIGURE_START + 12 * crate::scene::MAX_FIGURES;
-const UNIFORM_FLOATS: usize = LAYER_START + 12 * (crate::scene::MAX_FIGURES + 1);
+const FLOOR_BOUNDS: usize = LAYER_START + 12 * (crate::scene::MAX_FIGURES + 1);
+const UNIFORM_FLOATS: usize = FLOOR_BOUNDS + 4;
 const SHAPE_BYTES: u64 = std::mem::size_of::<[[f32; 4]; 8]>() as u64;
 use crate::scene::{Figure, Scene};
 use crate::shapes::Shape;
@@ -578,7 +579,11 @@ impl Renderer {
             shapes.len() as f32,
             count as f32,
         ]);
-        data[8..24].copy_from_slice(&s.camera.uniforms(s.is_greyscale));
+        data[8..24].copy_from_slice(&s.camera.uniforms(
+            s.is_greyscale,
+            lights.ao_intensity,
+            lights.backdrop_scale,
+        ));
         data[24..28].copy_from_slice(
             &lights
                 .sun
@@ -592,7 +597,10 @@ impl Renderer {
         data[36..40].copy_from_slice(&s.floor.record());
         data[40] = s.floor.kind();
         data[41] = s.floor.ior;
-        data[UNIFORM_FLOATS - 12..].copy_from_slice(s.floor.layers().as_flattened());
+        data[FLOOR_BOUNDS - 12..FLOOR_BOUNDS].copy_from_slice(s.floor.layers().as_flattened());
+        if s.is_floor_finite {
+            data[FLOOR_BOUNDS..FLOOR_BOUNDS + 2].copy_from_slice(&(s.floor_size * 0.5).to_array());
+        }
         let rays = if moving { 32768u32 } else { 131072 };
         if size_units > 0 {
             data[35] = grid_width(size_units) as f32;

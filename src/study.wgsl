@@ -12,11 +12,11 @@ struct Layers {
 struct Settings {
     lamp_count:f32, depth: f32, sample_id: f32, pose: f32,
     optics: f32, demo_ior: f32, count:f32, figure_count:f32,
-    camera:vec4f, forward:vec4f, right:vec4f, up:vec4f,
+    camera:vec4f, forward:vec4f, right:vec3f, ao:f32, up:vec3f, backdrop_scale:f32,
     sun:vec4f, sun_direction:vec3f, sky_turn:f32, sky:vec3f, grid_width:f32,
     floor_surface:vec4f, finishes:vec4f,
     lamps:array<Lamp,8>, figures:array<Figure,8>,
-    figure_layers:array<Layers,8>, floor_layer:Layers,
+    figure_layers:array<Layers,8>, floor_layer:Layers, floor_half:vec2f,
 }
 @group(0) @binding(0) var<uniform> cfg: Settings;
 @group(0) @binding(1) var output: texture_storage_2d<rgba8unorm,write>;
@@ -148,7 +148,13 @@ fn primitive(shape:Primitive){
 fn trace(origin:vec3f,dir:vec3f)->Hit{
     o=origin;d=dir;object_id=0u;
     hit=Hit(1000.,vec3f(0),vec4f(0),0u,1.,0.);
-    if d.y<0. && o.y>0.{object_id=1u;hit=Hit(-o.y/d.y,vec3f(0,1,0),cfg.floor_surface,select(u32(cfg.finishes.x),3u,cfg.finishes.x==2.),cfg.finishes.y,0.);}
+    if d.y<0. && o.y>0.{
+        let t=-o.y/d.y;
+        if cfg.floor_half.x==0. || all(abs(o.xz+t*d.xz)<=cfg.floor_half){
+            object_id=1u;
+            hit=Hit(t,vec3f(0,1,0),cfg.floor_surface,select(u32(cfg.finishes.x),3u,cfg.finishes.x==2.),cfg.finishes.y,0.);
+        }
+    }
     if pictures[0]==0u && d.z<0. && o.z> -1.7{
         let t=(-1.7-o.z)/d.z;
         if t<hit.t{object_id=0u;hit=Hit(t,vec3f(0,0,1),vec4f(.32,.36,.42,1),0u,1.,0.);}
@@ -356,8 +362,17 @@ fn response(surface:vec4f,n:vec3f,v:vec3f,l:vec3f,kind:u32,eta:f32,strength:f32)
     return vec3f(select(f,2.*f/(1.+f),kind==3u)*spec*strength);
 }
 
+// A spherical emitter is brightest along its surface normal. The
+// normalisation keeps its integrated power fixed as sharpness changes.
+fn point_profile(lamp:Lamp,cosine:f32)->f32{
+    if lamp.sharpness==0.{return 1.;}
+    let k=16.*lamp.sharpness*lamp.sharpness;
+    return (1.+.5*k)*pow(clamp(cosine,0.,1.),k);
+}
+
 fn sample_lamp(lamp:Lamp)->vec3f{
         var source=lamp.position.xyz;
+        if lamp.position.w<0.{return source+lamp.power.w*sphere_direction();}
         let area=lamp.position.w==0.;
         if area {
             // Uniform emitter samples keep total power fixed as the panel changes size.
@@ -410,6 +425,28 @@ fn beam_edge(lamp:Lamp)->vec2f{
 // For narrow beams the cone footprint can be much smaller than the
 // panel. Sample the smaller domain and correct for its relative area.
 fn direct_sample(lamp:Lamp,p:vec3f)->vec4f{
+    if lamp.position.w<0.{
+        let r=lamp.power.w;
+        let delta=lamp.position.xyz-p;
+        let dist=length(delta);
+        if r==0.{return vec4f(lamp.position.xyz,1.);}
+        if dist<=r{return vec4f(lamp.position.xyz,dist*dist/(r*r));}
+        // Sample only the sphere's visible solid angle. Cancel the distance
+        // term used by the common direct-light estimator at the sampled hit.
+        let axis=delta/dist;
+        let tangent=normalize(cross(axis,select(vec3f(0,0,1),vec3f(1,0,0),abs(axis.z)>.99)));
+        let phi=random()*6.283185;
+        let radial=tangent*cos(phi)+cross(axis,tangent)*sin(phi);
+        let ratio=r/dist;
+        let edge=sqrt(max(0.,1.-ratio*ratio));
+        let u=random()/(1.+edge);
+        let c=1.-u*ratio*ratio;
+        let b=sqrt(u*(1.+c));
+        let mu=sqrt(max(0.,1.-b*b));
+        let t=dist*c-r*mu;
+        let dir=axis*c+radial*(ratio*b);
+        return vec4f(p+t*dir,point_profile(lamp,mu)*2.*t*t/((1.+edge)*dist*dist));
+    }
     if lamp.position.w==0. && lamp.sharpness>0.{
         let height=dot(p-lamp.position.xyz,lamp.axis.xyz);
         let cutoff=max(beam_edge(lamp).x,1e-9);
@@ -427,6 +464,7 @@ fn direct_sample(lamp:Lamp,p:vec3f)->vec4f{
 // Cosine-weighted power is uniform in cos²(theta). Normalise the
 // narrowed cone so sharper beams redistribute the same panel power.
 fn lamp_factor(lamp:Lamp,i:u32,source:vec3f,ray:vec3f,forward:f32)->f32{
+    if lamp.position.w<0.{return 1.;}
     if lamp.position.w>0.{return spot_factor(lamp,i,ray,forward);}
     let edge=beam_edge(lamp);
     var beam=forward;
@@ -436,13 +474,29 @@ fn lamp_factor(lamp:Lamp,i:u32,source:vec3f,ray:vec3f,forward:f32)->f32{
     return beam*panel_profile(lamp,source);
 }
 
-// Sources are emissive on the front only. They never obstruct shadow rays.
+// Panels and spots emit on the front only. Sources never obstruct shadow rays.
 fn source_hit(origin:vec3f,ray:vec3f,limit:f32,is_primary:bool)->vec4f{
     var nearest=vec4f(0.,0.,0.,limit);
     for(var i=0u;i<u32(cfg.lamp_count);i++){
         let lamp=cfg.lamps[i];
+        if (is_primary && lamp.show_source==0.) || all(lamp.power.rgb==vec3f(0.)){continue;}
+        if lamp.position.w<0.{
+            let r=lamp.power.w;
+            if r<=0.{continue;}
+            let delta=lamp.position.xyz-origin;
+            let perpendicular=cross(delta,ray);
+            let chord2=r*r-dot(perpendicular,perpendicular);
+            if chord2<=0.{continue;}
+            let chord=sqrt(chord2);
+            let t=dot(delta,ray)-chord;
+            if t>.0001 && t<select(nearest.w,limit,is_primary){
+                let emission=lamp.power.rgb*point_profile(lamp,chord/r)/(r*r);
+                nearest=vec4f(select(emission,nearest.rgb+emission,is_primary),min(nearest.w,t));
+            }
+            continue;
+        }
         let forward=dot(-ray,lamp.axis.xyz);
-        if (is_primary && lamp.show_source==0.) || forward<=1e-5 || all(lamp.power.rgb==vec3f(0.)){continue;}
+        if forward<=1e-5{continue;}
         let t=dot(origin-lamp.position.xyz,lamp.axis.xyz)/forward;
         if t<=.0001 || t>=select(nearest.w,limit,is_primary){continue;}
         let p=origin+t*ray;
@@ -506,7 +560,7 @@ fn lighting(p:vec3f,n:vec3f,view:vec3f,h:Hit,eta:f32,strength:f32)->vec3f{
         let dir=d*inverseSqrt(r2);
         let cosine=dot(n,dir);
         let forward=dot(-dir,lamp.axis.xyz);
-        if cosine<=0. || forward<=0.{continue;}
+        if cosine<=0. || (lamp.position.w>=0. && forward<=0.){continue;}
         let factor=source.w*lamp_factor(lamp,i,source.xyz,-dir,forward);
         if factor>0.{
             l+=lamp.power.rgb*factor*cosine/r2*visibility(p,dir,sqrt(r2),true)*h.surface.rgb;
@@ -574,7 +628,11 @@ fn sheet_point(id:u32,p:vec3f,depth:f32)->vec3f{
     let radius=depth*sqrt(-2.*log(max(1.-random(),1e-6)));
     let phi=6.283185*random();
     let offset=radius*vec2f(cos(phi),sin(phi));
-    if id==1u{return p+vec3f(offset.x,0.,offset.y);}
+    if id==1u{
+        var q=p.xz+offset;
+        if cfg.floor_half.x>0.{q=clamp(q,-cfg.floor_half,cfg.floor_half);}
+        return vec3f(q.x,0.,q.y);
+    }
     let sheet=shapes[id-2u];
     let u=sheet.u.xyz;
     let v=sheet.v.xyz;
@@ -584,7 +642,36 @@ fn sheet_point(id:u32,p:vec3f,depth:f32)->vec3f{
     return sheet.center+coord.x*u+coord.y*v;
 }
 
-fn radiance(start:vec3f,dir:vec3f)->vec3f{
+// Approximate the forward component missed by diffuse exit sampling.
+// Trace from inside the surface to measure thickness, then check blockers
+// between the exit and the actual emitter. Sheets use a virtual thickness.
+fn backlight(p:vec3f,ray:vec3f,id:u32,sheet:bool,depth:f32,colour:vec3f)->vec3f{
+    let forward=normalize(ray+.025*sphere_direction());
+    let lamp=source_hit(p,forward,1000.,false);
+    if lamp.w>=1000.{return vec3f(0.);}
+    var thickness=.01;
+    var start=.0005;
+    if !sheet{
+        let exit_hit=trace(p+start*forward,forward);
+        if object_id!=id || exit_hit.t>=lamp.w{return vec3f(0.);}
+        thickness=start+exit_hit.t;
+        start=thickness+.0005;
+    }
+    let transmission=exp(-thickness/depth);
+    if transmission<.00001{return vec3f(0.);}
+    let visible=visibility(p+start*forward,forward,lamp.w-start,false);
+    let tint=absorption(log_tint(colour),thickness*3.);
+    return lamp.rgb*visible*tint*transmission;
+}
+
+fn ambient_shading(p:vec3f,n:vec3f)->f32{
+    let blocker=trace(p,normalize(n+sphere_direction()));
+    if blocker.t>=.4{return 1.;}
+    let opacity=1.-layers(object_id,blocker).translucency;
+    return exp(-cfg.ao*opacity*(1.-smoothstep(0.,.4,blocker.t)));
+}
+
+fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
     var origin=start;var ray=dir;
     var light=vec3f(0);var weight=vec3f(1);
     var diffuse=0.;
@@ -600,17 +687,17 @@ fn radiance(start:vec3f,dir:vec3f)->vec3f{
                 if i!=0u{break;}
             }
         }
-        if h.t>=1000.{light+=weight*environment(ray);break;}
+        if h.t>=1000.{light+=weight*environment(select(ray,backdrop,i==0u));break;}
         if any(media.current.rgb!=vec3f(0.)){weight*=absorption(media.current.rgb,h.t);}
         var p=origin+h.t*ray;
         let entering=dot(h.n,ray)<0.;
         var outward=select(-h.n,h.n,entering);
         let id=object_id;
-        if id==1u && i==0u && pictures[0]!=0u {
+        if id==1u && i==0u && pictures[0]!=0u && cfg.floor_half.x==0. {
             // Blend the distant floor into the panorama beyond all caustic grids.
             let horizon=smoothstep(18.,60.,length(p.xz));
             if horizon>0.{
-                light+=weight*horizon*environment(ray);
+                light+=weight*horizon*environment(backdrop);
                 weight*=1.-horizon;
             }
         }
@@ -655,6 +742,11 @@ fn radiance(start:vec3f,dir:vec3f)->vec3f{
             let depth=layer.depth;
             var travel=0.;
             let sheet=id==1u || (id>=2u && id<2u+u32(cfg.count) && shapes[id-2u].kind==3.);
+            if diffuse==0. && cfg.lamp_count>0. {
+                let glow=backlight(p,ray,id,sheet,depth,h.surface.rgb);
+                light+=weight*layer.under*glow;
+                object_id=id;
+            }
             if !sheet {
                 var q=p-.0005*outward;
                 var inside=refract(ray,outward,1./h.ior);
@@ -719,6 +811,7 @@ fn radiance(start:vec3f,dir:vec3f)->vec3f{
         // Preserve the first HDR texture under sky fill. Repeated bounces
         // between bright planes must not compound values above one.
         weight*=select(min(h.surface.rgb,vec3f(1.)),h.surface.rgb,diffuse==0.);
+        if cfg.ao>0. && diffuse==0.{weight*=ambient_shading(origin,outward);}
         ray=normalize(outward+sphere_direction());
         if diffuse>=cfg.depth{
             light+=weight*environment(ray)*visibility(origin,ray,1000.,false);
@@ -737,7 +830,8 @@ fn main(@builtin(global_invocation_id) id:vec3u){
     let uv=(vec2f(id.xy)+vec2f(random(),random())-.5*vec2f(size))/f32(size.y);
     let shift=uv.x*cfg.right.xyz-uv.y*cfg.up.xyz;
     let ray=normalize(cfg.forward.xyz+(1.-cfg.camera.w)*shift);
-    var c=radiance(cfg.camera.xyz+cfg.camera.w*shift,ray);
+    let backdrop=normalize(cfg.forward.xyz+shift/cfg.backdrop_scale);
+    var c=radiance(cfg.camera.xyz+cfg.camera.w*shift,ray,backdrop);
     // A single non-finite path must never contaminate later samples.
     var previous=vec4f(0.);
     if cfg.sample_id>0.{previous=history[index];}

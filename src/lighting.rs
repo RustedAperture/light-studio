@@ -92,6 +92,7 @@ impl Stencil {
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Emitter {
+    Point,
     Spot {
         spread: f32,
         stencil: Option<Stencil>,
@@ -199,6 +200,14 @@ impl Lamp {
         }
     }
 
+    pub fn point() -> Self {
+        Self {
+            emitter: Emitter::Point,
+            position: vec3(0.9, 1.35, 0.75),
+            ..Self::spot()
+        }
+    }
+
     pub fn area() -> Self {
         Self {
             follow: None,
@@ -221,11 +230,14 @@ impl Lamp {
     pub fn stencil(&self) -> Option<&Stencil> {
         match &self.emitter {
             Emitter::Spot { stencil, .. } => stencil.as_ref(),
-            Emitter::Area { .. } => None,
+            Emitter::Area { .. } | Emitter::Point => None,
         }
     }
 
     fn axis(&self) -> Vec3 {
+        if matches!(self.emitter, Emitter::Point) {
+            return Vec3::NEG_Z;
+        }
         (self.target - self.position)
             .try_normalize()
             .unwrap_or(Vec3::NEG_Z)
@@ -255,6 +267,8 @@ impl Lamp {
         let spread = match self.emitter {
             Emitter::Spot { spread, .. } => (spread.to_radians() * 0.5).tan(),
             Emitter::Area { .. } => 0.,
+            // The shader reserves zero for panels and positive cone slopes for spots.
+            Emitter::Point => -1.,
         };
         let mut data = [0.; LAMP_FLOATS];
         data[0..4].copy_from_slice(&self.position.extend(spread).to_array());
@@ -292,6 +306,10 @@ impl Lamp {
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Lighting {
+    #[serde(default)]
+    pub ao_intensity: f32,
+    #[serde(default = "default_backdrop_scale")]
+    pub backdrop_scale: f32,
     pub sun: Source,
     pub sky: Source,
     #[serde(default)]
@@ -302,9 +320,15 @@ pub struct Lighting {
     pub lamps: Vec<Lamp>,
 }
 
+fn default_backdrop_scale() -> f32 {
+    1.
+}
+
 impl Default for Lighting {
     fn default() -> Self {
         Self {
+            ao_intensity: 0.,
+            backdrop_scale: default_backdrop_scale(),
             sun: Source::new(0.55, 5900.),
             sky: Source::new(0.22, 6500.),
             environment: crate::picture::Environment {
@@ -459,6 +483,20 @@ mod tests {
             } else {
                 assert_eq!(&record[20..24], &[0.; 4]);
             }
+        }
+    }
+
+    #[test]
+    fn point_emission_is_isotropic_even_at_zero_radius() {
+        let mut light = Lamp::point();
+        for radius in [0., 0.15] {
+            light.radius = radius;
+            let data = light.record();
+            assert!(data[3] < 0.);
+            assert_eq!(data[7], radius);
+            assert_eq!(&data[4..7], &(6. * light.source.emission()).to_array());
+            light.target += Vec3::X;
+            assert_eq!(light.record(), data);
         }
     }
 
