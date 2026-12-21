@@ -85,7 +85,7 @@ impl Rig {
                 i += 2;
             }
         }
-        let shoulders = Shoulders::new(&mut records, elbow.y);
+        let shoulders = Shoulders::new(&mut records, elbow.y, female);
         Self {
             shoulders,
             pivots,
@@ -223,13 +223,14 @@ fn skin(p: Vec3, j: &[Vec3; N], female: bool) -> (usize, f32) {
 
 // Diffuse along connected faces so a narrow armpit gap cannot pull the ribs into the arm.
 struct Shoulders {
+    is_female: bool,
     vertices: Vec<usize>,
     corners: Vec<(usize, usize)>,
     edges: Vec<(usize, usize)>,
     faces: Vec<[usize; 3]>,
 }
 impl Shoulders {
-    fn new(records: &mut [Record], elbow_y: f32) -> Self {
+    fn new(records: &mut [Record], elbow_y: f32, is_female: bool) -> Self {
         let mut vertices = Vec::new();
         let mut faces = Vec::new();
         let mut indices = std::collections::HashMap::new();
@@ -283,6 +284,7 @@ impl Shoulders {
             records[k][3] += (weights[id] - records[k][3]) * strength;
         }
         Self {
+            is_female,
             vertices,
             corners,
             edges,
@@ -299,14 +301,24 @@ impl Shoulders {
             let (mut point, n) = bone.deform(p, Vec3::from_slice(&rest[k + 1]), rest[k + 1][3]);
             let lift = bone.clavicle.angle_between(Quat::IDENTITY);
             let delta = p - bone.pivot;
-            let cap = blend(delta.x * bone.pivot.x.signum(), 0.018, 0.063)
+            let side = bone.pivot.x.signum();
+            let cap = blend(delta.x * side, 0.018, 0.063)
                 * blend(delta.y, -0.123, 0.09)
                 * blend(-delta.y, -0.062, 0.04);
             let w = rest[k + 1][3];
             let pit = blend(-delta.y, 0.115, 0.07) * 4. * w * (1. - w);
-            point += bone.parent.transform_vector3(Vec3::Y)
-                * lift.min(0.25)
-                * (0.14 * cap + 0.255 * pit);
+            let inset = if self.is_female { 0.11 } else { 0.235 };
+            let top = if self.is_female {
+                blend(p.x.abs(), 0.143, 0.058) * blend(delta.y, -0.006, 0.07)
+            } else {
+                0.
+            };
+            let offset = vec3(
+                -side * inset * pit,
+                0.14 * cap + 0.255 * pit - 0.10 * top,
+                0.,
+            );
+            point += bone.parent.transform_vector3(offset) * lift.min(0.25);
             points.push(point);
             normals.push(n);
             let strength = blend(p.x.abs() / bone.pivot.x.abs(), 0.72, 0.27)
