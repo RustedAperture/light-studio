@@ -4,7 +4,7 @@ A desktop lighting reference for 2D artists. Pose a mannequin and study how the 
 
 - [ ] Start in **Studio** or choose **Colour study** for a red block and white sphere.
 - [ ] Add objects, move them by dragging and use the colour swatch to study reflected light.
-- [ ] Drag the gold handle to move the spotlight. Drop a black-and-white PNG onto the window to mask only that light.
+- [ ] Open **Lighting** to aim a light, soften its shadows or add a stencil.
 - [ ] Toggle **Mirror + glass** and change diffuse bounces from 0 to 8. Zero keeps reflection and refraction.
 
 ## Stage objects
@@ -15,6 +15,17 @@ A desktop lighting reference for 2D artists. Pose a mannequin and study how the 
 - Use the colour swatch to edit the matte surface. **Deselect** hides the arrows.
 - **Undo** and **Redo** cover object edits, including a whole drag. Studio and Colour study keep separate objects and histories. Lights and the mannequin are shared.
 - Changes last until **Reset scene** or exit. Shapes stay aligned with the world axes.
+
+## Lighting
+
+- Start with **Sun**, **Sky** and **Spot 1**. Click a light’s name to edit intensity and colour temperature (2,000–12,000 K). The checkbox switches it off and keeps its settings.
+- Set the sun’s azimuth around the stage, elevation above the horizon and softness in degrees. Zero softness makes sharp shadows. Sky provides independent fill.
+- Add up to eight local lights in any combination of **+ Spot** and **+ Area**. Drag a numbered circle or rectangle to move it parallel to the camera. Type or drag the X, Y and Z fields for precise placement.
+- Turn on **Show aim handle** and drag the crosshair, or change the aim target coordinates. **Reset aim** points back to the centre of the figure’s starting position.
+- Set the spot’s full cone angle with **Spread**. For area lights, change the panel width, height and roll. Larger panels soften shadows while keeping total power constant.
+- Select a spot and drop a PNG onto the window. Black blocks its beam and white transmits it. Adjust the stencil’s offset, scale and rotation. Uncheck **Stencil** to bypass it or drop another image to replace it. Each spotlight has its own mask.
+
+Intensity uses relative units. Colour temperature approximates blackbody colour. The area panels emit from one side and their outlines are viewport guides. Light settings and masks last until scene reset or exit.
 
 ## Frame a reference
 
@@ -41,9 +52,9 @@ Only installed local mannequins appear in the picker. If neither is installed, t
 
 Capture mode opens the posed study with optics enabled, saves the window after 128 samples and exits. Add `--mask path.png` to include a mask. Black blocks light and white transmits it. Masks are resampled to 256 × 256 using luminance.
 
-The spotlight moves on a fixed vertical plane and stays aimed at the centre of the stage. Dragging uses half resolution per axis and one diffuse bounce unless disabled. Releasing returns to the selected depth and refines up to 128 samples at viewport resolution capped at 3840 × 2160.
+Dragging uses half resolution per axis and one diffuse bounce unless disabled. Releasing returns to the selected depth and refines up to 128 samples at viewport resolution capped at 3840 × 2160.
 
-The sun and spot cast hard shadows. Glass refracts viewing rays but blocks direct shadow rays. The prototype does not simulate focused light through glass. Live samples can be noisy.
+Spotlights cast hard shadows. Glass refracts viewing rays but blocks direct shadow rays. The prototype does not simulate focused light through glass. Live samples can be noisy.
 
 ## Local mannequins
 
@@ -94,12 +105,12 @@ blender -b --factory-startup --disable-autoexec /path/to/BaseMeshRig.blend --pyt
 
 ## Local measurement
 
-Linux Wayland, RX 9070 XT, Mesa 26.3.2 RADV, Vulkan compute. The driver emitted a non-conformance warning. The benchmark moves a striped spotlight over the same pose for 30 warm-up and 180 measured frames per configuration. The BaseMesh run used a 960 × 540 preview scaled to a 1920 × 1080 rectangle. The 1249 × 1368 window clipped its sides, so these timings cover partial presentation.
+Linux Wayland, RX 9070 XT, Mesa 26.3.2 RADV, Vulkan compute. The driver emitted a non-conformance warning. The benchmark moves a striped spotlight over the same pose for 30 warm-up and 180 measured frames per configuration. The BaseMesh run used a 960 × 540 preview scaled to a 1920 × 1080 rectangle inside a 2523 × 1368 window. The scene used the default sun and sky with one masked spotlight.
 
 | Scene | Mean compute including submit and wait | Mean window interval | Window p95 | Window FPS |
 | --- | ---: | ---: | ---: | ---: |
-| Matte | 1.184 ms | 4.166 ms | 4.279 ms | 240.0 |
-| Mirror and glass | 1.138 ms | 4.168 ms | 4.333 ms | 239.9 |
+| Matte | 1.168 ms | 4.166 ms | 4.191 ms | 240.1 |
+| Mirror and glass | 1.147 ms | 4.168 ms | 4.338 ms | 239.9 |
 
 Window timing measures application frame intervals during scripted movement. Compute timing excludes presentation. Windows, the RTX 3070 hardware comparison and entry-level GPUs remain untested.
 

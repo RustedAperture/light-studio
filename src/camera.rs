@@ -90,14 +90,6 @@ impl Camera {
             v.normalized()
         }
     }
-    pub fn light_plane(self, view: Rect, pos: Pos2) -> Option<Vec3> {
-        let (o, d) = self.ray(view, pos);
-        if d.z.abs() < 0.01 {
-            return None;
-        }
-        let t = (1.5 - o.z) / d.z;
-        (t > 0.).then_some(o + d * t)
-    }
     fn fly(&mut self, look: Vec2, keys: Vec3, dt: f32) {
         self.yaw += look.x * 0.003;
         self.pitch = (self.pitch - look.y * 0.003).clamp(-1.56, 1.56);
@@ -163,7 +155,7 @@ impl Navigation {
         moving
     }
 
-    pub fn controls(&mut self, ui: &mut Ui, camera: &mut Camera, is_greyscale: &mut bool) {
+    pub fn controls(&mut self, ui: &mut Ui, camera: &mut Camera) {
         ui.horizontal(|ui| {
             ui.strong("Camera");
             ui.checkbox(&mut self.is_locked, "Lock");
@@ -198,10 +190,6 @@ impl Navigation {
                             .text("FOV"),
                     );
                 }
-            });
-            ui.horizontal(|ui| {
-                ui.checkbox(is_greyscale, "Greyscale");
-                ui.checkbox(&mut self.is_clean, "Hide guides");
             });
             ui.collapsing("Saved views", |ui| {
                 ui.horizontal(|ui| {
@@ -249,7 +237,7 @@ mod tests {
     use super::*;
     use egui::{Context, Event, Modifiers, PointerButton, RawInput, pos2};
     #[test]
-    fn projected_points_match_pick_rays_and_light_plane() {
+    fn projected_points_match_pick_rays_and_drag() {
         let view = Rect::from_min_size(pos2(180., 54.), vec2(900., 660.));
         for is_ortho in [false, true] {
             let c = Camera {
@@ -262,7 +250,8 @@ mod tests {
             };
             let light = vec3(0.5, 1.8, 1.5);
             let (pixel, scale) = c.project(view, light).unwrap();
-            assert!(c.light_plane(view, pixel).unwrap().distance(light) < 1e-5);
+            let (eye, ray) = c.ray(view, pixel);
+            assert!((light - eye).cross(ray).length() < 1e-5);
             let drag = vec2(43., -17.);
             let (moved, _) = c.project(view, light + c.drag(drag, scale)).unwrap();
             assert!(moved.distance(pixel + drag) < 0.001);

@@ -1,0 +1,260 @@
+use glam::{Vec2, Vec3, vec3};
+use std::sync::Arc;
+
+pub const MAX_LAMPS: usize = 8;
+pub const LAMP_FLOATS: usize = 24;
+pub const MASK_PIXELS: usize = 256 * 256;
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Source {
+    pub is_enabled: bool,
+    pub intensity: f32,
+    pub kelvin: f32,
+}
+
+impl Source {
+    fn new(intensity: f32, kelvin: f32) -> Self {
+        Self {
+            is_enabled: true,
+            intensity,
+            kelvin,
+        }
+    }
+
+    pub fn tint(self) -> Vec3 {
+        // Approximate blackbody colours in linear RGB, with a neutral daylight white point.
+        const RAMP: [Vec3; 11] = [
+            vec3(1., 0.14, 0.008),
+            vec3(1., 0.42, 0.16),
+            vec3(1., 0.65, 0.38),
+            vec3(1., 0.81, 0.64),
+            vec3(1., 0.94, 0.88),
+            vec3(0.90, 0.92, 1.),
+            vec3(0.77, 0.84, 1.),
+            vec3(0.68, 0.78, 1.),
+            vec3(0.61, 0.73, 1.),
+            vec3(0.56, 0.69, 1.),
+            vec3(0.52, 0.66, 1.),
+        ];
+        let x = (self.kelvin / 1000. - 2.).clamp(0., 10.);
+        let i = (x as usize).min(RAMP.len() - 2);
+        RAMP[i].lerp(RAMP[i + 1], x - i as f32)
+    }
+
+    pub fn emission(self) -> Vec3 {
+        if self.is_enabled {
+            self.tint() * self.intensity
+        } else {
+            Vec3::ZERO
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Stencil {
+    pub name: String,
+    pub pixels: Arc<[f32]>,
+    pub is_enabled: bool,
+    pub offset: Vec2,
+    pub scale: f32,
+    pub angle: f32,
+}
+
+impl Stencil {
+    pub fn new(name: String, pixels: Vec<f32>) -> Self {
+        assert_eq!(pixels.len(), MASK_PIXELS);
+        Self {
+            name,
+            pixels: pixels.into(),
+            is_enabled: true,
+            offset: Vec2::ZERO,
+            scale: 1.,
+            angle: 0.,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub enum Emitter {
+    Spot {
+        spread: f32,
+        stencil: Option<Stencil>,
+    },
+    Area {
+        size: Vec2,
+        roll: f32,
+    },
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Lamp {
+    pub source: Source,
+    pub position: Vec3,
+    pub target: Vec3,
+    pub emitter: Emitter,
+}
+
+impl Lamp {
+    pub fn spot() -> Self {
+        Self {
+            source: Source::new(1., 4300.),
+            position: vec3(0.70525, 1.959, 1.5),
+            target: Vec3::Y,
+            emitter: Emitter::Spot {
+                spread: 74.,
+                stencil: None,
+            },
+        }
+    }
+
+    pub fn area() -> Self {
+        Self {
+            source: Source::new(1., 5600.),
+            position: vec3(-1.2, 2., 1.),
+            target: Vec3::Y,
+            emitter: Emitter::Area {
+                size: Vec2::new(1., 0.75),
+                roll: 0.,
+            },
+        }
+    }
+
+    pub fn stencil(&self) -> Option<&Stencil> {
+        match &self.emitter {
+            Emitter::Spot { stencil, .. } => stencil.as_ref(),
+            Emitter::Area { .. } => None,
+        }
+    }
+
+    fn axis(&self) -> Vec3 {
+        (self.target - self.position)
+            .try_normalize()
+            .unwrap_or(Vec3::NEG_Z)
+    }
+
+    pub fn panel_axes(&self) -> (Vec3, Vec3) {
+        let axis = self.axis();
+        let right = axis.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::X);
+        let up = right.cross(axis);
+        if let Emitter::Area { size, roll } = self.emitter {
+            let (s, c) = roll.to_radians().sin_cos();
+            ((right * c + up * s) * size.x, (up * c - right * s) * size.y)
+        } else {
+            (right, up)
+        }
+    }
+
+    pub fn record(&self) -> [f32; LAMP_FLOATS] {
+        let (right, up) = self.panel_axes();
+        let spread = match self.emitter {
+            Emitter::Spot { spread, .. } => (spread.to_radians() * 0.5).tan(),
+            Emitter::Area { .. } => 0.,
+        };
+        let mut data = [0.; LAMP_FLOATS];
+        data[0..4].copy_from_slice(&self.position.extend(spread).to_array());
+        data[4..7].copy_from_slice(&(6. * self.source.emission()).to_array());
+        data[8..11].copy_from_slice(&self.axis().to_array());
+        data[12..15].copy_from_slice(&right.to_array());
+        data[16..19].copy_from_slice(&up.to_array());
+        if let Some(mask) = self.stencil().filter(|m| m.is_enabled) {
+            let (s, c) = mask.angle.to_radians().sin_cos();
+            data[20..24].copy_from_slice(&[
+                mask.offset.x,
+                mask.offset.y,
+                c / mask.scale,
+                s / mask.scale,
+            ]);
+        }
+        data
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Lighting {
+    pub sun: Source,
+    pub sky: Source,
+    pub azimuth: f32,
+    pub elevation: f32,
+    pub softness: f32,
+    pub lamps: Vec<Lamp>,
+}
+
+impl Default for Lighting {
+    fn default() -> Self {
+        Self {
+            sun: Source::new(0.55, 5900.),
+            sky: Source::new(0.16, 8700.),
+            azimuth: -60.,
+            elevation: 46.,
+            softness: 0.27,
+            lamps: vec![Lamp::spot()],
+        }
+    }
+}
+
+impl Lighting {
+    pub fn sun_direction(&self) -> Vec3 {
+        let (x, z) = self.azimuth.to_radians().sin_cos();
+        let (y, h) = self.elevation.to_radians().sin_cos();
+        vec3(x * h, y, z * h)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn light_and_stencil_switches_preserve_the_projection() {
+        let mut lamp = Lamp::spot();
+        let mut mask = Stencil::new("window".into(), vec![1.; MASK_PIXELS]);
+        mask.offset = Vec2::new(0.25, -0.1);
+        mask.scale = 0.5;
+        mask.angle = 90.;
+        lamp.emitter = Emitter::Spot {
+            spread: 90.,
+            stencil: Some(mask),
+        };
+        let initial = lamp.record();
+        assert!((initial[3] - 1.).abs() < 1e-6);
+        assert_eq!(&initial[20..22], &[0.25, -0.1]);
+        assert!((initial[23] - 2.).abs() < 1e-6);
+        lamp.source.is_enabled = false;
+        assert_eq!(&lamp.record()[4..7], &[0.; 3]);
+        lamp.source.is_enabled = true;
+        for is_enabled in [false, true] {
+            if let Emitter::Spot {
+                stencil: Some(s), ..
+            } = &mut lamp.emitter
+            {
+                s.is_enabled = is_enabled;
+            }
+            let record = lamp.record();
+            assert_eq!(&record[..20], &initial[..20]);
+            if is_enabled {
+                assert_eq!(record, initial);
+            } else {
+                assert_eq!(&record[20..], &[0.; 4]);
+            }
+        }
+    }
+
+    #[test]
+    fn vertical_lamps_have_an_orthogonal_frame_after_roll() {
+        for target in [Vec3::ZERO, Vec3::Y, Vec3::NEG_Y] {
+            let mut lamp = Lamp::area();
+            lamp.position = Vec3::ZERO;
+            lamp.target = target;
+            lamp.emitter = Emitter::Area {
+                size: Vec2::new(2., 0.75),
+                roll: 37.,
+            };
+            let data = lamp.record();
+            let normal = Vec3::from_slice(&data[8..]);
+            let u = Vec3::from_slice(&data[12..]);
+            let v = Vec3::from_slice(&data[16..]);
+            assert!((u.length() - 2.).abs() < 1e-5 && (v.length() - 0.75).abs() < 1e-5);
+            assert!(v.cross(u).normalize().distance(normal) < 1e-5);
+        }
+    }
+}

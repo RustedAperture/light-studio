@@ -1,8 +1,13 @@
+struct Lamp {
+    position:vec4f, power:vec4f, axis:vec4f,
+    horizontal:vec4f, vertical:vec4f, stencil:vec4f,
+}
 struct Settings {
-    light: vec2f, sun: f32, sky: f32,
-    spot: f32, depth: f32, sample_id: f32, pose: f32,
+    lamp_count:f32, depth: f32, sample_id: f32, pose: f32,
     optics: f32, mesh_root: f32, count:f32, show_figure:f32,
     camera:vec4f, forward:vec4f, right:vec4f, up:vec4f,
+    sun:vec4f, sun_direction:vec4f, sky:vec4f,
+    lamps:array<Lamp,8>,
 }
 @group(0) @binding(0) var<uniform> cfg: Settings;
 @group(0) @binding(1) var output: texture_storage_2d<rgba8unorm,write>;
@@ -132,21 +137,55 @@ fn trace(origin:vec3f,dir:vec3f)->Hit{
     if cfg.show_figure>0.{base_mesh();}
     return hit;
 }
+fn sunlight()->vec3f{
+    let axis=cfg.sun_direction.xyz;
+    if cfg.sun.w==0.{return axis;}
+    let u=normalize(cross(axis,select(vec3f(0,0,1),vec3f(1,0,0),abs(axis.z)>.99)));
+    let v=cross(axis,u);
+    let r=sqrt(random())*cfg.sun.w;
+    let angle=6.283185*random();
+    return normalize(axis+r*(cos(angle)*u+sin(angle)*v));
+}
+fn spot_factor(lamp:Lamp,i:u32,ray:vec3f,forward:f32)->f32{
+    let p=vec2f(dot(ray,lamp.horizontal.xyz),dot(ray,lamp.vertical.xyz))/(forward*lamp.position.w);
+    let cone=1.-smoothstep(.78,1.,length(p));
+    let m=lamp.stencil;
+    if cone<=0. || all(m.zw==vec2f(0.)){return cone;}
+    let delta=p*.5-m.xy;
+    let uv=vec2f(dot(delta,m.zw),dot(delta,vec2f(m.w,-m.z)))+.5;
+    if any(uv<vec2f(0.)) || any(uv>=vec2f(1.)){return 0.;}
+    let ij=vec2u(uv*256.);
+    return cone*mask[i*65536u+ij.y*256u+ij.x];
+}
 fn lighting(p:vec3f,n:vec3f)->vec3f{
     var l=vec3f(0.);
-    let sun=normalize(vec3f(-.84,1,.48));
-    if cfg.sun>0. && dot(n,sun)>0. && trace(p,sun).t>=1000.{
-        l+=cfg.sun*dot(n,sun)*vec3f(1,.94,.85);
+    if any(cfg.sun.rgb>vec3f(0.)){
+        let sun=sunlight();
+        if dot(n,sun)>0. && trace(p,sun).t>=1000.{
+            l+=cfg.sun.rgb*dot(n,sun);
+        }
     }
-    let lamp=vec3f(cfg.light.x*2.275,1.14+(.5-cfg.light.y)*2.275,1.5);
-    let ray=normalize(p-lamp);
-    let axis=normalize(vec3f(0,1,0)-lamp);
-    let right=normalize(cross(axis,vec3f(0,1,0)));
-    let uv=vec2f(dot(ray,right),-dot(ray,cross(right,axis)))/(1.5*dot(ray,axis))+.5;
-    let cone=1.-smoothstep(.39,.5,length(uv-.5));
-    if cfg.spot>0. && cone>0. && dot(ray,axis)>0. && dot(n,-ray)>0. && trace(p,-ray).t>=distance(lamp,p){
-        let ij=vec2u(uv*256.);
-        l+=vec3f(1,.72,.46)*cfg.spot*6.*mask[ij.y*256u+ij.x]*cone*dot(n,-ray)/dot(p-lamp,p-lamp);
+    for(var i=0u;i<u32(cfg.lamp_count);i++){
+        let lamp=cfg.lamps[i];
+        if all(lamp.power.rgb==vec3f(0.)){continue;}
+        var source=lamp.position.xyz;
+        let area=lamp.position.w==0.;
+        if area {
+            // Uniform emitter samples keep total power fixed as the panel changes size.
+            source+=(random()-.5)*lamp.horizontal.xyz+(random()-.5)*lamp.vertical.xyz;
+        }
+        let d=source-p;
+        let r2=dot(d,d);
+        if r2<1e-8{continue;}
+        let dir=d*inverseSqrt(r2);
+        let cosine=dot(n,dir);
+        let forward=dot(-dir,lamp.axis.xyz);
+        if cosine<=0. || forward<=0.{continue;}
+        var factor=forward;
+        if !area {factor=spot_factor(lamp,i,-dir,forward);}
+        if factor>0. && trace(p,dir).t>=sqrt(r2){
+            l+=lamp.power.rgb*factor*cosine/r2;
+        }
     }
     return l;
 }
@@ -156,7 +195,7 @@ fn radiance(start:vec3f,dir:vec3f)->vec3f{
     var diffuse=0.;
     for(var i=0;i<18;i++){
         let h=trace(origin,ray);
-        if h.t>=1000.{light+=weight*cfg.sky*vec3f(.68,.82,1.);break;}
+        if h.t>=1000.{light+=weight*cfg.sky.rgb;break;}
         let p=origin+h.t*ray;
         weight*=h.color;
         if h.kind>0u{
@@ -177,7 +216,7 @@ fn radiance(start:vec3f,dir:vec3f)->vec3f{
         let r=sqrt(1.-z*z);
         ray=normalize(h.n+vec3f(r*cos(phi),r*sin(phi),z));
         if diffuse>=cfg.depth{
-            if trace(origin,ray).t>=1000.{light+=weight*cfg.sky*vec3f(.68,.82,1.);}
+            if trace(origin,ray).t>=1000.{light+=weight*cfg.sky.rgb;}
             break;
         }
         diffuse+=1.;

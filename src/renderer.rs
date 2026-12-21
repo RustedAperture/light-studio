@@ -1,3 +1,5 @@
+use crate::lighting::{LAMP_FLOATS, MASK_PIXELS, MAX_LAMPS};
+const UNIFORM_FLOATS: usize = 36 + MAX_LAMPS * LAMP_FLOATS;
 use crate::scene::{Figure, Scene};
 use crate::shapes::Shape;
 use eframe::{egui, egui_wgpu::RenderState, wgpu::*};
@@ -36,9 +38,12 @@ impl Renderer {
                 mapped_at_creation: false,
             })
         };
-        let params = buffer(112, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
+        let params = buffer(
+            (4 * UNIFORM_FLOATS) as u64,
+            BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+        );
         let mask = buffer(
-            256 * 256 * 4,
+            (4 * MASK_PIXELS * MAX_LAMPS) as u64,
             BufferUsages::STORAGE | BufferUsages::COPY_DST,
         );
         let mut data = include_bytes!("../assets/mannequin.bin").to_vec();
@@ -85,7 +90,7 @@ impl Renderer {
             },
         );
         let shapes = buffer(48 * 16, BufferUsages::STORAGE | BufferUsages::COPY_DST);
-        let mut r = Self {
+        Self {
             shapes,
             uploaded: Vec::new(),
             gpu,
@@ -99,15 +104,26 @@ impl Renderer {
             output: None,
             last: None,
             samples: 0,
-        };
-        r.mask(&vec![1.; 65536]);
-        r
+        }
     }
-    pub fn mask(&mut self, values: &[f32]) {
-        self.gpu
-            .queue
-            .write_buffer(&self.mask, 0, bytemuck::cast_slice(values));
-        self.last = None;
+    fn upload_masks(&self, s: &Scene) {
+        for (i, lamp) in s.lighting.lamps.iter().enumerate() {
+            let Some(mask) = lamp.stencil() else {
+                continue;
+            };
+            let prev = self
+                .last
+                .as_ref()
+                .and_then(|(s, _)| s.lighting.lamps.get(i))
+                .and_then(|l| l.stencil());
+            if prev.is_none_or(|old| !std::sync::Arc::ptr_eq(&old.pixels, &mask.pixels)) {
+                self.gpu.queue.write_buffer(
+                    &self.mask,
+                    (i * MASK_PIXELS * 4) as u64,
+                    bytemuck::cast_slice(&mask.pixels),
+                );
+            }
+        }
     }
     fn resize(&mut self, [width, height]: [u32; 2]) {
         let d = &self.gpu.device;
@@ -230,7 +246,7 @@ impl Renderer {
     }
     pub fn render(
         &mut self,
-        s: Scene,
+        s: &Scene,
         shapes: &[Shape],
         size: [u32; 2],
         moving: bool,
@@ -269,21 +285,23 @@ impl Renderer {
         if grow || self.output.as_ref().is_none_or(|o| o.2 != extent) {
             self.resize(extent);
         }
-        if self.last != Some((s, moving)) {
+        if self
+            .last
+            .as_ref()
+            .is_none_or(|(prev, was_moving)| prev != s || *was_moving != moving)
+        {
+            self.upload_masks(s);
             self.samples = 0;
-            self.last = Some((s, moving));
+            self.last = Some((s.clone(), moving));
         }
         let (group, id, [w, h], _) = self.output.as_ref().unwrap();
         if self.samples >= 128 {
             return *id;
         }
-        let mut data = [0.; 28];
-        data[..12].copy_from_slice(&[
-            s.x,
-            s.y,
-            s.sun,
-            s.sky,
-            s.spot,
+        let mut data = [0.; UNIFORM_FLOATS];
+        let lights = &s.lighting;
+        data[..8].copy_from_slice(&[
+            lights.lamps.len() as f32,
             depth as f32,
             self.samples as f32,
             s.is_study as u8 as f32,
@@ -296,7 +314,24 @@ impl Renderer {
             shapes.len() as f32,
             s.is_figure_visible as u8 as f32,
         ]);
-        data[12..].copy_from_slice(&s.camera.uniforms(s.is_greyscale));
+        data[8..24].copy_from_slice(&s.camera.uniforms(s.is_greyscale));
+        data[24..28].copy_from_slice(
+            &lights
+                .sun
+                .emission()
+                .extend(lights.softness.to_radians().tan())
+                .to_array(),
+        );
+        data[28..31].copy_from_slice(&lights.sun_direction().to_array());
+        data[32..35].copy_from_slice(&lights.sky.emission().to_array());
+        for (slot, lamp) in data[36..]
+            .as_chunks_mut::<LAMP_FLOATS>()
+            .0
+            .iter_mut()
+            .zip(&lights.lamps)
+        {
+            slot.copy_from_slice(&lamp.record());
+        }
         self.gpu
             .queue
             .write_buffer(&self.params, 0, bytemuck::cast_slice(&data));

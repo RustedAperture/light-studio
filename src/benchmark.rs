@@ -6,14 +6,18 @@ const WARMUP: usize = 30;
 const FRAMES: usize = 180;
 const RUN: usize = WARMUP + FRAMES;
 
-fn frame(index: usize) -> Scene {
+fn frame(index: usize, mask: &crate::lighting::Stencil) -> Scene {
     let mut s = Scene {
         is_study: true,
         is_optical: index >= RUN,
         ..Default::default()
     };
     let target = 0.45 * ((index % RUN) as f32 * std::f32::consts::TAU / 90.).cos();
-    s.drag_spot(target - s.x, 0.);
+    let lamp = &mut s.lighting.lamps[0];
+    lamp.position.x = target * 2.275;
+    if let crate::lighting::Emitter::Spot { stencil, .. } = &mut lamp.emitter {
+        *stencil = Some(mask.clone());
+    }
     s
 }
 
@@ -30,22 +34,32 @@ fn report(times: &mut [f64], is_optical: bool, mode: &str) {
 #[derive(Default)]
 pub struct Benchmark {
     index: usize,
+    mask: Option<crate::lighting::Stencil>,
     start: Option<Instant>,
     times: Vec<f64>,
 }
 impl Benchmark {
     pub fn show(&mut self, ui: &mut egui::Ui, r: &mut Renderer) {
+        let mask = self.mask.get_or_insert_with(|| {
+            crate::lighting::Stencil::new(
+                "Stripes".into(),
+                (0..65536).map(|i| ((i / 4096) % 2) as f32).collect(),
+            )
+        });
         if self.index == 0 {
             println!(
                 "{:?} / 1920x1080 target, 960x540 internal",
                 r.gpu.adapter.get_info()
             );
-            let mask: Vec<f32> = (0..65536).map(|i| ((i / 4096) % 2) as f32).collect();
-            r.mask(&mask);
             for offset in [0, RUN] {
                 for i in 0..RUN {
                     let start = Instant::now();
-                    r.render(frame(i + offset), &crate::shapes::STUDY, [1920, 1080], true);
+                    r.render(
+                        &frame(i + offset, mask),
+                        &crate::shapes::STUDY,
+                        [1920, 1080],
+                        true,
+                    );
                     assert_eq!(r.samples, 1, "moving spotlight retained old samples");
                     r.gpu
                         .device
@@ -74,7 +88,12 @@ impl Benchmark {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
-        let id = r.render(frame(self.index), &crate::shapes::STUDY, [1920, 1080], true);
+        let id = r.render(
+            &frame(self.index, mask),
+            &crate::shapes::STUDY,
+            [1920, 1080],
+            true,
+        );
         let pixels = ui.ctx().pixels_per_point();
         let rect =
             egui::Rect::from_center_size(ui.max_rect().center(), egui::vec2(1920., 1080.) / pixels);

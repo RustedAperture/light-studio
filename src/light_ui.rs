@@ -1,0 +1,396 @@
+use crate::{
+    GOLD,
+    camera::Camera,
+    lighting::{Emitter, Lamp, Lighting, MAX_LAMPS, Source, Stencil},
+};
+use eframe::egui::{self, Color32, Rect, Ui, vec2};
+use glam::Vec3;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Selection {
+    Sun,
+    Sky,
+    Lamp(usize),
+}
+
+pub struct LightEditor {
+    selected: Selection,
+    pub is_open: bool,
+    is_aiming: bool,
+    error: String,
+}
+
+impl Default for LightEditor {
+    fn default() -> Self {
+        Self {
+            selected: Selection::Lamp(0),
+            is_open: false,
+            is_aiming: false,
+            error: String::new(),
+        }
+    }
+}
+
+fn row(ui: &mut Ui, selected: &mut Selection, id: Selection, name: &str, source: &mut Source) {
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut source.is_enabled, "")
+            .on_hover_text("Switch light on or off");
+        let [r, g, b] = source.tint().sqrt().to_array().map(|c| (c * 255.) as u8);
+        let (rect, _) = ui.allocate_exact_size(vec2(14., 14.), egui::Sense::hover());
+        ui.painter()
+            .circle_filled(rect.center(), 6., Color32::from_rgb(r, g, b));
+        let button = egui::Button::selectable(*selected == id, name);
+        if ui.add_sized([95., 23.], button).clicked() {
+            *selected = id;
+        }
+        ui.small(format!("{:.0} K", source.kelvin));
+    });
+}
+
+fn slider(
+    ui: &mut Ui,
+    name: &str,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    suffix: &str,
+) {
+    ui.horizontal(|ui| {
+        ui.label(name);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add(
+                egui::Slider::new(value, range.clone())
+                    .suffix(suffix)
+                    .fixed_decimals(if suffix.is_empty() || *range.end() < 20. {
+                        2
+                    } else {
+                        0
+                    }),
+            );
+        });
+    });
+}
+
+fn coordinates(ui: &mut Ui, v: &mut Vec3) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.;
+        for (i, c) in ["X", "Y", "Z"].into_iter().enumerate() {
+            ui.add(
+                egui::DragValue::new(&mut v[i])
+                    .prefix(format!("{c} "))
+                    .speed(0.01)
+                    .fixed_decimals(2),
+            );
+        }
+    });
+}
+
+impl LightEditor {
+    fn select(&mut self, selection: Selection) {
+        if self.selected != selection {
+            self.selected = selection;
+            self.is_aiming = false;
+            self.error.clear();
+        }
+    }
+
+    pub fn load(&mut self, lights: &mut Lighting, path: &std::path::Path) {
+        self.is_open = true;
+        let Selection::Lamp(i) = self.selected else {
+            self.error = "Select a spotlight before dropping a PNG.".into();
+            return;
+        };
+        let Emitter::Spot { stencil, .. } = &mut lights.lamps[i].emitter else {
+            self.error = "Select a spotlight before dropping a PNG.".into();
+            return;
+        };
+        let mut values = Vec::new();
+        match std::fs::read(path)
+            .map_err(image::ImageError::IoError)
+            .and_then(|b| crate::mask::import(&mut values, b))
+        {
+            Ok(()) => {
+                let name = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into();
+                *stencil = Some(Stencil::new(name, values));
+                self.error.clear();
+            }
+            Err(_) => self.error = "Choose a valid PNG image.".into(),
+        }
+    }
+
+    fn add(&mut self, lights: &mut Lighting, mut lamp: Lamp) {
+        let i = lights.lamps.len();
+        if i >= MAX_LAMPS {
+            return;
+        }
+        let step = if lamp.position.x > 0. { -0.42 } else { 0.42 };
+        while lights
+            .lamps
+            .iter()
+            .any(|l| l.position.distance(lamp.position) < 0.15)
+        {
+            lamp.position.x += step;
+        }
+        lights.lamps.push(lamp);
+        self.select(Selection::Lamp(i));
+    }
+
+    pub fn controls(&mut self, ui: &mut Ui, lights: &mut Lighting) {
+        ui.spacing_mut().item_spacing = vec2(6., 7.);
+        ui.spacing_mut().slider_width = 79.;
+        ui.horizontal(|ui| {
+            ui.strong("Lights");
+            ui.add_enabled_ui(lights.lamps.len() < MAX_LAMPS, |ui| {
+                if ui.button("+ Spot").clicked() {
+                    self.add(lights, Lamp::spot());
+                }
+                if ui.button("+ Area").clicked() {
+                    self.add(lights, Lamp::area());
+                }
+            });
+        });
+        if lights.lamps.len() == MAX_LAMPS {
+            ui.small("8 local lights in use");
+        }
+        let mut selected = self.selected;
+        row(ui, &mut selected, Selection::Sun, "Sun", &mut lights.sun);
+        row(ui, &mut selected, Selection::Sky, "Sky", &mut lights.sky);
+        for (i, lamp) in lights.lamps.iter_mut().enumerate() {
+            let kind = match lamp.emitter {
+                Emitter::Spot { .. } => "Spot",
+                Emitter::Area { .. } => "Area",
+            };
+            row(
+                ui,
+                &mut selected,
+                Selection::Lamp(i),
+                &format!("{kind} {}", i + 1),
+                &mut lamp.source,
+            );
+        }
+        self.select(selected);
+        ui.separator();
+        if !self.error.is_empty() {
+            ui.colored_label(GOLD, &self.error);
+        }
+        let source = match self.selected {
+            Selection::Sun => &mut lights.sun,
+            Selection::Sky => &mut lights.sky,
+            Selection::Lamp(i) => &mut lights.lamps[i].source,
+        };
+        slider(ui, "Intensity", &mut source.intensity, 0.0..=5.0, "");
+        slider(ui, "Colour", &mut source.kelvin, 2000.0..=12000.0, " K");
+        match self.selected {
+            Selection::Sun => {
+                slider(ui, "Azimuth", &mut lights.azimuth, -180.0..=180.0, "°");
+                slider(ui, "Elevation", &mut lights.elevation, 0.0..=90.0, "°");
+                slider(ui, "Softness", &mut lights.softness, 0.0..=15.0, "°");
+                ui.small("A larger sun softens shadow edges.");
+            }
+            Selection::Sky => {
+                ui.small("Soft fill from all directions, blocked by the scene.");
+            }
+            Selection::Lamp(i) => {
+                let lamp = &mut lights.lamps[i];
+                ui.separator();
+                ui.strong("Position");
+                coordinates(ui, &mut lamp.position);
+                ui.horizontal(|ui| {
+                    ui.strong("Aim target");
+                    if ui.button("Reset aim").clicked() {
+                        lamp.target = Vec3::Y;
+                    }
+                });
+                coordinates(ui, &mut lamp.target);
+                ui.checkbox(&mut self.is_aiming, "Show aim handle");
+                if lamp.position.distance(lamp.target) < 0.001 {
+                    ui.colored_label(GOLD, "Move the target away from the light.");
+                }
+                match &mut lamp.emitter {
+                    Emitter::Area { size, roll } => {
+                        slider(ui, "Width", &mut size.x, 0.05..=5., "");
+                        slider(ui, "Height", &mut size.y, 0.05..=5., "");
+                        slider(ui, "Roll", roll, -180.0..=180.0, "°");
+                    }
+                    Emitter::Spot { spread, stencil } => {
+                        slider(ui, "Spread", spread, 5.0..=150.0, "°");
+                        ui.separator();
+                        if let Some(mask) = stencil {
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut mask.is_enabled, "Stencil");
+                                ui.add(egui::Label::new(&mask.name).truncate())
+                                    .on_hover_text(&mask.name);
+                            });
+                            slider(ui, "Left / right", &mut mask.offset.x, -1.0..=1.0, "");
+                            slider(ui, "Down / up", &mut mask.offset.y, -1.0..=1.0, "");
+                            slider(ui, "Scale", &mut mask.scale, 0.05..=4.0, "");
+                            slider(ui, "Rotate", &mut mask.angle, -180.0..=180.0, "°");
+                            if ui.button("Remove stencil").clicked() {
+                                *stencil = None;
+                            }
+                        } else {
+                            ui.strong("Stencil");
+                            ui.small("Drop a PNG onto the window. Black blocks light, white lets it through.");
+                        }
+                    }
+                }
+                ui.add_space(4.);
+                if ui.button("Remove light").clicked() {
+                    lights.lamps.remove(i);
+                    self.select(Selection::Sun);
+                }
+            }
+        }
+    }
+
+    pub fn overlay(
+        &mut self,
+        ui: &mut Ui,
+        view: Rect,
+        camera: Camera,
+        lights: &mut Lighting,
+    ) -> bool {
+        let painter = ui.painter().with_clip_rect(view);
+        let mut moving = false;
+        for (i, lamp) in lights.lamps.iter_mut().enumerate() {
+            let id = Selection::Lamp(i);
+            let is_selected = self.selected == id;
+            let color = if !lamp.source.is_enabled {
+                Color32::GRAY
+            } else if is_selected {
+                GOLD
+            } else {
+                Color32::WHITE
+            };
+            let center = camera.project(view, lamp.position);
+            if self.is_open && is_selected && matches!(lamp.emitter, Emitter::Area { .. }) {
+                let (u, v) = lamp.panel_axes();
+                let corners = [-u - v, u - v, u + v, -u + v]
+                    .map(|d| camera.project(view, lamp.position + d * 0.5));
+                if let [Some((a, _)), Some((b, _)), Some((c, _)), Some((d, _))] = corners {
+                    painter.add(egui::Shape::closed_line(
+                        vec![a, b, c, d],
+                        (1.5, color.gamma_multiply(0.8)),
+                    ));
+                }
+            }
+            if let Some((pos, scale)) = center {
+                let handle = ui
+                    .interact(
+                        Rect::from_center_size(pos, vec2(36., 36.)).intersect(view),
+                        ui.id().with(("lamp", i)),
+                        egui::Sense::click_and_drag(),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::Grab);
+                if handle.clicked() || handle.dragged() {
+                    self.is_open = true;
+                    self.select(id);
+                    if handle.dragged() {
+                        lamp.position += camera.drag(handle.drag_delta(), scale);
+                        moving = true;
+                    }
+                }
+                let fill = Color32::from_black_alpha(160);
+                match lamp.emitter {
+                    Emitter::Spot { .. } => {
+                        painter.circle(pos, 15., fill, (1.8, color));
+                    }
+                    Emitter::Area { .. } => {
+                        painter.rect(
+                            Rect::from_center_size(pos, vec2(34., 26.)),
+                            4.,
+                            fill,
+                            (1.8, color),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                }
+                painter.text(
+                    pos,
+                    egui::Align2::CENTER_CENTER,
+                    (i + 1).to_string(),
+                    egui::FontId::proportional(14.),
+                    color,
+                );
+            }
+            if self.is_open
+                && is_selected
+                && self.is_aiming
+                && let Some((pos, scale)) = camera.project(view, lamp.target)
+            {
+                if let Some((start, _)) = center {
+                    painter.line_segment([start, pos], (1., color.gamma_multiply(0.65)));
+                }
+                let handle = ui
+                    .interact(
+                        Rect::from_center_size(pos, vec2(32., 32.)).intersect(view),
+                        ui.id().with(("aim", i)),
+                        egui::Sense::drag(),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::Grab);
+                if handle.dragged() {
+                    lamp.target += camera.drag(handle.drag_delta(), scale);
+                    moving = true;
+                }
+                painter.circle_stroke(pos, 10., (2., color));
+                for d in [vec2(14., 0.), vec2(0., 14.)] {
+                    painter.line_segment([pos - d, pos + d], (1.5, color));
+                }
+            }
+        }
+        moving
+    }
+}
+
+#[test]
+fn dragging_the_second_lamp_and_its_aim_keeps_the_first_fixed() {
+    use egui::{Context, Event, Modifiers, PointerButton, Pos2, RawInput};
+    let ctx = Context::default();
+    let view = Rect::from_min_size(Pos2::ZERO, vec2(1200., 650.));
+    let camera = Camera::default();
+    let mut lights = Lighting::default();
+    let mut editor = LightEditor::default();
+    editor.add(&mut lights, Lamp::area());
+    let position = lights.lamps[1].position;
+    let target = lights.lamps[1].target;
+    editor.select(Selection::Sun);
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    for (is_aiming, point) in [(false, position), (true, target)] {
+        editor.is_aiming = is_aiming;
+        let p = camera.project(view, point).unwrap().0;
+        let q = p + vec2(40., -20.);
+        for event in [
+            Event::PointerMoved(p),
+            button(p, true),
+            Event::PointerMoved(q),
+            button(q, false),
+        ] {
+            let _ = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(view),
+                    events: vec![event],
+                    ..Default::default()
+                },
+                |ui| {
+                    editor.overlay(ui, view, camera, &mut lights);
+                },
+            );
+        }
+        assert!(editor.is_open && editor.selected == Selection::Lamp(1));
+        assert!(lights.lamps[0] == Lamp::spot());
+        let changed = if is_aiming {
+            lights.lamps[1].target
+        } else {
+            lights.lamps[1].position
+        };
+        assert!(camera.project(view, changed).unwrap().0.distance(q) < 0.01);
+    }
+}

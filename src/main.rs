@@ -1,6 +1,8 @@
 mod benchmark;
 mod camera;
 mod editor;
+mod light_ui;
+mod lighting;
 mod mask;
 mod obj;
 mod pose_ui;
@@ -18,8 +20,7 @@ struct App {
     nav: camera::Navigation,
     export_message: String,
     editors: [editor::Editor; 2],
-    mask_name: String,
-    error: String,
+    lights: light_ui::LightEditor,
     capture: Option<String>,
     bench: Option<benchmark::Benchmark>,
 }
@@ -86,44 +87,36 @@ fn main() -> eframe::Result {
                 s,
                 capture,
                 bench,
-                error: String::new(),
-                mask_name: String::new(),
+                lights: Default::default(),
             };
             if let Some(pair) = args.windows(2).find(|w| w[0] == "--mask") {
-                app.load(pair[1].as_ref());
+                app.lights.load(&mut app.s.lighting, pair[1].as_ref());
             }
             Ok(Box::new(app))
         }),
     )
 }
 impl App {
-    fn load(&mut self, path: &std::path::Path) {
-        let mut values = Vec::new();
-        match std::fs::read(path)
-            .map_err(image::ImageError::IoError)
-            .and_then(|b| mask::import(&mut values, b))
-        {
-            Ok(()) => {
-                self.r.mask(&values);
-                self.mask_name = path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into();
-                self.error.clear();
-            }
-            Err(_) => self.error = "Choose a valid PNG image.".into(),
-        }
-    }
     fn controls(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing = vec2(9., 12.);
         ui.spacing_mut().slider_width = 130.;
         ui.add_space(8.);
         ui.label(RichText::new("LIGHT  STUDY").size(21.).strong().color(GOLD));
-        ui.small("Lighting reference   /   01");
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.lights.is_open, false, "  Stage  ");
+            ui.selectable_value(&mut self.lights.is_open, true, "  Lighting  ");
+        });
         ui.separator();
-        self.nav
-            .controls(ui, &mut self.s.camera, &mut self.s.is_greyscale);
+        if self.lights.is_open {
+            self.lights.controls(ui, &mut self.s.lighting);
+        } else {
+            self.stage(ui);
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.s.is_greyscale, "Greyscale");
+            ui.checkbox(&mut self.nav.is_clean, "Hide guides");
+        });
         if ui
             .add_enabled(self.r.samples == 128, egui::Button::new("Export PNG"))
             .on_disabled_hover_text("Wait for 128 samples")
@@ -137,6 +130,26 @@ impl App {
         if !self.export_message.is_empty() {
             ui.small(&self.export_message);
         }
+        ui.separator();
+        ui.strong("Diffuse bounces");
+        ui.add(egui::Slider::new(&mut self.s.depth, 0..=8));
+        ui.small("0 keeps reflections and glass");
+        if ui.button("Reset scene").clicked() {
+            if let Some(rig) = self.r.rigs.get_mut(&self.s.figure) {
+                rig.reset_pose();
+            }
+            self.editors = [editor::Editor::default(), editor::Editor::study()];
+            self.nav = Default::default();
+            self.export_message.clear();
+            self.s = Scene {
+                figure: self.s.figure,
+                ..Default::default()
+            };
+            self.lights = Default::default();
+        }
+    }
+    fn stage(&mut self, ui: &mut egui::Ui) {
+        self.nav.controls(ui, &mut self.s.camera);
         ui.separator();
         ui.strong("Scene");
         ui.horizontal(|ui| {
@@ -169,49 +182,6 @@ impl App {
         }
         self.editors[self.s.is_study as usize].controls(ui);
         ui.checkbox(&mut self.s.is_optical, "Mirror + glass");
-        ui.separator();
-        ui.strong("Light intensity");
-        for (label, value) in [
-            ("Spotlight", &mut self.s.spot),
-            ("Sun", &mut self.s.sun),
-            ("Sky", &mut self.s.sky),
-        ] {
-            ui.label(label);
-            ui.add(egui::Slider::new(value, 0.0..=2.0).fixed_decimals(2));
-        }
-        ui.separator();
-        ui.strong("Spotlight mask");
-        if self.mask_name.is_empty() {
-            ui.label("Drop a PNG onto the scene");
-        } else {
-            ui.label(&self.mask_name);
-            if ui.button("Remove mask").clicked() {
-                self.r.mask(&vec![1.; 65536]);
-                self.mask_name.clear();
-            }
-        }
-        if !self.error.is_empty() {
-            ui.colored_label(GOLD, &self.error);
-        }
-        ui.separator();
-        ui.strong("Diffuse bounces");
-        ui.add(egui::Slider::new(&mut self.s.depth, 0..=8));
-        ui.small("0 keeps reflections and glass");
-        if ui.button("Reset scene").clicked() {
-            if let Some(rig) = self.r.rigs.get_mut(&self.s.figure) {
-                rig.reset_pose();
-            }
-            self.editors = [editor::Editor::default(), editor::Editor::study()];
-            self.nav = Default::default();
-            self.export_message.clear();
-            self.s = Scene {
-                figure: self.s.figure,
-                ..Default::default()
-            };
-            self.mask_name.clear();
-            self.error.clear();
-            self.r.mask(&vec![1.; 65536]);
-        }
     }
 }
 impl eframe::App for App {
@@ -223,7 +193,7 @@ impl eframe::App for App {
         }
         if let Some(path) = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()))
         {
-            self.load(&path);
+            self.lights.load(&mut self.s.lighting, &path);
         }
         if let Some(path) = &self.capture
             && let Some(img) = ctx.input(|i| {
@@ -268,33 +238,12 @@ impl eframe::App for App {
                 let editor = &mut self.editors[self.s.is_study as usize];
                 let guides = !self.nav.is_clean && !ctx.input(|i| i.pointer.secondary_down());
                 if guides {
-                    moving |= editor.overlay(ui, view, camera);
-                    let light = glam::vec3(self.s.x * 2.275, 1.14 + (0.5 - self.s.y) * 2.275, 1.5);
-                    if let Some((center, _)) = camera.project(view, light) {
-                        let handle = ui
-                            .interact(
-                                egui::Rect::from_center_size(center, vec2(44., 44.))
-                                    .intersect(view),
-                                ui.id().with("spot"),
-                                egui::Sense::drag(),
-                            )
-                            .on_hover_cursor(egui::CursorIcon::Grab);
-                        if handle.dragged_by(egui::PointerButton::Primary)
-                            && let Some(target) =
-                                camera.light_plane(view, center + handle.drag_delta())
-                        {
-                            self.s.drag_spot(
-                                (target.x - light.x) / 2.275,
-                                (light.y - target.y) / 2.275,
-                            );
-                            moving = true;
-                        }
-                        let p = ui.painter().with_clip_rect(view);
-                        p.circle_filled(center, 16., Color32::from_black_alpha(130));
-                        p.circle_stroke(center, 16., (2., GOLD));
-                        p.circle_filled(center, 6., GOLD);
+                    if !self.lights.is_open {
+                        moving |= editor.overlay(ui, view, camera);
                     }
-                    if self.s.is_figure_visible
+                    moving |= self.lights.overlay(ui, view, camera, &mut self.s.lighting);
+                    if !self.lights.is_open
+                        && self.s.is_figure_visible
                         && let Some(rig) = self.r.rigs.get_mut(&self.s.figure)
                     {
                         moving |= rig.overlay(ui, view, camera);
@@ -304,7 +253,7 @@ impl eframe::App for App {
                 let size = view.size() * ctx.pixels_per_point();
                 let size = size / (size.x / 3840.).max(size.y / 2160.).max(1.);
                 let id = self.r.render(
-                    self.s,
+                    &self.s,
                     editor.shapes(),
                     [size.x as u32, size.y as u32],
                     moving,
