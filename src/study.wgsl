@@ -1,7 +1,7 @@
 struct Settings {
     light: vec2f, sun: f32, sky: f32,
     spot: f32, depth: f32, sample_id: f32, pose: f32,
-    optics: f32,
+    optics: f32, procedural: f32,
 }
 @group(0) @binding(0) var<uniform> cfg: Settings;
 @group(0) @binding(1) var output: texture_storage_2d<rgba8unorm,write>;
@@ -118,6 +118,46 @@ fn figure(){
         oval(base+vec3f(.012*s,.049,.102),vec3f(.065,.049,.143));
     }
 }
+@group(0) @binding(4) var<storage,read> mannequin: array<vec4f>;
+
+fn triangle(i:u32){
+    let a=mannequin[i].xyz;
+    let ab=mannequin[i+2].xyz-a;
+    let ac=mannequin[i+4].xyz-a;
+    let p=cross(d,ac);
+    let det=dot(ab,p);
+    if abs(det)<1e-10{return;}
+    let v=o-a;
+    let u=dot(v,p)/det;
+    if u<0. || u>1.{return;}
+    let q=cross(v,ab);
+    let w=dot(d,q)/det;
+    if w<0. || u+w>1.{return;}
+    let t=dot(ac,q)/det;
+    if t<=.0001 || t>=hit.t{return;}
+    let n=normalize((1.-u-w)*mannequin[i+1].xyz+u*mannequin[i+3].xyz+w*mannequin[i+5].xyz);
+    hit=Hit(t,select(n,-n,dot(n,d)>0.),vec3f(.39,.58,.74),0u);
+}
+
+fn base_mesh(){
+    // The first root's escape index points at the second pose.
+    var node=select(0u,u32(mannequin[0].w),cfg.pose>0.);
+    let end=u32(mannequin[node].w);
+    let inv=1./select(d,vec3f(1e-12),abs(d)<vec3f(1e-12));
+    while node<end{
+        let lo=mannequin[node];
+        let hi=mannequin[node+1];
+        let a=(lo.xyz-o)*inv;
+        let b=(hi.xyz-o)*inv;
+        let near=min(a,b);
+        let far=max(a,b);
+        if max(max(near.x,near.y),max(near.z,.0001))<=min(min(far.x,far.y),min(far.z,hit.t)){
+            if hi.w==0.{node+=2;continue;}
+            for(var j=0u;j<u32(hi.w);j++){triangle(node+2+6*j);}
+        }
+        node=u32(lo.w);
+    }
+}
 fn trace(origin:vec3f,dir:vec3f)->Hit{
     o=origin;d=dir;
     hit=Hit(1000.,vec3f(0),vec3f(0),0u);
@@ -148,7 +188,9 @@ fn trace(origin:vec3f,dir:vec3f)->Hit{
         ball(vec3f(.85,.365,.51),.365,vec3f(.98,1,1),2u);
     }
     let delta=vec3f(0,1,0)-o;
-    if length(cross(delta,d))<1.37{figure();}
+    if cfg.procedural>0.{
+        if length(cross(delta,d))<1.37{figure();}
+    }else{base_mesh();}
     return hit;
 }
 fn lighting(p:vec3f,n:vec3f)->vec3f{

@@ -5,6 +5,7 @@ pub struct Renderer {
     pipeline: ComputePipeline,
     params: Buffer,
     mask: Buffer,
+    mannequin: Buffer,
     output: Option<(BindGroup, egui::TextureId, [u32; 2])>,
     last: Option<(Scene, bool)>,
     pub samples: u32,
@@ -34,11 +35,20 @@ impl Renderer {
             256 * 256 * 4,
             BufferUsages::STORAGE | BufferUsages::COPY_DST,
         );
+        let mannequin = util::DeviceExt::create_buffer_init(
+            d,
+            &util::BufferInitDescriptor {
+                label: Some("BaseMesh poses"),
+                contents: include_bytes!("../assets/mannequin.bin"),
+                usage: BufferUsages::STORAGE,
+            },
+        );
         let mut r = Self {
             gpu,
             pipeline,
             params,
             mask,
+            mannequin,
             output: None,
             last: None,
             samples: 0,
@@ -96,6 +106,10 @@ impl Renderer {
                     binding: 3,
                     resource: self.mask.as_entire_binding(),
                 },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: self.mannequin.as_entire_binding(),
+                },
             ],
         });
         let mut ui = self.gpu.renderer.write();
@@ -129,7 +143,7 @@ impl Renderer {
             self.samples as f32,
             s.is_study as u8 as f32,
             s.is_optical as u8 as f32,
-            0.,
+            s.is_procedural as u8 as f32,
             0.,
             0.,
         ];

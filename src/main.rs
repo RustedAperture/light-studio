@@ -90,6 +90,10 @@ impl App {
             ui.selectable_value(&mut self.s.is_study, false, " T-pose ");
             ui.selectable_value(&mut self.s.is_study, true, " Colour study ");
         });
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.s.is_procedural, false, " BaseMesh ");
+            ui.selectable_value(&mut self.s.is_procedural, true, " Procedural ");
+        });
         ui.checkbox(&mut self.s.is_optical, "Mirror + glass");
         ui.separator();
         ui.strong("Light intensity");
