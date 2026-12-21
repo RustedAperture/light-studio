@@ -95,11 +95,12 @@ fn photons(@builtin(global_invocation_id) id:vec3u){
     media.current=AIR;
     var first=true;
     for(var depth=0u;depth<MAX_STEPS;depth++){
-        let h=trace(origin,ray);
+        var h=trace(origin,ray);
         if h.t>=1000.{return;}
         let p=origin+h.t*ray;
         power*=absorption(media.current.rgb,h.t);
         let layer=layers(object_id,h);
+        h.surface.w=coated_roughness(layer,h.surface.w);
         let strength=gloss(layer,h.surface.w);
         if h.kind>=2u{power*=transmission_fraction(layer,h,dot(h.n,ray));}
         if h.kind==3u{

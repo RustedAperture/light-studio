@@ -183,7 +183,11 @@ fn sunlight()->vec3f{
     return normalize(axis+r*(cos(angle)*u+sin(angle)*v));
 }
 fn spot_factor(lamp:Lamp,i:u32,ray:vec3f,forward:f32)->f32{
-    let p=vec2f(dot(ray,lamp.horizontal.xyz),dot(ray,lamp.vertical.xyz))/(forward*lamp.position.w);
+    return spot_profile(lamp,i,ray/(forward*lamp.position.w));
+}
+
+fn spot_profile(lamp:Lamp,i:u32,offset:vec3f)->f32{
+    let p=vec2f(dot(offset,lamp.horizontal.xyz),dot(offset,lamp.vertical.xyz));
     let cone=1.-smoothstep(mix(.78,.9999,lamp.sharpness),1.,length(p));
     let m=lamp.stencil;
     if cone<=0. || all(m.zw==vec2f(0.)){return cone;}
@@ -301,7 +305,7 @@ fn visibility(p:vec3f,dir:vec3f,distance:f32,focus:bool)->vec3f{
     var media:Media;
     media.current=AIR;
     for(var i=0;i<12;i++){
-        let h=trace(p+travelled*dir,dir);
+        var h=trace(p+travelled*dir,dir);
         if any(media.current.rgb!=vec3f(0.)){
             transmission*=absorption(media.current.rgb,min(h.t,distance-travelled));
         }
@@ -312,6 +316,7 @@ fn visibility(p:vec3f,dir:vec3f,distance:f32,focus:bool)->vec3f{
         if focus && receiver && h.kind==2u{return vec3f(0);}
         let cosine=dot(h.n,dir);
         let layer=layers(object_id,h);
+        h.surface.w=coated_roughness(layer,h.surface.w);
         transmission*=transmission_fraction(layer,h,cosine);
         let strength=gloss(layer,h.surface.w);
         if focus && h.radius>0. && cosine<0.{
@@ -441,25 +446,20 @@ fn source_hit(origin:vec3f,ray:vec3f,limit:f32,is_primary:bool)->vec4f{
         let t=dot(origin-lamp.position.xyz,lamp.axis.xyz)/forward;
         if t<=.0001 || t>=select(nearest.w,limit,is_primary){continue;}
         let p=origin+t*ray;
-        // Show the full beam footprint at the lamp, sized at the aim distance.
-        // Evaluate the stencil in disc coordinates, independent of the eye angle.
-        if is_primary && lamp.position.w>0. {
-            let r=max(lamp.axis.w,.001);
-            let offset=(p-lamp.position.xyz)/r;
-            if length(offset)>1.{continue;}
-            let factor=spot_factor(lamp,i,offset*lamp.position.w,1.);
-            if factor>0.{nearest=vec4f(nearest.rgb+lamp.power.rgb*factor/(r*r),min(t,nearest.w));}
-            continue;
-        }
         var area=panel_area(lamp);
-        if lamp.position.w>0.{
-            // Give point spots a small visible aperture without softening their shadows.
-            let r=max(lamp.power.w,.025);
-            if distance(p,lamp.position.xyz)>r{continue;}
+        let spot=lamp.position.w>0.;
+        if spot {
+            let r=lamp.power.w;
+            if r<=0. || distance(p,lamp.position.xyz)>r{continue;}
             area=3.141593*r*r;
         }
         if is_primary {
-            let profile=panel_profile(lamp,p);
+            var profile=1.;
+            if spot {
+                profile=spot_profile(lamp,i,(p-lamp.position.xyz)/lamp.power.w);
+            }else{
+                profile=panel_profile(lamp,p);
+            }
             if profile>0.{nearest=vec4f(nearest.rgb+lamp.power.rgb*(3.141593*profile/area),min(t,nearest.w));}
             continue;
         }
@@ -546,6 +546,14 @@ fn layers(id:u32,h:Hit)->Layers{
     return Layers(h.surface.rgb,0.,select(0.,1.,h.kind==1u),select(0.,1.,h.kind==2u),1.,0.,0.,0.,0.,1.);
 }
 
+// The coat also scatters light returning from the base. Combine the
+// two GGX slope widths without sharpening a rough substrate.
+fn coated_roughness(m:Layers,rough:f32)->f32{
+    if m.coat==0. || m.coat_roughness==0.{return rough;}
+    let width=m.coat*m.coat_roughness*m.coat_roughness;
+    return sqrt(mix(rough*rough,1.,width));
+}
+
 fn gloss(m:Layers,rough:f32)->f32{return m.specular*(1.-rough*rough);}
 fn coat_fraction(m:Layers,cosine:f32,ior:f32)->f32{
     if m.coat==0.{return 0.;}
@@ -588,8 +596,7 @@ fn radiance(start:vec3f,dir:vec3f)->vec3f{
             let emitter=source_hit(origin,ray,h.t,i==0u);
             if emitter.w<h.t{
                 light+=weight*absorption(media.current.rgb,emitter.w)*emitter.rgb;
-                // The primary footprint represents light in open air. A dark
-                // edge of the beam must not hide a brighter surface behind it.
+                // The camera overlay must not occlude the scene behind the light.
                 if i!=0u{break;}
             }
         }
@@ -608,6 +615,7 @@ fn radiance(start:vec3f,dir:vec3f)->vec3f{
             }
         }
         let layer=layers(id,h);
+        h.surface.w=coated_roughness(layer,h.surface.w);
         let strength=gloss(layer,h.surface.w);
         let is_exit=h.kind==2u && !entering;
         var scatter=false;

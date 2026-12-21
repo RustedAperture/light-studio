@@ -60,6 +60,9 @@ impl App {
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.s.figures[self.selected].is_visible, "Visible");
                 if ui.button("Remove").clicked() {
+                    self.s
+                        .lighting
+                        .target_removed(crate::lighting::AimTarget::Mannequin(self.selected));
                     self.s.figures.remove(self.selected);
                     self.selected = self.selected.min(self.s.figures.len() - 1);
                     if self.s.figures.len() == 1 {

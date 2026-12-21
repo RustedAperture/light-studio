@@ -1,7 +1,7 @@
 use crate::{
     GOLD, Tab,
     camera::Camera,
-    lighting::{Emitter, Lamp, LampOrbit, Lighting, MAX_LAMPS, Source, Stencil},
+    lighting::{AimTarget, Emitter, Lamp, LampOrbit, Lighting, MAX_LAMPS, Source, Stencil},
 };
 use eframe::egui::{self, Color32, Rect, Ui, vec2};
 use glam::Vec3;
@@ -175,7 +175,13 @@ impl LightEditor {
         self.orbit = Some(orbit);
     }
 
-    pub fn controls(&mut self, ui: &mut Ui, lights: &mut Lighting) {
+    pub fn controls(
+        &mut self,
+        ui: &mut Ui,
+        scene: &mut crate::scene::Scene,
+        stages: [&[crate::shapes::Shape]; 2],
+    ) {
+        let lights = &mut scene.lighting;
         ui.spacing_mut().item_spacing = vec2(6., 7.);
         ui.spacing_mut().slider_width = 79.;
         ui.horizontal(|ui| {
@@ -231,7 +237,7 @@ impl LightEditor {
                 source.colour = Some(source.tint().to_array());
             }
             let mut rgb = source.tint().to_array();
-            if ui.color_edit_button_rgb(&mut rgb).changed() {
+            if crate::material::colour_button(ui, &mut rgb).changed() {
                 source.is_temperature = false;
                 source.colour = Some(rgb);
             }
@@ -257,10 +263,57 @@ impl LightEditor {
                 ui.horizontal(|ui| {
                     ui.strong("Aim target");
                     if ui.button("Reset aim").clicked() {
+                        lamp.follow = None;
                         lamp.target = Vec3::Y;
                     }
                 });
+                let label = |target| match target {
+                    None => "Manual point".to_owned(),
+                    Some(AimTarget::Mannequin(i)) => {
+                        format!("{} · {}", i + 1, scene.figures[i].model)
+                    }
+                    Some(AimTarget::Shape { is_study, index }) => {
+                        let suffix = if is_study == scene.is_study {
+                            ""
+                        } else {
+                            " · other stage"
+                        };
+                        format!(
+                            "{:?} {}{suffix}",
+                            stages[is_study as usize][index].kind,
+                            index + 1
+                        )
+                    }
+                };
+                egui::ComboBox::from_id_salt("light_target")
+                    .width(203.)
+                    .selected_text(label(lamp.follow))
+                    .show_ui(ui, |ui| {
+                        let mut option = |target| {
+                            ui.selectable_value(&mut lamp.follow, target, label(target));
+                        };
+                        option(None);
+                        for (i, f) in scene.figures.iter().enumerate() {
+                            if scene.is_figure_visible && f.is_visible {
+                                option(Some(AimTarget::Mannequin(i)));
+                            }
+                        }
+                        let is_study = scene.is_study;
+                        for index in 0..stages[is_study as usize].len() {
+                            option(Some(AimTarget::Shape { is_study, index }));
+                        }
+                    });
+                if let Some(center) = lamp
+                    .follow
+                    .and_then(|target| target.center(&scene.figures, stages))
+                {
+                    lamp.target = center;
+                }
+                let aim = lamp.target;
                 coordinates(ui, &mut lamp.target);
+                if lamp.target != aim {
+                    lamp.follow = None;
+                }
                 ui.checkbox(&mut self.is_aiming, "Show aim handle");
                 if lamp.position.distance(lamp.target) < 0.001 {
                     ui.colored_label(GOLD, "Move the target away from the light.");
@@ -300,7 +353,7 @@ impl LightEditor {
                             2. * lamp.position.distance(lamp.target)
                                 * (*spread * 0.5).to_radians().tan()
                         ));
-                        ui.small("Source radius softens shadow edges.");
+                        ui.small("Source radius sets visible size and softens shadows.");
                         ui.separator();
                         if let Some(mask) = stencil {
                             ui.horizontal(|ui| {
@@ -442,6 +495,7 @@ impl LightEditor {
                     )
                     .on_hover_cursor(egui::CursorIcon::Grab);
                 if handle.dragged() {
+                    lamp.follow = None;
                     lamp.target += camera.drag(handle.drag_delta(), scale);
                     moving = true;
                 }
@@ -457,17 +511,19 @@ impl LightEditor {
 
 #[test]
 fn showing_orbit_controls_preserves_exact_light_positions() {
-    let mut lights = Lighting::default();
+    let mut scene = crate::scene::Scene::default();
     let mut editor = LightEditor::default();
-    editor.add(&mut lights, Lamp::area());
+    editor.add(&mut scene.lighting, Lamp::area());
     let ctx = egui::Context::default();
     for (i, offset) in [(0, Vec3::new(0.12345, -2.56789, 12.)), (1, Vec3::ZERO)] {
         editor.select(Selection::Lamp(i));
-        let lamp = &mut lights.lamps[i];
+        let lamp = &mut scene.lighting.lamps[i];
         lamp.position = lamp.target + offset;
         let original = lamp.position;
-        let _ = ctx.run_ui(Default::default(), |ui| editor.controls(ui, &mut lights));
-        assert_eq!(lights.lamps[i].position, original);
+        let _ = ctx.run_ui(Default::default(), |ui| {
+            editor.controls(ui, &mut scene, [&[], &[]])
+        });
+        assert_eq!(scene.lighting.lamps[i].position, original);
     }
 }
 
@@ -481,6 +537,7 @@ fn dragging_the_second_lamp_and_its_aim_keeps_the_first_fixed() {
     let mut editor = LightEditor::default();
     let mut tab = Tab::Stage;
     editor.add(&mut lights, Lamp::area());
+    lights.lamps[1].follow = Some(AimTarget::Mannequin(0));
     let position = lights.lamps[1].position;
     let target = lights.lamps[1].target;
     editor.select(Selection::Sun);
@@ -513,6 +570,7 @@ fn dragging_the_second_lamp_and_its_aim_keeps_the_first_fixed() {
         }
         assert!(tab == Tab::Lighting && editor.selected == Selection::Lamp(1));
         assert!(lights.lamps[0] == Lamp::spot());
+        assert_eq!(lights.lamps[1].follow.is_none(), is_aiming);
         let changed = if is_aiming {
             lights.lamps[1].target
         } else {

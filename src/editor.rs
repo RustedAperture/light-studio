@@ -128,7 +128,8 @@ impl Editor {
         }
     }
 
-    pub fn controls(&mut self, ui: &mut Ui) {
+    pub fn controls(&mut self, ui: &mut Ui) -> Option<usize> {
+        let mut deleted = None;
         ui.separator();
         ui.strong("Objects");
         ui.horizontal_wrapped(|ui| {
@@ -227,10 +228,12 @@ impl Editor {
                 }
                 if ui.button("Delete").clicked() {
                     self.objects.items.remove(i);
+                    deleted = Some(i);
                     self.objects.selected = None;
                 }
             });
         }
+        deleted
     }
     fn pick(&self, view: Rect, pos: Pos2, camera: Camera) -> Option<usize> {
         let (origin, dir) = camera.ray(view, pos);

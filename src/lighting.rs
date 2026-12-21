@@ -108,8 +108,31 @@ pub enum Emitter {
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+pub enum AimTarget {
+    Mannequin(usize),
+    Shape { is_study: bool, index: usize },
+}
+
+impl AimTarget {
+    pub fn center(
+        self,
+        figures: &[crate::scene::Mannequin],
+        stages: [&[crate::shapes::Shape]; 2],
+    ) -> Option<Vec3> {
+        match self {
+            Self::Mannequin(i) => figures.get(i).map(|f| f.center()),
+            Self::Shape { is_study, index } => {
+                stages[is_study as usize].get(index).map(|s| s.center)
+            }
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Lamp {
+    #[serde(default)]
+    pub follow: Option<AimTarget>,
     #[serde(default = "show_source")]
     pub is_source_visible: bool,
     #[serde(default)]
@@ -162,6 +185,7 @@ impl Lamp {
 
     pub fn spot() -> Self {
         Self {
+            follow: None,
             is_source_visible: true,
             sharpness: 0.,
             source: Source::new(1., 4300.),
@@ -177,6 +201,7 @@ impl Lamp {
 
     pub fn area() -> Self {
         Self {
+            follow: None,
             is_source_visible: true,
             sharpness: 0.,
             source: Source::new(1., 5600.),
@@ -235,7 +260,6 @@ impl Lamp {
         data[0..4].copy_from_slice(&self.position.extend(spread).to_array());
         data[4..7].copy_from_slice(&(6. * self.source.emission()).to_array());
         data[7] = self.radius;
-        data[11] = self.target.distance(self.position) * spread;
         data[24] = self.sharpness;
         if let Emitter::Area {
             falloff,
@@ -297,6 +321,40 @@ impl Default for Lighting {
 }
 
 impl Lighting {
+    pub fn follow_targets(
+        &mut self,
+        figures: &[crate::scene::Mannequin],
+        stages: [&[crate::shapes::Shape]; 2],
+    ) {
+        for lamp in &mut self.lamps {
+            if let Some(center) = lamp.follow.and_then(|t| t.center(figures, stages)) {
+                lamp.target = center;
+            }
+        }
+    }
+
+    pub fn target_removed(&mut self, removed: AimTarget) {
+        use AimTarget::{Mannequin, Shape};
+        for lamp in &mut self.lamps {
+            let (index, deleted) = match (&mut lamp.follow, removed) {
+                (Some(Mannequin(i)), Mannequin(j)) => (i, j),
+                (
+                    Some(Shape { is_study, index }),
+                    Shape {
+                        is_study: stage,
+                        index: j,
+                    },
+                ) if *is_study == stage => (index, j),
+                _ => continue,
+            };
+            if *index == deleted {
+                lamp.follow = None;
+            } else if *index > deleted {
+                *index -= 1;
+            }
+        }
+    }
+
     pub fn sun_direction(&self) -> Vec3 {
         direction(self.azimuth, self.elevation)
     }
@@ -305,6 +363,36 @@ impl Lighting {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tracking_survives_reindexing_and_keeps_the_last_aim_when_deleted() {
+        let mut lights = Lighting::default();
+        lights.lamps.push(Lamp::area());
+        let shape = |is_study, index| AimTarget::Shape { is_study, index };
+        lights.lamps[0].follow = Some(shape(true, 1));
+        lights.lamps[1].follow = Some(AimTarget::Mannequin(1));
+        let mut study = crate::shapes::STUDY.to_vec();
+        let mut figures = vec![crate::scene::Mannequin::new("BodyChan"); 2];
+        lights.follow_targets(&figures, [&[], &study]);
+        assert_eq!(lights.lamps[0].target, study[1].center);
+        lights.target_removed(shape(false, 0));
+        assert_eq!(lights.lamps[0].follow, Some(shape(true, 1)));
+        study.remove(0);
+        figures.remove(0);
+        lights.target_removed(shape(true, 0));
+        lights.target_removed(AimTarget::Mannequin(0));
+        study[0].center += Vec3::Z;
+        figures[0].position = Vec3::X;
+        figures[0].scale = 2.;
+        figures[0].pose_mut().translation = Vec3::NEG_Z;
+        lights.follow_targets(&figures, [&[], &study]);
+        assert_eq!(lights.lamps[0].target, study[0].center);
+        assert_eq!(lights.lamps[1].target, vec3(1., 2., -2.));
+        lights.target_removed(shape(true, 0));
+        lights.follow_targets(&figures, [&[], &crate::shapes::STUDY]);
+        assert_eq!(lights.lamps[0].follow, None);
+        assert_eq!(lights.lamps[0].target, study[0].center);
+    }
 
     #[test]
     fn lamp_orbit_tracks_world_edits_and_rotates_around_the_aim_target() {
@@ -375,15 +463,15 @@ mod tests {
     }
 
     #[test]
-    fn spot_footprint_scales_with_angle_and_distance_while_shadow_radius_stays_fixed() {
+    fn spot_radius_and_beam_angle_are_independent() {
         let mut lamp = Lamp::spot();
         lamp.source.colour = Some([0.1, 0.4, 0.8]);
         lamp.source.is_temperature = true;
         assert_ne!(lamp.source.tint(), Vec3::new(0.1, 0.4, 0.8));
         lamp.source.is_temperature = false;
         lamp.position = Vec3::ZERO;
-        for (spread, distance) in [(30.0_f32, 1.), (90., 1.), (90., 2.)] {
-            lamp.target = Vec3::Y * distance;
+        for (spread, radius) in [(30.0_f32, 0.), (90., 0.01), (90., 0.35)] {
+            lamp.radius = radius;
             lamp.emitter = Emitter::Spot {
                 spread,
                 stencil: None,
@@ -391,7 +479,7 @@ mod tests {
             let record = lamp.record();
             assert_eq!(&record[4..7], &[0.6, 2.4, 4.8]);
             assert_eq!(record[7], lamp.radius);
-            assert!((record[11] - distance * (spread.to_radians() * 0.5).tan()).abs() < 1e-5);
+            assert!((record[3] - (spread.to_radians() * 0.5).tan()).abs() < 1e-5);
         }
     }
 

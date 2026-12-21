@@ -60,6 +60,9 @@ impl Mannequin {
             poses: std::collections::BTreeMap::from([(model.to_owned(), Default::default())]),
         }
     }
+    pub fn center(&self) -> glam::Vec3 {
+        self.position + (glam::Vec3::Y + self.pose().translation) * self.scale
+    }
     pub fn pose(&self) -> &crate::rig::Pose {
         &self.poses[&self.model]
     }

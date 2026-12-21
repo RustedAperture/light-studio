@@ -82,6 +82,47 @@ impl From<StoredMaterial> for Material {
     }
 }
 
+pub fn colour_button(ui: &mut Ui, rgb: &mut [f32; 3]) -> egui::Response {
+    // egui 0.34 paints the picker markers centred on the edges at 0 and 1.
+    // Adjust only the popup artwork so the full range stays selectable.
+    let popup = ui.auto_id_with("popup");
+    let response = ui.color_edit_button_rgb(rgb);
+    if egui::Popup::is_id_open(ui.ctx(), popup) {
+        let layer = egui::LayerId::new(egui::Order::Foreground, popup);
+        ui.ctx().graphics_mut(|graphics| {
+            let Some(list) = graphics.get_mut(layer) else {
+                return;
+            };
+            let mut bounds = egui::Rect::NOTHING;
+            for index in 0..list.next_idx().0 {
+                list.mutate_shape(egui::layers::ShapeIdx(index), |item| {
+                    match &mut item.shape {
+                        egui::Shape::Rect(r) => bounds = r.rect,
+                        egui::Shape::Circle(c)
+                            if bounds.width() == bounds.height() && bounds.width() > 20. =>
+                        {
+                            c.radius = 7.;
+                            c.center = bounds.shrink(c.radius + c.stroke.width).clamp(c.center);
+                        }
+                        egui::Shape::Path(p) if p.points.len() == 3 && bounds.is_positive() => {
+                            let rect = egui::Rect::from_points(&p.points);
+                            let shift = bounds
+                                .shrink2(rect.size() * 0.5 + egui::Vec2::splat(1.))
+                                .clamp(rect.center())
+                                - rect.center();
+                            for point in &mut p.points {
+                                *point += shift;
+                            }
+                        }
+                        _ => {}
+                    }
+                });
+            }
+        });
+    }
+    response
+}
+
 pub const IOR_RANGE: std::ops::RangeInclusive<f32> = 1.0..=4.;
 pub const fn glass_index() -> f32 {
     1.5
@@ -167,7 +208,7 @@ impl Material {
 
     pub fn colour_control(&mut self, ui: &mut Ui) {
         let mut colour = self.color;
-        if ui.color_edit_button_rgb(&mut colour).changed() {
+        if colour_button(ui, &mut colour).changed() {
             self.color = colour;
         }
         ui.label("Base colour");
@@ -198,7 +239,7 @@ impl Material {
         ui.small("Zero depth or intensity turns scattering off.");
         ui.horizontal(|ui| {
             let mut colour = self.under_colour.unwrap_or(self.color);
-            if ui.color_edit_button_rgb(&mut colour).changed() {
+            if colour_button(ui, &mut colour).changed() {
                 self.under_colour = Some(colour);
             }
             ui.label("Underlayer");
@@ -272,6 +313,37 @@ fn legacy_optical_surfaces_keep_the_active_colour_and_roughness() {
         assert_eq!(m.record(), [0.2, 0.8, 1., 0.22]);
         assert_eq!(m.layers()[2][3], 1.);
         assert_eq!((m.reflectivity, m.translucency), (mirror, glass));
+    }
+}
+
+#[test]
+fn picker_markers_stay_within_the_colour_field_at_extremes() {
+    use egui::Shape;
+    for rgb in [[1., 0., 0.], [0., 0., 0.], [1., 1., 1.]] {
+        let ctx = egui::Context::default();
+        let mut colour = rgb;
+        let mut show = || {
+            ctx.run_ui(Default::default(), |ui| {
+                egui::Popup::open_id(ui.ctx(), ui.auto_id_with("popup"));
+                colour_button(ui, &mut colour);
+            })
+        };
+        show();
+        let output = show();
+        let mut field = egui::Rect::NOTHING;
+        let mut markers = 0;
+        for item in output.shapes {
+            match item.shape {
+                Shape::Rect(r) => field = r.rect,
+                Shape::Circle(_) | Shape::Path(_) => {
+                    assert!(field.contains_rect(item.shape.visual_bounding_rect()));
+                    markers += 1;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(markers, 2);
+        assert_eq!(colour, rgb);
     }
 }
 

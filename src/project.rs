@@ -15,7 +15,7 @@ use std::{
     path::Path,
 };
 
-const VERSION: u32 = 8;
+const VERSION: u32 = 9;
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const BODY_CREDITS: &str = "BodyChan - BodyKun Posable Drawing Figures, supplied as CC0 1.0 https://creativecommons.org/publicdomain/zero/1.0/ . Converted to a T-pose and mapped to Light Study pose controls.";
 
@@ -215,6 +215,13 @@ impl Project {
                 || !valid(lamp.source)
                 || !lamp.position.is_finite()
                 || !lamp.target.is_finite()
+                || lamp.follow.is_some_and(|t| {
+                    t.center(
+                        &self.scene.figures,
+                        self.stages.each_ref().map(Vec::as_slice),
+                    )
+                    .is_none()
+                })
                 || !ok
             {
                 return Err("Invalid spotlight or area light.".into());
@@ -363,6 +370,10 @@ mod tests {
         project.scene.camera.orbit_point = Some(vec3(0.2, 1.55, -0.5));
         project.active_model = Some("CG Male".into());
         project.scene.lighting.lamps[0].radius = 0.34;
+        project.scene.lighting.lamps[0].follow = Some(crate::lighting::AimTarget::Shape {
+            is_study: true,
+            index: 1,
+        });
         let mut plane = Shape::new(Kind::Plane, 0);
         plane.rotation.y = 35.;
         plane.is_ground_ignored = true;
@@ -510,6 +521,10 @@ mod tests {
             ("/scene/floor/scatter_depth", serde_json::json!(-0.5)),
             ("/scene/floor/light_absorption", serde_json::json!(1.1)),
             ("/scene/floor/under_colour", serde_json::json!([1, -1, 0])),
+            (
+                "/scene/lighting/lamps/0/follow",
+                serde_json::json!({"Mannequin": 999}),
+            ),
             ("/scene/lighting/lamps/0/sharpness", serde_json::json!(1.1)),
             (
                 "/scene/lighting/lamps/1/emitter/Area/ring_width",

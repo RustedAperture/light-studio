@@ -194,7 +194,11 @@ impl App {
         ui.separator();
         match self.tab {
             Tab::Stage => self.stage(ui),
-            Tab::Lighting => self.lights.controls(ui, &mut self.s.lighting),
+            Tab::Lighting => self.lights.controls(
+                ui,
+                &mut self.s,
+                self.editors.each_ref().map(editor::Editor::shapes),
+            ),
             Tab::Materials => {
                 if self.s.is_figure_visible {
                     self.select_figure(ui);
@@ -303,7 +307,7 @@ impl App {
         }
         let f = &self.s.figures[self.selected];
         if self.s.is_figure_visible && f.is_visible {
-            return f.position + (glam::Vec3::Y + f.pose().translation) * f.scale;
+            return f.center();
         }
         glam::Vec3::Y
     }
@@ -318,7 +322,12 @@ impl App {
             ui.selectable_value(&mut self.s.is_study, true, " Colour study ");
         });
         self.figure_controls(ui);
-        self.editors[self.s.is_study as usize].controls(ui);
+        if let Some(index) = self.editors[self.s.is_study as usize].controls(ui) {
+            self.s.lighting.target_removed(lighting::AimTarget::Shape {
+                is_study: self.s.is_study,
+                index,
+            });
+        }
         ui.checkbox(&mut self.s.is_optical, "Reflective + glass");
         if self.s.is_optical {
             material::index_control(ui, &mut self.s.demo_ior);
@@ -441,9 +450,11 @@ impl eframe::App for App {
                 moving |= ctx.dragged_id().is_some() && ctx.input(|i| i.pointer.primary_down());
                 let size = view.size() * ctx.pixels_per_point();
                 let size = size / (size.x / 3840.).max(size.y / 2160.).max(1.);
+                let stages = self.editors.each_ref().map(editor::Editor::shapes);
+                self.s.lighting.follow_targets(&self.s.figures, stages);
                 let id = self.r.render(
                     &self.s,
-                    editor.shapes(),
+                    stages[self.s.is_study as usize],
                     [size.x as u32, size.y as u32],
                     moving,
                 );
