@@ -1,10 +1,11 @@
 mod benchmark;
 mod mask;
+mod obj;
 mod renderer;
 mod scene;
 use eframe::egui::{self, Color32, RichText, vec2};
 use renderer::Renderer;
-use scene::Scene;
+use scene::{Figure, Scene};
 const GOLD: Color32 = Color32::from_rgb(255, 191, 104);
 struct App {
     r: Renderer,
@@ -37,6 +38,17 @@ fn main() -> eframe::Result {
                 .find(|w| w[0] == "--capture")
                 .map(|w| w[1].clone());
             let mut s = Scene::default();
+            let requested = args.windows(2).find(|w| w[0] == "--model").map(|w| &w[1]);
+            if let Some(name) = requested {
+                s.figure = r
+                    .models
+                    .iter()
+                    .find(|(label, _)| label.eq_ignore_ascii_case(name))
+                    .ok_or_else(|| format!("No local model {name}: {:?}", r.import_errors))?
+                    .1;
+            } else if let Some((_, figure)) = r.models.first() {
+                s.figure = *figure;
+            }
             if capture.is_some() && !args.iter().any(|a| a == "--t-pose") {
                 s.is_study = true;
                 s.is_optical = true;
@@ -87,12 +99,30 @@ impl App {
         ui.separator();
         ui.strong("Scene");
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.s.is_study, false, " T-pose ");
+            ui.selectable_value(
+                &mut self.s.is_study,
+                false,
+                if matches!(self.s.figure, Figure::Local(_)) {
+                    " Studio "
+                } else {
+                    " T-pose "
+                },
+            );
             ui.selectable_value(&mut self.s.is_study, true, " Colour study ");
         });
+        if !self.r.models.is_empty() {
+            ui.horizontal(|ui| {
+                for (name, model) in &self.r.models {
+                    ui.selectable_value(&mut self.s.figure, *model, name);
+                }
+            });
+        }
+        for error in &self.r.import_errors {
+            ui.colored_label(GOLD, error);
+        }
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.s.is_procedural, false, " BaseMesh ");
-            ui.selectable_value(&mut self.s.is_procedural, true, " Procedural ");
+            ui.selectable_value(&mut self.s.figure, Figure::BaseMesh, " BaseMesh ");
+            ui.selectable_value(&mut self.s.figure, Figure::Procedural, " Procedural ");
         });
         ui.checkbox(&mut self.s.is_optical, "Mirror + glass");
         ui.separator();
@@ -124,7 +154,10 @@ impl App {
         ui.add(egui::Slider::new(&mut self.s.depth, 0..=8));
         ui.small("0 keeps reflections and glass");
         if ui.button("Reset scene").clicked() {
-            self.s = Scene::default();
+            self.s = Scene {
+                figure: self.s.figure,
+                ..Default::default()
+            };
             self.mask_name.clear();
             self.error.clear();
             self.r.mask(&vec![1.; 65536]);

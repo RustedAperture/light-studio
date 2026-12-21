@@ -8,3 +8,6 @@ license = "GPL-3.0-only"
 eframe = {version="0.34", default-features=false, features=["wgpu","wayland","x11","default_fonts"]}
 image = {version="0.25",default-features=false,features=["png"]}
 bytemuck="1"
+
+glam = "0.32"
+tobj = { version = "4", default-features = false }

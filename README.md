@@ -18,13 +18,19 @@ cargo run --release -- --direct --capture direct.png
 cargo run --release -- --benchmark
 ```
 
-The default **BaseMesh** uses the source proportions. Select **Procedural** for the original 40% crown-to-hip and 60% hip-to-sole mannequin. Add `--t-pose` to the capture command for the initial pose.
+Without local files, **BaseMesh** is selected and uses the source proportions. Select **Procedural** for the original 40% crown-to-hip and 60% hip-to-sole mannequin. Add `--t-pose` to the capture command for the initial pose.
 
 Capture mode opens the posed study with optics enabled, saves the window after 128 samples and exits. Add `--mask path.png` to include a mask. Black blocks light and white transmits it. Masks are resampled to 256 × 256 using luminance.
 
 The fixed camera faces a spotlight movement plane. The light stays aimed at the figure. Dragging uses half resolution per axis and one diffuse bounce unless disabled. Releasing returns to the selected depth and refines up to 128 samples at viewport resolution capped at 3840 × 2160.
 
 The sun and spot cast hard shadows. Glass refracts viewing rays but blocks direct shadow rays. The prototype does not simulate focused light through glass. Live samples can be noisy.
+
+## Local CGTrader mannequins
+
+Place your own [female](https://www.cgtrader.com/free-3d-models/character/woman/female-mannequin-b8c7b948-add1-47c9-a89a-cabfb1353ad9) and [male](https://www.cgtrader.com/free-3d-models/character/man/male-mannequin-47bd7b36-d645-4a0c-9813-0f9f42c8d0f6) OBJ downloads in the working directory as `models/female.obj` and `models/male.obj`. Either file works alone. Restart the app to load them. The models folder is Git-ignored. These assets stay local and are subject to their own licences.
+
+Choose **Female** or **Male** in the scene panel, or launch with `cargo run --release -- --model male`. The first available figure is selected on startup, with Female first. Both scenes keep the supplied static pose. The loader uses matte shading, skips external materials and frames the named mannequin separately from the backdrop. The built-in benchmark continues to use BaseMesh.
 
 ## Mannequin asset
 

@@ -23,11 +23,17 @@ mod tests {
     }
 }
 #[derive(PartialEq, Clone, Copy)]
+pub enum Figure {
+    BaseMesh,
+    Procedural,
+    Local(u32),
+}
+#[derive(PartialEq, Clone, Copy)]
 pub struct Scene {
     pub x: f32,
     pub y: f32,
     pub is_study: bool,
-    pub is_procedural: bool,
+    pub figure: Figure,
     pub is_optical: bool,
     pub depth: u32,
     pub sun: f32,
@@ -40,7 +46,7 @@ impl Default for Scene {
             x: 0.31,
             y: 0.14,
             is_study: false,
-            is_procedural: false,
+            figure: Figure::BaseMesh,
             is_optical: false,
             depth: 2,
             sun: 0.55,

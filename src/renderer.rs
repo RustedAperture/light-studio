@@ -1,4 +1,4 @@
-use crate::scene::Scene;
+use crate::scene::{Figure, Scene};
 use eframe::{egui, egui_wgpu::RenderState, wgpu::*};
 pub struct Renderer {
     pub gpu: RenderState,
@@ -6,6 +6,8 @@ pub struct Renderer {
     params: Buffer,
     mask: Buffer,
     mannequin: Buffer,
+    pub models: Vec<(String, Figure)>,
+    pub import_errors: Vec<String>,
     output: Option<(BindGroup, egui::TextureId, [u32; 2])>,
     last: Option<(Scene, bool)>,
     pub samples: u32,
@@ -35,11 +37,37 @@ impl Renderer {
             256 * 256 * 4,
             BufferUsages::STORAGE | BufferUsages::COPY_DST,
         );
+        let mut data = include_bytes!("../assets/mannequin.bin").to_vec();
+        let mut models = Vec::new();
+        let mut import_errors = Vec::new();
+        for name in ["Female", "Male"] {
+            let path = format!("models/{}.obj", name.to_lowercase());
+            let file = match std::fs::File::open(&path) {
+                Ok(f) => f,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    import_errors.push(format!("{name}: {e}"));
+                    continue;
+                }
+            };
+            let offset = data.len() / 16;
+            match crate::obj::load(&mut std::io::BufReader::new(file), offset) {
+                Ok(records)
+                    if data.len() + records.len() * 16
+                        <= d.limits().max_storage_buffer_binding_size as usize =>
+                {
+                    data.extend_from_slice(bytemuck::cast_slice(&records));
+                    models.push((name.to_owned(), Figure::Local(offset as u32)));
+                }
+                Ok(_) => import_errors.push(format!("{name} exceeds GPU buffer limit")),
+                Err(e) => import_errors.push(format!("{name}: {e}")),
+            }
+        }
         let mannequin = util::DeviceExt::create_buffer_init(
             d,
             &util::BufferInitDescriptor {
                 label: Some("BaseMesh poses"),
-                contents: include_bytes!("../assets/mannequin.bin"),
+                contents: &data,
                 usage: BufferUsages::STORAGE,
             },
         );
@@ -49,6 +77,8 @@ impl Renderer {
             params,
             mask,
             mannequin,
+            models,
+            import_errors,
             output: None,
             last: None,
             samples: 0,
@@ -143,8 +173,12 @@ impl Renderer {
             self.samples as f32,
             s.is_study as u8 as f32,
             s.is_optical as u8 as f32,
-            s.is_procedural as u8 as f32,
-            0.,
+            (s.figure == Figure::Procedural) as u8 as f32,
+            if let Figure::Local(offset) = s.figure {
+                offset as f32
+            } else {
+                0.
+            },
             0.,
         ];
         self.gpu

@@ -1,7 +1,7 @@
 struct Settings {
     light: vec2f, sun: f32, sky: f32,
     spot: f32, depth: f32, sample_id: f32, pose: f32,
-    optics: f32, procedural: f32,
+    optics: f32, procedural: f32, mesh_root: f32,
 }
 @group(0) @binding(0) var<uniform> cfg: Settings;
 @group(0) @binding(1) var output: texture_storage_2d<rgba8unorm,write>;
@@ -142,6 +142,7 @@ fn triangle(i:u32){
 fn base_mesh(){
     // The first root's escape index points at the second pose.
     var node=select(0u,u32(mannequin[0].w),cfg.pose>0.);
+    if cfg.mesh_root>0.{node=u32(cfg.mesh_root);}
     let end=u32(mannequin[node].w);
     let inv=1./select(d,vec3f(1e-12),abs(d)<vec3f(1e-12));
     while node<end{
