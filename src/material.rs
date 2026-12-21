@@ -25,6 +25,10 @@ pub struct Material {
     pub ior: f32,
     #[serde(default)]
     pub scatter_depth: f32,
+    #[serde(default)]
+    pub light_absorption: f32,
+    #[serde(default)]
+    pub under_colour: Option<[f32; 3]>,
 }
 
 pub const IOR_RANGE: std::ops::RangeInclusive<f32> = 1.0..=4.;
@@ -48,6 +52,8 @@ impl Material {
             color,
             ior: glass_index(),
             scatter_depth: 0.,
+            light_absorption: 0.,
+            under_colour: None,
             finish: Finish::Standard,
             roughness: matte(),
             tint: white(),
@@ -68,8 +74,18 @@ impl Material {
                 .color
                 .into_iter()
                 .chain(self.tint)
-                .chain([self.roughness, self.optical_roughness])
+                .chain(self.under_colour.into_iter().flatten())
+                .chain([
+                    self.roughness,
+                    self.optical_roughness,
+                    self.light_absorption,
+                ])
                 .all(|v| (0.0..=1.).contains(&v))
+    }
+
+    pub fn layer(self) -> [f32; 4] {
+        let [r, g, b] = self.under_colour.unwrap_or(self.tint);
+        [r, g, b, self.light_absorption]
     }
 
     pub fn record(self) -> [f32; 4] {
@@ -129,20 +145,28 @@ impl Material {
             index_control(ui, &mut self.ior);
         }
         if self.finish == Finish::Reflective {
-            ui.label("Subsurface scattering");
-            ui.add(egui::Slider::new(&mut self.scatter_depth, 0.0..=0.5).fixed_decimals(3));
+            fine_slider(ui, "Light absorption", &mut self.light_absorption, 1.);
+            fine_slider(ui, "Subsurface scattering", &mut self.scatter_depth, 0.5);
             ui.small("Depth in scene units · 0 for surface only");
+            ui.horizontal(|ui| {
+                let mut colour = self.under_colour.unwrap_or(self.tint);
+                if ui.color_edit_button_rgb(&mut colour).changed() {
+                    self.under_colour = Some(colour);
+                }
+                ui.label("Underlayer");
+                if ui
+                    .add_enabled(self.under_colour.is_some(), egui::Button::new("Match tint"))
+                    .clicked()
+                {
+                    self.under_colour = None;
+                }
+            });
         }
         let roughness = match self.finish {
             Finish::Standard => &mut self.roughness,
             _ => &mut self.optical_roughness,
         };
-        ui.label("Roughness");
-        ui.add(
-            egui::Slider::new(roughness, 0.0..=1.)
-                .clamping(egui::SliderClamping::Edits)
-                .fixed_decimals(2),
-        );
+        fine_slider(ui, "Roughness", roughness, 1.);
         ui.small(match self.finish {
             Finish::Standard => "Sharp highlights at 0, matte at 1.",
             Finish::Reflective => "Sharp at 0. Increase to blur reflections.",
@@ -154,29 +178,62 @@ impl Material {
     }
 }
 
+fn fine_slider(ui: &mut Ui, label: &str, value: &mut f32, max: f32) {
+    ui.label(label);
+    ui.horizontal(|ui| {
+        // A cubic scale gives small values more travel while leaving the upper range usable.
+        let mut position = (*value / max).cbrt();
+        if ui
+            .add(
+                egui::Slider::new(&mut position, 0.0..=1.)
+                    .smart_aim(false)
+                    .show_value(false),
+            )
+            .changed()
+        {
+            *value = (max * position.powi(3) * 100_000.).round() / 100_000.;
+        }
+        ui.add(
+            egui::DragValue::new(value)
+                .range(0.0..=max)
+                .speed(0.00001)
+                .fixed_decimals(5)
+                .custom_parser(|text| text.trim().parse::<f64>().ok().filter(|v| v.is_finite())),
+        )
+        .on_hover_text("Drag for fine adjustments or click to type.");
+    });
+}
+
 pub fn index_control(ui: &mut Ui, ior: &mut f32) {
     ui.label("Index of refraction");
     ui.add(
         egui::Slider::new(ior, IOR_RANGE)
             .custom_parser(|text| text.trim().parse::<f64>().ok().filter(|v| v.is_finite()))
-            .fixed_decimals(3)
+            .smart_aim(false)
+            .drag_value_speed(0.00001)
+            .fixed_decimals(5)
             .clamping(egui::SliderClamping::Edits),
     );
     ui.small("Click the number to type · Water 1.333");
 }
 
 #[test]
-fn showing_glass_controls_preserves_saved_tint_and_index() {
-    let saved = Material {
-        finish: Finish::Glass,
-        tint: [0.38, 0.89, 0.98],
-        ior: 1.5204,
-        optical_roughness: 0.1123,
-        ..Material::OBJECT
-    };
-    let mut material = saved;
-    let _ = egui::Context::default().run_ui(Default::default(), |ui| {
-        material.controls(ui, Material::OBJECT)
-    });
-    assert_eq!(material, saved);
+fn showing_material_controls_preserves_precise_values() {
+    for finish in [Finish::Standard, Finish::Glass, Finish::Reflective] {
+        let saved = Material {
+            finish,
+            light_absorption: 0.00003,
+            scatter_depth: 0.00007,
+            under_colour: Some([0.075, 0.7, 0.33]),
+            tint: [0.38, 0.89, 0.98],
+            ior: 1.5204,
+            optical_roughness: 0.1123,
+            ..Material::OBJECT
+        };
+        let mut material = saved;
+        let _ = egui::Context::default().run_ui(Default::default(), |ui| {
+            material.controls(ui, Material::OBJECT)
+        });
+        assert_eq!(material, saved);
+    }
 }

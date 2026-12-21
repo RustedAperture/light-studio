@@ -222,11 +222,30 @@ impl LightEditor {
                 if lamp.position.distance(lamp.target) < 0.001 {
                     ui.colored_label(GOLD, "Move the target away from the light.");
                 }
+                ui.checkbox(&mut lamp.is_source_visible, "Show source")
+                    .on_hover_text(
+                        "Show the emitting face directly in the camera. Reflections stay lit.",
+                    );
+                slider(ui, "Sharpness", &mut lamp.sharpness, 0.0..=1., "");
                 match &mut lamp.emitter {
-                    Emitter::Area { size, roll } => {
-                        slider(ui, "Width", &mut size.x, 0.05..=5., "");
-                        slider(ui, "Height", &mut size.y, 0.05..=5., "");
-                        slider(ui, "Roll", roll, -180.0..=180.0, "°");
+                    Emitter::Area {
+                        size,
+                        roll,
+                        is_ring,
+                        ring_width,
+                        falloff,
+                    } => {
+                        ui.small("Higher sharpness narrows the beam.");
+                        ui.checkbox(is_ring, "Ring stencil");
+                        if *is_ring {
+                            slider(ui, "Diameter", &mut size.x, 0.05..=5., "");
+                            slider(ui, "Ring width", ring_width, 0.02..=0.98, "");
+                        } else {
+                            slider(ui, "Width", &mut size.x, 0.05..=5., "");
+                            slider(ui, "Height", &mut size.y, 0.05..=5., "");
+                            slider(ui, "Roll", roll, -180.0..=180.0, "°");
+                        }
+                        slider(ui, "Edge falloff", falloff, 0.0..=1., "");
                     }
                     Emitter::Spot { spread, stencil } => {
                         slider(ui, "Spread", spread, 5.0..=150.0, "°");
@@ -285,13 +304,37 @@ impl LightEditor {
             if *tab == Tab::Lighting && is_selected && matches!(lamp.emitter, Emitter::Area { .. })
             {
                 let (u, v) = lamp.panel_axes();
-                let corners = [-u - v, u - v, u + v, -u + v]
-                    .map(|d| camera.project(view, lamp.position + d * 0.5));
-                if let [Some((a, _)), Some((b, _)), Some((c, _)), Some((d, _))] = corners {
-                    painter.add(egui::Shape::closed_line(
-                        vec![a, b, c, d],
-                        (1.5, color.gamma_multiply(0.8)),
-                    ));
+                if let Emitter::Area {
+                    is_ring: true,
+                    ring_width,
+                    ..
+                } = lamp.emitter
+                {
+                    for radius in [0.5, 0.5 * (1. - ring_width)] {
+                        let points: Option<Vec<_>> = (0..64)
+                            .map(|j| {
+                                let (s, c) = (std::f32::consts::TAU * j as f32 / 64.).sin_cos();
+                                camera
+                                    .project(view, lamp.position + radius * (u * c + v * s))
+                                    .map(|(p, _)| p)
+                            })
+                            .collect();
+                        if let Some(points) = points {
+                            painter.add(egui::Shape::closed_line(
+                                points,
+                                (1.5, color.gamma_multiply(0.8)),
+                            ));
+                        }
+                    }
+                } else {
+                    let corners = [-u - v, u - v, u + v, -u + v]
+                        .map(|d| camera.project(view, lamp.position + d * 0.5));
+                    if let [Some((a, _)), Some((b, _)), Some((c, _)), Some((d, _))] = corners {
+                        painter.add(egui::Shape::closed_line(
+                            vec![a, b, c, d],
+                            (1.5, color.gamma_multiply(0.8)),
+                        ));
+                    }
                 }
             }
             if let Some((pos, scale)) = center {

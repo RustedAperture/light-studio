@@ -83,7 +83,7 @@ impl Shape {
         let (u, v) = self.plane_axes();
         (u.y.abs() * self.size.x + v.y.abs() * self.size.y) * 0.5
     }
-    pub fn record(&self) -> [[f32; 4]; 5] {
+    pub fn record(&self) -> [[f32; 4]; 6] {
         let kind = match self.kind {
             Kind::Block => 0.,
             Kind::Sphere => 1.,
@@ -97,6 +97,7 @@ impl Shape {
             self.material.record(),
             u.extend(self.material.optical_parameter()).to_array(),
             v.extend(0.).to_array(),
+            self.material.layer(),
         ]
     }
     pub fn resize_from_base(&mut self, previous_height: f32) {
@@ -206,6 +207,10 @@ mod tests {
         shape.material.tint = [0.5, 1., 0.2];
         shape.material.optical_roughness = 0.2;
         assert_eq!(shape.record()[2], [0.5, 1., 0.2, 0.2]);
+        assert_eq!(shape.record()[5], [0.5, 1., 0.2, 0.]);
+        shape.material.under_colour = Some([0.2, 0.3, 0.4]);
+        shape.material.light_absorption = 0.9;
+        assert_eq!(shape.record()[5], [0.2, 0.3, 0.4, 0.9]);
         shape.material.finish = Finish::Standard;
         assert_eq!(shape.record()[2], [0.86, 0.055, 0.023, 0.35]);
     }
@@ -253,7 +258,7 @@ mod tests {
             assert_eq!(plane.hit(plane.center - dir, dir), Some(1.));
             assert!(plane.hit(plane.center - dir + Vec3::X * 0.6, dir).is_none());
         }
-        let [_, size, _, u, v] = plane.record();
+        let [_, size, _, u, v, _] = plane.record();
         assert_eq!(size[2], 0.);
         assert!(
             Vec3::from_slice(&u)

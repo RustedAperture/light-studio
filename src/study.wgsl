@@ -1,6 +1,7 @@
 struct Lamp {
     position:vec4f, power:vec4f, axis:vec4f,
     horizontal:vec4f, vertical:vec4f, stencil:vec4f,
+    sharpness:f32, falloff:f32, inner_radius:f32, show_source:f32,
 }
 struct Figure { placement:vec4f, surface:vec4f, finish:f32, ior:f32, root:f32, offset:f32 }
 struct Settings {
@@ -10,6 +11,7 @@ struct Settings {
     sun:vec4f, sun_direction:vec3f, sky_turn:f32, sky:vec3f, grid_width:f32,
     floor_surface:vec4f, finishes:vec4f,
     lamps:array<Lamp,8>, figures:array<Figure,8>,
+    figure_layers:array<vec4f,8>, floor_layer:vec4f,
 }
 @group(0) @binding(0) var<uniform> cfg: Settings;
 @group(0) @binding(1) var output: texture_storage_2d<rgba8unorm,write>;
@@ -79,7 +81,7 @@ fn shade_triangle(i:u32,figure:Figure,t:f32,u:f32,w:f32){
     hit=Hit(t,select(n,-n,finish!=2u && dot(n,d)>0.),figure.surface,finish,figure.ior,0.);
 }
 
-struct Primitive {center:vec3f,kind:f32,half_size:vec3f,finish:f32,color:vec4f,u:vec4f,v:vec4f}
+struct Primitive {center:vec3f,kind:f32,half_size:vec3f,finish:f32,color:vec4f,u:vec4f,v:vec4f,layer:vec4f}
 @group(0) @binding(5) var<storage,read> shapes:array<Primitive>;
 fn primitive(shape:Primitive){
     let r=shape.half_size;
@@ -177,7 +179,7 @@ fn sunlight()->vec3f{
 }
 fn spot_factor(lamp:Lamp,i:u32,ray:vec3f,forward:f32)->f32{
     let p=vec2f(dot(ray,lamp.horizontal.xyz),dot(ray,lamp.vertical.xyz))/(forward*lamp.position.w);
-    let cone=1.-smoothstep(.78,1.,length(p));
+    let cone=1.-smoothstep(mix(.78,.9999,lamp.sharpness),1.,length(p));
     let m=lamp.stencil;
     if cone<=0. || all(m.zw==vec2f(0.)){return cone;}
     let delta=p*.5-m.xy;
@@ -347,7 +349,13 @@ fn sample_lamp(lamp:Lamp)->vec3f{
         let area=lamp.position.w==0.;
         if area {
             // Uniform emitter samples keep total power fixed as the panel changes size.
-            source+=(random()-.5)*lamp.horizontal.xyz+(random()-.5)*lamp.vertical.xyz;
+            var uv=vec2f(random(),random());
+            if lamp.inner_radius>0. {
+                let radius=sqrt(mix(lamp.inner_radius*lamp.inner_radius,1.,uv.x));
+                let phi=6.283185*uv.y;
+                uv=.5*radius*vec2f(cos(phi),sin(phi));
+            }else{uv-=.5;}
+            source+=uv.x*lamp.horizontal.xyz+uv.y*lamp.vertical.xyz;
         }
         if !area && lamp.power.w>0.{
             let radius=lamp.power.w*sqrt(random());
@@ -356,6 +364,90 @@ fn sample_lamp(lamp:Lamp)->vec3f{
         }
         return source;
 }
+fn panel_profile(lamp:Lamp,source:vec3f)->f32{
+    let q=2.*(source-lamp.position.xyz);
+    let u=lamp.horizontal.xyz;
+    let v=lamp.vertical.xyz;
+    let uv=vec2f(dot(q,u)/dot(u,u),dot(q,v)/dot(v,v));
+    if any(abs(uv)>vec2f(1.)){return 0.;}
+    let edge=1.-uv*uv;
+    var profile=edge.x*edge.y;
+    if lamp.inner_radius>0.{
+        let r=length(uv);
+        if r<lamp.inner_radius || r>1.{return 0.;}
+        let offset=2.*(r-lamp.inner_radius)/(1.-lamp.inner_radius)-1.;
+        profile=max(0.,1.-offset*offset);
+    }
+    return mix(1.,profile,lamp.falloff);
+}
+
+fn panel_area(lamp:Lamp)->f32{
+    let area=length(lamp.horizontal.xyz)*length(lamp.vertical.xyz);
+    if lamp.inner_radius==0.{return area;}
+    return area*.785398*(1.-lamp.inner_radius*lamp.inner_radius);
+}
+
+fn beam_edge(lamp:Lamp)->vec2f{
+    let width=1.-.98*lamp.sharpness;
+    let inner=1.-width*width;
+    return vec2f(inner-.5*inner*width*width,inner);
+}
+
+// For narrow beams the cone footprint can be much smaller than the
+// panel. Sample the smaller domain and correct for its relative area.
+fn direct_sample(lamp:Lamp,p:vec3f)->vec4f{
+    if lamp.position.w==0. && lamp.sharpness>0.{
+        let height=dot(p-lamp.position.xyz,lamp.axis.xyz);
+        let cutoff=max(beam_edge(lamp).x,1e-9);
+        let r2=height*height*(1.-cutoff)/cutoff;
+        let ratio=3.141593*r2/panel_area(lamp);
+        if ratio<1.{
+            let angle=6.283185*random();
+            let offset=normalize(lamp.horizontal.xyz)*cos(angle)+normalize(lamp.vertical.xyz)*sin(angle);
+            return vec4f(p-height*lamp.axis.xyz+sqrt(r2*random())*offset,ratio);
+        }
+    }
+    return vec4f(sample_lamp(lamp),1.);
+}
+
+// Cosine-weighted power is uniform in cos²(theta). Normalise the
+// narrowed cone so sharper beams redistribute the same panel power.
+fn lamp_factor(lamp:Lamp,i:u32,source:vec3f,ray:vec3f,forward:f32)->f32{
+    if lamp.position.w>0.{return spot_factor(lamp,i,ray,forward);}
+    let edge=beam_edge(lamp);
+    var beam=forward;
+    if edge.y>0.{
+        beam*=smoothstep(edge.x,edge.y,forward*forward)/(1.-.5*(edge.x+edge.y));
+    }
+    return beam*panel_profile(lamp,source);
+}
+
+// Sources are emissive on the front only. They never obstruct shadow rays.
+fn source_hit(origin:vec3f,ray:vec3f,limit:f32,is_primary:bool)->vec4f{
+    var nearest=vec4f(0.,0.,0.,limit);
+    for(var i=0u;i<u32(cfg.lamp_count);i++){
+        let lamp=cfg.lamps[i];
+        let forward=dot(-ray,lamp.axis.xyz);
+        if (is_primary && lamp.show_source==0.) || forward<=1e-5 || all(lamp.power.rgb==vec3f(0.)){continue;}
+        let t=dot(origin-lamp.position.xyz,lamp.axis.xyz)/forward;
+        if t<=.0001 || t>=nearest.w{continue;}
+        let p=origin+t*ray;
+        var area=panel_area(lamp);
+        if lamp.position.w>0.{
+            // Give point spots a small visible aperture without softening their shadows.
+            let r=max(lamp.power.w,.025);
+            if distance(p,lamp.position.xyz)>r{continue;}
+            area=3.141593*r*r;
+        }
+        let factor=lamp_factor(lamp,i,p,ray,forward);
+        if factor>0.{
+            // Direct lighting folds Lambert's 1/pi into power. Undo it for radiance.
+            nearest=vec4f(lamp.power.rgb*(3.141593*factor/(area*forward)),t);
+        }
+    }
+    return nearest;
+}
+
 var<private> receiver:bool;
 fn lighting(p:vec3f,n:vec3f,view:vec3f,h:Hit,eta:f32)->vec3f{
     var l=vec3f(0.);
@@ -367,20 +459,20 @@ fn lighting(p:vec3f,n:vec3f,view:vec3f,h:Hit,eta:f32)->vec3f{
             l+=cfg.sun.rgb*dot(n,sun)*visibility(p,sun,1000.,true)*response(h.surface,n,view,sun,h.kind,eta);
         }
     }
+    // Optical rays already intersect emitters along their sampled path.
+    if h.kind!=0u{return l;}
     for(var i=0u;i<u32(cfg.lamp_count);i++){
         let lamp=cfg.lamps[i];
         if all(lamp.power.rgb==vec3f(0.)){continue;}
-        let source=sample_lamp(lamp);
-        let area=lamp.position.w==0.;
-        let d=source-p;
+        let source=direct_sample(lamp,p);
+        let d=source.xyz-p;
         let r2=dot(d,d);
         if r2<1e-8{continue;}
         let dir=d*inverseSqrt(r2);
         let cosine=dot(n,dir);
         let forward=dot(-dir,lamp.axis.xyz);
         if cosine<=0. || forward<=0.{continue;}
-        var factor=forward;
-        if !area {factor=spot_factor(lamp,i,-dir,forward);}
+        let factor=source.w*lamp_factor(lamp,i,source.xyz,-dir,forward);
         if factor>0.{
             l+=lamp.power.rgb*factor*cosine/r2*visibility(p,dir,sqrt(r2),true)*response(h.surface,n,view,dir,h.kind,eta);
         }
@@ -406,6 +498,29 @@ fn sphere_direction()->vec3f{
     return vec3f(r*cos(phi),r*sin(phi),z);
 }
 
+fn reflective_layer(id:u32,tint:vec3f)->vec4f{
+    if id==1u{return cfg.floor_layer;}
+    if id>=figure_id(0u){return cfg.figure_layers[id-figure_id(0u)];}
+    if id>=2u && id<2u+u32(cfg.count){return shapes[id-2u].layer;}
+    return vec4f(tint,0.);
+}
+
+// Blur irradiance in the tangent plane of a virtual sheet. Truncate the
+// sample at the rim so it cannot pick up light from outside the sheet.
+fn sheet_point(id:u32,p:vec3f,depth:f32)->vec3f{
+    let radius=depth*sqrt(-2.*log(max(1.-random(),1e-6)));
+    let phi=6.283185*random();
+    let offset=radius*vec2f(cos(phi),sin(phi));
+    if id==1u{return p+vec3f(offset.x,0.,offset.y);}
+    let sheet=shapes[id-2u];
+    let u=sheet.u.xyz;
+    let v=sheet.v.xyz;
+    let q=p-sheet.center;
+    let local=vec2f(dot(q,u),dot(q,v));
+    let coord=clamp(local+offset,-sheet.half_size.xy,sheet.half_size.xy);
+    return sheet.center+coord.x*u+coord.y*v;
+}
+
 fn radiance(start:vec3f,dir:vec3f)->vec3f{
     var origin=start;var ray=dir;
     var light=vec3f(0);var weight=vec3f(1);
@@ -414,6 +529,13 @@ fn radiance(start:vec3f,dir:vec3f)->vec3f{
     media.current=AIR;
     for(var i=0u;i<MAX_STEPS;i++){
         var h=trace(origin,ray);
+        if diffuse==0. {
+            let emitter=source_hit(origin,ray,h.t,i==0u);
+            if emitter.w<h.t{
+                light+=weight*absorption(media.current.rgb,emitter.w)*emitter.rgb;
+                break;
+            }
+        }
         if h.t>=1000.{light+=weight*environment(ray);break;}
         if any(media.current.rgb!=vec3f(1.)){weight*=absorption(media.current.rgb,h.t);}
         var p=origin+h.t*ray;
@@ -427,6 +549,12 @@ fn radiance(start:vec3f,dir:vec3f)->vec3f{
                 light+=weight*horizon*environment(ray);
                 weight*=1.-horizon;
             }
+        }
+        var layer=vec4f(0.);
+        if h.kind==1u {
+            layer=reflective_layer(id,h.surface.rgb);
+            weight*=1.-layer.w;
+            if layer.w>=1.{break;}
         }
         // Split reflective samples between the coating and a bounded
         // isotropic random walk. The IOR slot holds mean free path here.
@@ -455,9 +583,12 @@ fn radiance(start:vec3f,dir:vec3f)->vec3f{
                 }
                 if !escaped {break;}
             }else{
-                travel=depth;
+                let sample_point=sheet_point(id,p,depth);
+                travel=length(vec2f(depth,distance(sample_point,p)));
+                p=sample_point;
+                if id!=1u && random()<.5 {outward=-outward;}
             }
-            h.surface=vec4f(h.surface.rgb*absorption(h.surface.rgb,travel*3.),1.);
+            h.surface=vec4f(layer.rgb*absorption(h.surface.rgb,travel*3.),1.);
             h.kind=0u;
             ray=-outward;
         }

@@ -36,7 +36,11 @@ BodyChan and BodyKun travel with the project, including both meshes and their cr
 - **Reflective** and **Glass** share a tint and roughness setting. Start at 0 for a sharp reflection or clear glass. Switching back to Standard restores the painted colour and roughness.
 - Each mannequin has one material. Choose a figure by number in **Materials**. **Reset material** restores neutral matte shading.
 - For glass, drag **Index of refraction** or click its number and type a value from 1 to 4. Compare 1.333 for water with 1.5 for glass. Solid glass absorbs more colour over longer paths. A glass plane acts as a thin sheet. Even black glass transmits about 5% of light over one scene unit, with more transmission through thinner objects.
-- **Reflective** retains a surface reflection at black. Raise **Subsurface scattering** to let light travel into the material. Its value is the average distance between scattering events, in scene units. The renderer follows up to eight internal scattering events on solids. The floor and planes use a local approximation. Start around 0.05 and increase the sample count to reduce grain.
+- Drag a material number for adjustments of 0.00001 or click to type. Roughness, absorption and scattering sliders give more travel to low values.
+- **Light absorption** on Reflective darkens both the reflection and the light returning from below it. Zero keeps the full response, even for a black tint. One absorbs all light.
+- **Subsurface scattering** sets the average distance between scattering events in scene units. Solids use up to eight internal events. Start around 0.05 and increase samples to reduce grain.
+- **Underlayer** changes the colour beneath the reflective coating. It becomes visible as you raise scattering. **Match tint** links it back to the surface tint.
+- To simulate a translucent sheet, select a plane, set **Reflective**, raise scattering and aim a light at its back. Light spreads sideways and reaches the camera from either face without adding geometry. The floor spreads light on its top face only.
 - **Reflective + glass** on Stage adds the demo props. Reflections and refraction work at zero diffuse bounces.
 
 Older projects keep the studio backdrop and open Mirror materials as Reflective with scattering off. Projects using the retired Female and Male rigs are unsupported.
@@ -50,7 +54,10 @@ Older projects keep the studio backdrop and open Mirror materials as Reflective 
 - Set the sun’s azimuth around the stage, elevation above the horizon and softness in degrees. Zero softness makes sharp shadows. Sky provides independent fill.
 - Add up to eight local lights in any combination of **+ Spot** and **+ Area**. Drag a numbered circle or rectangle to move it parallel to the camera. Type or drag the X, Y and Z fields for precise placement.
 - Turn on **Show aim handle** and drag the crosshair, or change the aim target coordinates. **Reset aim** points back to the centre of the figure’s starting position.
-- Set the spot’s full cone angle with **Spread**. Increase **Source radius** for softer shadows or use zero for a point source. For area lights, change the panel width, height and roll. Larger panels soften shadows while keeping total power constant.
+- Set the spot’s full cone angle with **Spread**. Increase **Source radius** for softer shadows or use zero for a point source. Increase **Sharpness** for a crisper cone edge.
+- Set an area light’s width, height and roll. **Sharpness** narrows its beam toward a straight projection. **Edge falloff** dims the edges of the panel to mimic a softbox.
+- Turn on **Ring stencil** for a circular emitter. **Diameter** shares the panel width. **Ring width** sets the lit fraction of the radius. Falloff feathers both edges. High sharpness makes the ring pattern clearer on a nearby surface.
+- **Show source** makes the emitting face visible directly to the camera. Position yourself in the beam to see it. Turn this off to hide the face while keeping the light and its reflections. A zero-radius spot uses a small visible disc.
 - Select a spot and drop a PNG onto the window. Black blocks its beam and white transmits it. Adjust the stencil’s offset, scale and rotation. Uncheck **Stencil** to bypass it or drop another image to replace it. Each spotlight has its own mask.
 
 Intensity uses relative units. Colour temperature approximates blackbody colour. The area panels emit from one side and their outlines are viewport guides.

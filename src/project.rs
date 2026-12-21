@@ -15,7 +15,7 @@ use std::{
     path::Path,
 };
 
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const BODY_CREDITS: &str = "BodyChan - BodyKun Posable Drawing Figures, supplied as CC0 1.0 https://creativecommons.org/publicdomain/zero/1.0/ . Converted to a T-pose and mapped to Light Study pose controls.";
 
@@ -181,11 +181,19 @@ impl Project {
         }
         for lamp in &l.lamps {
             let ok = match &lamp.emitter {
-                Emitter::Area { size, roll } => {
+                Emitter::Area {
+                    size,
+                    roll,
+                    ring_width,
+                    falloff,
+                    ..
+                } => {
                     size.is_finite()
                         && size.min_element() >= 0.05
                         && size.max_element() <= 5.
                         && (-180.0..=180.).contains(roll)
+                        && (0.0..=1.).contains(falloff)
+                        && (0.02..=0.98).contains(ring_width)
                 }
                 Emitter::Spot { spread, stencil } => {
                     (5.0..=150.).contains(spread)
@@ -198,6 +206,7 @@ impl Project {
                 }
             };
             if !(0.0..=1.).contains(&lamp.radius)
+                || !(0.0..=1.).contains(&lamp.sharpness)
                 || !valid(lamp.source)
                 || !lamp.position.is_finite()
                 || !lamp.target.is_finite()
@@ -370,6 +379,22 @@ mod tests {
         project.stages[1].push(plane);
         project.stages[1][0].material.finish = Finish::Reflective;
         project.stages[1][0].material.scatter_depth = 0.05;
+        project.stages[1][0].material.light_absorption = 0.00003;
+        project.stages[1][0].material.under_colour = Some([0.2, 0.8, 0.4]);
+        let area = &mut project.scene.lighting.lamps[1];
+        area.sharpness = 0.9;
+        area.is_source_visible = false;
+        if let Emitter::Area {
+            is_ring,
+            ring_width,
+            falloff,
+            ..
+        } = &mut area.emitter
+        {
+            *is_ring = true;
+            *ring_width = 0.12;
+            *falloff = 0.7;
+        }
         project.stages[0][0].material = Material {
             finish: Finish::Glass,
             tint: [0.3, 0.8, 1.],
@@ -473,6 +498,17 @@ mod tests {
             ("/scene/samples", serde_json::json!(127)),
             ("/scene/samples", serde_json::json!(8192)),
             ("/scene/floor/scatter_depth", serde_json::json!(-0.5)),
+            ("/scene/floor/light_absorption", serde_json::json!(1.1)),
+            ("/scene/floor/under_colour", serde_json::json!([1, -1, 0])),
+            ("/scene/lighting/lamps/0/sharpness", serde_json::json!(1.1)),
+            (
+                "/scene/lighting/lamps/1/emitter/Area/ring_width",
+                serde_json::json!(0),
+            ),
+            (
+                "/scene/lighting/lamps/1/emitter/Area/falloff",
+                serde_json::json!(2),
+            ),
             ("/scene/depth", serde_json::json!(15)),
             ("/scene/caustic_size", serde_json::json!(0)),
             ("/scene/caustic_size", serde_json::json!(25)),

@@ -1,6 +1,8 @@
 use crate::lighting::{LAMP_FLOATS, MASK_PIXELS, MAX_LAMPS};
 const FIGURE_START: usize = 44 + MAX_LAMPS * LAMP_FLOATS;
-const UNIFORM_FLOATS: usize = FIGURE_START + 12 * crate::scene::MAX_FIGURES;
+const LAYER_START: usize = FIGURE_START + 12 * crate::scene::MAX_FIGURES;
+const UNIFORM_FLOATS: usize = LAYER_START + 4 * (crate::scene::MAX_FIGURES + 1);
+const SHAPE_BYTES: u64 = std::mem::size_of::<[[f32; 4]; 6]>() as u64;
 use crate::scene::{Figure, Scene};
 use crate::shapes::Shape;
 use eframe::{egui, egui_wgpu::RenderState, wgpu::*};
@@ -104,7 +106,10 @@ impl Renderer {
                 .expect("Cannot load bundled drawing figures");
         let hardware = crate::ray_query::RayScene::new(d, &models.data);
         let (mannequin, capacity) = Self::model_buffer(&gpu, &models);
-        let shapes = buffer(80 * 16, BufferUsages::STORAGE | BufferUsages::COPY_DST);
+        let shapes = buffer(
+            SHAPE_BYTES * 16,
+            BufferUsages::STORAGE | BufferUsages::COPY_DST,
+        );
         Self {
             shapes,
             uploaded: Vec::new(),
@@ -367,7 +372,9 @@ impl Renderer {
         if !s.is_figure_visible {
             return (0, 0);
         }
+        let (data, layers) = data.split_at_mut(LAYER_START - FIGURE_START);
         if s.figures.is_empty() {
+            layers[..4].copy_from_slice(&s.base_mesh.layer());
             data[3] = 1.;
             data[4..8].copy_from_slice(&s.base_mesh.record());
             data[8] = s.base_mesh.kind();
@@ -420,6 +427,7 @@ impl Renderer {
                     (base, root)
                 }
             };
+            layers[4 * count..][..4].copy_from_slice(&pose.material.layer());
             let slot = &mut data[12 * count..][..12];
             slot[..4].copy_from_slice(&figure.position.extend(figure.scale).to_array());
             slot[4..8].copy_from_slice(&pose.material.record());
@@ -457,7 +465,7 @@ impl Renderer {
             );
         }
         let (extent, depth) = s.preview(size, moving);
-        let grow = shapes.len() as u64 * 80 > self.shapes.size();
+        let grow = shapes.len() as u64 * SHAPE_BYTES > self.shapes.size();
         let sky = s.lighting.environment.current();
         let is_new_pixels = self
             .last
@@ -492,7 +500,7 @@ impl Renderer {
             if grow {
                 self.shapes = self.gpu.device.create_buffer(&BufferDescriptor {
                     label: Some("Primitives"),
-                    size: 80 * shapes.len().next_power_of_two() as u64,
+                    size: SHAPE_BYTES * shapes.len().next_power_of_two() as u64,
                     usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
@@ -588,6 +596,7 @@ impl Renderer {
         data[36..40].copy_from_slice(&s.floor.record());
         data[40] = s.floor.kind();
         data[41] = s.floor.optical_parameter();
+        data[UNIFORM_FLOATS - 4..].copy_from_slice(&s.floor.layer());
         let rays = if moving { 32768u32 } else { 131072 };
         if size_units > 0 {
             data[35] = grid_width(size_units) as f32;

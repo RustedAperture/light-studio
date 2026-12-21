@@ -2,7 +2,7 @@ use glam::{Vec2, Vec3, vec3};
 use std::sync::Arc;
 
 pub const MAX_LAMPS: usize = 8;
-pub const LAMP_FLOATS: usize = 24;
+pub const LAMP_FLOATS: usize = 28;
 pub const MASK_PIXELS: usize = 256 * 256;
 
 #[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -84,11 +84,21 @@ pub enum Emitter {
     Area {
         size: Vec2,
         roll: f32,
+        #[serde(default)]
+        falloff: f32,
+        #[serde(default)]
+        is_ring: bool,
+        #[serde(default = "ring_width")]
+        ring_width: f32,
     },
 }
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Lamp {
+    #[serde(default = "show_source")]
+    pub is_source_visible: bool,
+    #[serde(default)]
+    pub sharpness: f32,
     pub source: Source,
     #[serde(default)]
     pub radius: f32,
@@ -97,9 +107,18 @@ pub struct Lamp {
     pub emitter: Emitter,
 }
 
+fn show_source() -> bool {
+    true
+}
+fn ring_width() -> f32 {
+    0.24
+}
+
 impl Lamp {
     pub fn spot() -> Self {
         Self {
+            is_source_visible: true,
+            sharpness: 0.,
             source: Source::new(1., 4300.),
             radius: 0.095,
             position: vec3(0.70525, 1.959, 1.5),
@@ -113,6 +132,8 @@ impl Lamp {
 
     pub fn area() -> Self {
         Self {
+            is_source_visible: true,
+            sharpness: 0.,
             source: Source::new(1., 5600.),
             radius: 0.,
             position: vec3(-1.2, 2., 1.),
@@ -120,6 +141,9 @@ impl Lamp {
             emitter: Emitter::Area {
                 size: Vec2::new(1., 0.75),
                 roll: 0.,
+                is_ring: false,
+                ring_width: ring_width(),
+                falloff: 0.,
             },
         }
     }
@@ -141,7 +165,14 @@ impl Lamp {
         let axis = self.axis();
         let right = axis.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::X);
         let up = right.cross(axis);
-        if let Emitter::Area { size, roll } = self.emitter {
+        if let Emitter::Area {
+            size,
+            roll,
+            is_ring,
+            ..
+        } = self.emitter
+        {
+            let size = if is_ring { Vec2::splat(size.x) } else { size };
             let (s, c) = roll.to_radians().sin_cos();
             ((right * c + up * s) * size.x, (up * c - right * s) * size.y)
         } else {
@@ -159,6 +190,20 @@ impl Lamp {
         data[0..4].copy_from_slice(&self.position.extend(spread).to_array());
         data[4..7].copy_from_slice(&(6. * self.source.emission()).to_array());
         data[7] = self.radius;
+        data[24] = self.sharpness;
+        if let Emitter::Area {
+            falloff,
+            is_ring,
+            ring_width,
+            ..
+        } = self.emitter
+        {
+            data[25] = falloff;
+            if is_ring {
+                data[26] = 1. - ring_width;
+            }
+        }
+        data[27] = f32::from(self.is_source_visible);
         data[8..11].copy_from_slice(&self.axis().to_array());
         data[12..15].copy_from_slice(&right.to_array());
         data[16..19].copy_from_slice(&up.to_array());
@@ -247,9 +292,35 @@ mod tests {
             if is_enabled {
                 assert_eq!(record, initial);
             } else {
-                assert_eq!(&record[20..], &[0.; 4]);
+                assert_eq!(&record[20..24], &[0.; 4]);
             }
         }
+    }
+
+    #[test]
+    fn ring_emission_uses_the_width_as_diameter_and_keeps_panel_dimensions() {
+        let mut lamp = Lamp::area();
+        lamp.sharpness = 0.7;
+        lamp.is_source_visible = false;
+        if let Emitter::Area {
+            is_ring,
+            ring_width,
+            falloff,
+            ..
+        } = &mut lamp.emitter
+        {
+            *is_ring = true;
+            *ring_width = 0.25;
+            *falloff = 0.6;
+        }
+        let (u, v) = lamp.panel_axes();
+        assert!((u.length() - v.length()).abs() < 1e-6);
+        assert_eq!(&lamp.record()[24..], &[0.7, 0.6, 0.75, 0.]);
+        if let Emitter::Area { is_ring, .. } = &mut lamp.emitter {
+            *is_ring = false;
+        }
+        assert!((lamp.panel_axes().1.length() - 0.75).abs() < 1e-6);
+        assert_eq!(lamp.record()[26], 0.);
     }
 
     #[test]
@@ -261,6 +332,9 @@ mod tests {
             lamp.emitter = Emitter::Area {
                 size: Vec2::new(2., 0.75),
                 roll: 37.,
+                is_ring: false,
+                ring_width: ring_width(),
+                falloff: 0.,
             };
             let data = lamp.record();
             let normal = Vec3::from_slice(&data[8..]);
