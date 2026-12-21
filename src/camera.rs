@@ -9,6 +9,8 @@ pub struct Camera {
     fov: f32,
     height: f32,
     is_ortho: bool,
+    #[serde(default)]
+    pub orbit_point: Option<Vec3>,
 }
 
 impl Default for Camera {
@@ -20,6 +22,7 @@ impl Default for Camera {
             fov: 2. * 0.325_f32.atan().to_degrees(),
             height: 3.25,
             is_ortho: false,
+            orbit_point: None,
         }
     }
 }
@@ -27,6 +30,7 @@ impl Default for Camera {
 impl Camera {
     pub fn is_valid(self) -> bool {
         self.position.is_finite()
+            && self.orbit_point.is_none_or(|p| p.is_finite())
             && self.yaw.is_finite()
             && (-1.56..=1.56).contains(&self.pitch)
             && (10.0..=110.0).contains(&self.fov)
@@ -103,6 +107,20 @@ impl Camera {
             v.normalized()
         }
     }
+    fn orbit(&mut self, pivot: Vec3, drag: Vec2) {
+        // Keep the pivot fixed in view space, even for off-centre compositions.
+        let offset = self.position - pivot;
+        let local = vec3(
+            offset.dot(self.right()),
+            offset.dot(self.up()),
+            offset.dot(self.forward()),
+        );
+        self.yaw -= drag.x * 0.005;
+        self.pitch = (self.pitch + drag.y * 0.005).clamp(-1.56, 1.56);
+        self.position =
+            pivot + self.right() * local.x + self.up() * local.y + self.forward() * local.z;
+    }
+
     fn fly(&mut self, look: Vec2, keys: Vec3, dt: f32, speed: f32) {
         self.yaw += look.x * 0.003;
         self.pitch = (self.pitch - look.y * 0.003).clamp(-1.56, 1.56);
@@ -191,7 +209,55 @@ impl Navigation {
         moving
     }
 
-    pub fn controls(&mut self, ui: &mut Ui, camera: &mut Camera) {
+    pub fn orbit_drag(
+        &self,
+        camera: &mut Camera,
+        selection: Vec3,
+        surface: &egui::Response,
+    ) -> bool {
+        if self.is_locked || !surface.dragged_by(egui::PointerButton::Primary) {
+            return false;
+        }
+        let delta = surface.drag_delta();
+        if delta == Vec2::ZERO {
+            return false;
+        }
+        camera.orbit(camera.orbit_point.unwrap_or(selection), delta);
+        true
+    }
+
+    pub fn point_handle(&self, ui: &mut Ui, view: Rect, camera: &mut Camera) {
+        let Some(point) = camera.orbit_point else {
+            return;
+        };
+        let Some((pos, scale)) = camera.project(view, point) else {
+            return;
+        };
+        let painter = ui.painter().with_clip_rect(view);
+        painter.circle(
+            pos,
+            10.,
+            egui::Color32::from_black_alpha(155),
+            (1.6, crate::GOLD),
+        );
+        for axis in [Vec2::X, Vec2::Y] {
+            painter.line_segment([pos - axis * 15., pos + axis * 15.], (1.4, crate::GOLD));
+        }
+        if !self.is_locked {
+            let handle = ui
+                .interact(
+                    Rect::from_center_size(pos, Vec2::splat(30.)).intersect(view),
+                    ui.id().with("orbit-point"),
+                    egui::Sense::drag(),
+                )
+                .on_hover_cursor(egui::CursorIcon::Grab);
+            if handle.dragged_by(egui::PointerButton::Primary) {
+                camera.orbit_point = Some(point + camera.drag(handle.drag_delta(), scale));
+            }
+        }
+    }
+
+    pub fn controls(&mut self, ui: &mut Ui, camera: &mut Camera, selection: Vec3) {
         ui.horizontal(|ui| {
             ui.strong("Camera");
             ui.checkbox(&mut self.is_locked, "Lock");
@@ -201,6 +267,49 @@ impl Navigation {
             {
                 *camera = Camera::default();
             }
+        });
+        ui.add_enabled_ui(!self.is_locked, |ui| {
+            ui.spacing_mut().item_spacing = vec2(4., 5.);
+            ui.horizontal(|ui| {
+                ui.label("Orbit");
+                if ui
+                    .selectable_label(camera.orbit_point.is_none(), "Selection")
+                    .clicked()
+                {
+                    camera.orbit_point = None;
+                }
+                if ui
+                    .selectable_label(camera.orbit_point.is_some(), "Point")
+                    .clicked()
+                {
+                    camera.orbit_point.get_or_insert(selection);
+                }
+                if ui
+                    .button("Aim")
+                    .on_hover_text("Centre the orbit target in the view")
+                    .clicked()
+                {
+                    let offset = camera.orbit_point.unwrap_or(selection) - camera.position;
+                    if let Some(dir) = offset.try_normalize() {
+                        camera.yaw = dir.x.atan2(-dir.z);
+                        camera.pitch = dir.y.clamp(-1., 1.).asin().clamp(-1.56, 1.56);
+                    }
+                }
+            });
+            if let Some(p) = &mut camera.orbit_point {
+                ui.horizontal(|ui| {
+                    for (axis, label) in ["X ", "Y ", "Z "].into_iter().enumerate() {
+                        ui.add(
+                            egui::DragValue::new(&mut p[axis])
+                                .prefix(label)
+                                .speed(0.01)
+                                .fixed_decimals(2),
+                        );
+                    }
+                });
+                ui.small("Drag the gold crosshair to move the point.");
+            }
+            ui.small("Left-drag empty space to orbit.");
         });
         ui.small("Hold right-click to look · WASD to fly");
         ui.small("Space up · Ctrl down · Wheel to zoom");
@@ -294,6 +403,7 @@ mod tests {
                 fov: 49.,
                 height: 2.5,
                 is_ortho,
+                orbit_point: None,
             };
             let light = vec3(0.5, 1.8, 1.5);
             let (pixel, scale) = c.project(view, light).unwrap();
@@ -310,12 +420,34 @@ mod tests {
         }
     }
     #[test]
+    fn orbit_preserves_distance_and_screen_position_for_an_off_axis_pivot() {
+        let view = Rect::from_min_size(pos2(40., 0.), vec2(900., 660.));
+        let pivot = vec3(0.55, 1.5, -0.6);
+        for is_ortho in [false, true] {
+            let mut camera = Camera {
+                is_ortho,
+                ..Default::default()
+            };
+            let pixel = camera.project(view, pivot).unwrap().0;
+            let distance = camera.position.distance(pivot);
+            for drag in [vec2(155., -76.), vec2(12., 2000.), vec2(-910., -3200.)] {
+                camera.orbit(pivot, drag);
+                assert!(camera.is_valid());
+                assert!(camera.project(view, pivot).unwrap().0.distance(pixel) < 0.001);
+                assert!((camera.position.distance(pivot) - distance).abs() < 1e-5);
+            }
+        }
+    }
+
+    #[test]
     fn displaying_camera_controls_preserves_saved_precision() {
         let ctx = Context::default();
         let mut nav = Navigation::default();
         let mut camera = Camera::default();
         let before = camera;
-        let _ = ctx.run_ui(RawInput::default(), |ui| nav.controls(ui, &mut camera));
+        let _ = ctx.run_ui(RawInput::default(), |ui| {
+            nav.controls(ui, &mut camera, Vec3::Y)
+        });
         assert_eq!(camera, before);
     }
 

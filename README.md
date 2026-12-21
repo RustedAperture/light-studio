@@ -36,8 +36,9 @@ BodyChan and BodyKun travel with the project, including both meshes and their cr
 - **Reflectivity** mixes in a tinted mirror. For a mirror, use white, reflectivity and specular strength at 1, roughness at 0. At roughness 1 the base is matte.
 - **Specular strength** controls surface highlights, mirror reflections, clear coat and glass reflections. Zero turns them off. Light trapped inside glass can still reflect internally.
 - **Translucency** sends the remaining light through the surface. For clear glass, set white, translucency 1, reflectivity 0, roughness 0 and **Index of refraction** 1.5. Increase roughness to frost it. Use 1.333 for water.
+- **Transmission tint** controls how strongly the base colour filters light in glass, shadows and caustics. Use 0 for clear transmission, 1 for the original strength, or up to 16 for a stronger tint. Longer paths through a solid pick up more colour.
 - **Light absorption** darkens the material. Solid glass also absorbs its base colour over distance. A plane uses a thin sheet approximation.
-- **Subsurface scattering** has independent **Intensity** and **Depth**. Intensity sets the fraction of light that scatters. Depth sets the mean path length in scene units. Either at zero turns scattering off. Try depth 0.05, intensity 0.5 and a contrasting **Underlayer**. **Match base** links the colours again.
+- **Subsurface scattering** has independent **Intensity** and **Depth**. Intensity sets the fraction of diffuse light that scatters beneath the surface. Reflections and transmitted light keep their share. Depth sets the mean path length in scene units. Either at zero turns scattering off. Try depth 0.05, intensity 0.5 and a contrasting **Underlayer**. **Match base** links the colours again.
 - Backlight a plane for thin translucent fabric. Light spreads sideways and reaches the camera from either face. The floor spreads light on its top face only.
 - **Clear coat** adds a neutral glossy layer with independent roughness. For polished latex, start with a dark saturated base, roughness 0.88, specular strength 1, coat strength 1, coat roughness 0.12 and reflectivity and translucency 0. Try large softboxes. This approximation follows the layered dielectric approach in [OpenPBR](https://help.maxon.net/r3d/houdini/en-us/Content/html/Material%2BOpenPBR.html).
 - **Reflective + glass** on Stage adds the demo props. Reflections and refraction work at zero diffuse bounces.
@@ -54,7 +55,7 @@ Older projects load with their active base colour or optical tint and roughness.
 - Add up to eight local lights in any combination of **+ Spot** and **+ Area**. Drag a numbered circle or rectangle to move it parallel to the camera. Type or drag the X, Y and Z fields for precise placement.
 - Turn on **Show aim handle** and drag the crosshair, or change the aim target coordinates. **Reset aim** points back to the centre of the figure’s starting position.
 - Set the spot’s full cone angle with **Spread**. The camera shows the beam diameter at the aim distance as a disc centred on the light. Reflections and shadows use the physical aperture. Increase **Source radius** for softer shadows or use zero for a point source. Increase **Sharpness** for a crisper cone edge.
-- Set an area light’s width, height and roll. **Sharpness** narrows its beam toward a straight projection. **Edge falloff** dims the edges of the panel to mimic a softbox.
+- Set an area light’s width, height and roll. **Sharpness** narrows its beam toward a straight projection. **Edge falloff** dims the edges of the panel to mimic a softbox. At 1 the centre stays at full brightness and the surrounding panel fades steeply.
 - Turn on **Ring stencil** for a circular emitter. **Diameter** shares the panel width. **Ring width** sets the lit fraction of the radius. Falloff feathers both edges. High sharpness makes the ring pattern clearer on a nearby surface.
 - **Show source** makes the emitting face visible directly to the camera. Position yourself in the beam to see it. Turn this off to hide the face while keeping the light and its reflections. A zero-radius spot uses a small visible disc.
 - Select a spot and drop a PNG onto the window. Black blocks its beam and white transmits it. Adjust the stencil’s offset, scale and rotation. Uncheck **Stencil** to bypass it or drop another image to replace it. Each spotlight has its own mask.
@@ -63,6 +64,8 @@ Intensity uses relative units. Colour temperature approximates blackbody colour.
 
 ## Frame a reference
 
+- Left-drag empty space to orbit the selected object. With no primitive selected, the camera orbits the active visible mannequin or a default point one unit above the origin. Dragging a primitive in Stage still moves it.
+- Choose **Stage → Orbit → Point** to place a pivot. Drag its gold crosshair or edit X, Y and Z. **Aim** centres the target. Orbit preserves the framing and distance in both projections. Saved views and projects remember custom points.
 - Point inside the viewport. Hold right-click to look and release it to edit. **WASD** follows your horizontal heading. **Space** rises and **Ctrl** descends. You can fly through objects.
 - Adjust **Fly speed** for fine positioning or faster travel. Scroll over the viewport to change perspective field of view or orthographic height.
 - **Home** restores the initial view. **Lock** prevents flight and reframing while you edit the scene.

@@ -15,7 +15,7 @@ use std::{
     path::Path,
 };
 
-const VERSION: u32 = 7;
+const VERSION: u32 = 8;
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const BODY_CREDITS: &str = "BodyChan - BodyKun Posable Drawing Figures, supplied as CC0 1.0 https://creativecommons.org/publicdomain/zero/1.0/ . Converted to a T-pose and mapped to Light Study pose controls.";
 
@@ -360,6 +360,7 @@ mod tests {
         let mut project = example();
         project.scene.floor = Material::new([0.8, 0.05, 0.05]);
         project.scene.figure_position = vec3(0.2, 0.1, -0.3);
+        project.scene.camera.orbit_point = Some(vec3(0.2, 1.55, -0.5));
         project.active_model = Some("CG Male".into());
         project.scene.lighting.lamps[0].radius = 0.34;
         let mut plane = Shape::new(Kind::Plane, 0);
@@ -405,6 +406,7 @@ mod tests {
         }
         project.stages[0][0].material = Material {
             translucency: 0.75,
+            tint_strength: 6.32,
             color: [0.3, 0.8, 1.],
             roughness: 0.14,
             ior: 1.333,
@@ -518,6 +520,7 @@ mod tests {
                 serde_json::json!(2),
             ),
             ("/scene/depth", serde_json::json!(15)),
+            ("/scene/floor/tint_strength", serde_json::json!(16.01)),
             ("/scene/lighting/sun/colour", serde_json::json!([2, 0, 0])),
             ("/scene/floor/translucency", serde_json::json!(-0.2)),
             ("/scene/floor/reflectivity", serde_json::json!(1.1)),

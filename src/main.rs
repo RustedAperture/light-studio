@@ -297,8 +297,20 @@ impl App {
         ui.add(egui::Slider::new(&mut self.s.depth, 0..=8));
         ui.small("0 keeps reflections and glass");
     }
+    fn orbit_selection(&self) -> glam::Vec3 {
+        if let Some(center) = self.editors[self.s.is_study as usize].selected_center() {
+            return center;
+        }
+        let f = &self.s.figures[self.selected];
+        if self.s.is_figure_visible && f.is_visible {
+            return f.position + (glam::Vec3::Y + f.pose().translation) * f.scale;
+        }
+        glam::Vec3::Y
+    }
+
     fn stage(&mut self, ui: &mut egui::Ui) {
-        self.nav.controls(ui, &mut self.s.camera);
+        let selection = self.orbit_selection();
+        self.nav.controls(ui, &mut self.s.camera, selection);
         ui.separator();
         ui.strong("Scene");
         ui.horizontal(|ui| {
@@ -365,11 +377,17 @@ impl eframe::App for App {
                     !self.files.blocks_flight() && self.nav.input(&ctx, view, &mut self.s.camera);
                 let camera = self.s.camera;
                 let image_slot = ui.painter().add(egui::Shape::Noop);
+                let selection = self.orbit_selection();
+                let surface = ui.interact(
+                    view,
+                    ui.id().with("viewport"),
+                    egui::Sense::click_and_drag(),
+                );
                 let editor = &mut self.editors[self.s.is_study as usize];
                 let is_editable =
                     !self.files.is_busy() && !ctx.input(|i| i.pointer.secondary_down());
                 if is_editable && self.tab == Tab::Materials {
-                    editor.pick_material(ui, view, camera);
+                    editor.pick_material(&surface, view, camera);
                 } else if is_editable && !self.nav.is_clean {
                     let f = &mut self.s.figures[self.selected];
                     let is_visible =
@@ -391,7 +409,7 @@ impl eframe::App for App {
                             f.position.y = f.position.y.max(-bottom * f.scale);
                         }
                     } else if self.tab == Tab::Stage {
-                        moving |= editor.overlay(ui, view, camera);
+                        moving |= editor.overlay(ui, view, camera, &surface);
                         if is_visible && let Some(rig) = rig {
                             rig.restore(f.pose());
                             moving |=
@@ -402,6 +420,14 @@ impl eframe::App for App {
                     moving |=
                         self.lights
                             .overlay(ui, view, camera, &mut self.s.lighting, &mut self.tab);
+                }
+                if is_editable && !self.files.blocks_flight() {
+                    if !self.nav.is_clean {
+                        self.nav.point_handle(ui, view, &mut self.s.camera);
+                    }
+                    if !moving {
+                        moving = self.nav.orbit_drag(&mut self.s.camera, selection, &surface);
+                    }
                 }
                 moving |= ctx.dragged_id().is_some() && ctx.input(|i| i.pointer.primary_down());
                 let size = view.size() * ctx.pixels_per_point();

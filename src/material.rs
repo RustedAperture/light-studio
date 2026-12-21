@@ -8,6 +8,7 @@ pub struct Material {
     pub roughness: f32,
     pub reflectivity: f32,
     pub translucency: f32,
+    pub tint_strength: f32,
     pub specular: f32,
     pub ior: f32,
     pub scatter_depth: f32,
@@ -37,6 +38,7 @@ struct StoredMaterial {
     roughness: Option<f32>,
     reflectivity: Option<f32>,
     translucency: Option<f32>,
+    tint_strength: Option<f32>,
     specular: Option<f32>,
     ior: Option<f32>,
     scatter_depth: Option<f32>,
@@ -52,6 +54,7 @@ impl From<StoredMaterial> for Material {
         let mut m = Self::new(old.color);
         m.roughness = old.roughness.unwrap_or(m.roughness);
         m.ior = old.ior.unwrap_or(m.ior);
+        m.tint_strength = old.tint_strength.unwrap_or(1.);
         m.under_colour = old.under_colour;
         m.light_absorption = old.light_absorption.unwrap_or(0.);
         m.scatter_depth = old.scatter_depth.unwrap_or(0.);
@@ -99,6 +102,7 @@ impl Material {
             roughness: 1.,
             reflectivity: 0.,
             translucency: 0.,
+            tint_strength: 1.,
             specular: 1.,
             scatter_intensity: 0.65,
             coat: 0.,
@@ -114,6 +118,7 @@ impl Material {
 
     pub fn is_valid(self) -> bool {
         (0.0..=0.5).contains(&self.scatter_depth)
+            && (0.0..=16.).contains(&self.tint_strength)
             && IOR_RANGE.contains(&self.ior)
             && self
                 .color
@@ -142,7 +147,12 @@ impl Material {
                 self.specular,
                 self.scatter_intensity,
             ],
-            [self.scatter_depth, self.coat, self.coat_roughness, 0.],
+            [
+                self.scatter_depth,
+                self.coat,
+                self.coat_roughness,
+                self.tint_strength,
+            ],
         ]
     }
 
@@ -177,6 +187,8 @@ impl Material {
         fine_slider(ui, "Specular strength", &mut self.specular, 1.);
         ui.small("Zero removes highlights and reflections.");
         fine_slider(ui, "Translucency", &mut self.translucency, 1.);
+        fine_slider(ui, "Transmission tint", &mut self.tint_strength, 16.);
+        ui.small("0 is clear · 1 is original · higher tints more");
         index_control(ui, &mut self.ior);
         fine_slider(ui, "Light absorption", &mut self.light_absorption, 1.);
         ui.separator();
@@ -258,6 +270,7 @@ fn legacy_optical_surfaces_keep_the_active_colour_and_roughness() {
             "finish":name,"color":[0,0,0],"tint":[0.2,0.8,1],"optical_roughness":0.22,"roughness":0.6
         })).unwrap();
         assert_eq!(m.record(), [0.2, 0.8, 1., 0.22]);
+        assert_eq!(m.layers()[2][3], 1.);
         assert_eq!((m.reflectivity, m.translucency), (mirror, glass));
     }
 }

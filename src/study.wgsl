@@ -7,7 +7,7 @@ struct Figure { placement:vec4f, surface:vec4f, finish:f32, ior:f32, root:f32, o
 struct Layers {
     under:vec3f, absorption:f32,
     reflectivity:f32, translucency:f32, specular:f32, scattering:f32,
-    depth:f32, coat:f32, coat_roughness:f32, pad:f32,
+    depth:f32, coat:f32, coat_roughness:f32, tint_strength:f32,
 }
 struct Settings {
     lamp_count:f32, depth: f32, sample_id: f32, pose: f32,
@@ -27,7 +27,7 @@ fn random()->f32{
     seed=seed*1664525u+1013904223u;
     var x=seed;
     x=(x^(x>>16u))*2246822519u;
-    return f32(x^(x>>13u))/4294967296.;
+    return f32((x^(x>>13u))>>8u)/16777216.;
 }
 @group(0) @binding(9) var<storage,read> pictures:array<u32>;
 fn texel(base:u32,ij:vec2i,size:vec2i)->vec4f{
@@ -204,14 +204,17 @@ fn fresnel(cosine:f32,eta:f32)->f32{
     return .5*(rs*rs+rp*rp);
 }
 
-fn absorption(tint:vec3f,thickness:f32)->vec3f{
-    // Tint is an artist colour. Limit extinction to three optical depths
-    // per unit so a zero channel still transmits through thin glass.
-    return exp(log(.05+.95*min(tint,vec3f(1.)))*max(thickness,0.));
+// Store log transmittance per unit in the medium so the same tint
+// applies to all segments, including paths returning from nested glass.
+fn log_tint(tint:vec3f)->vec3f{
+    return log(.05+.95*clamp(tint,vec3f(0.),vec3f(1.)));
+}
+fn absorption(coefficient:vec3f,thickness:f32)->vec3f{
+    return exp(coefficient*max(thickness,0.));
 }
 
 const MAX_STEPS=18u;
-const AIR=vec4f(1.);
+const AIR=vec4f(0.,0.,0.,1.);
 struct Media {
     ids:array<u32,MAX_STEPS>,
     count:u32,
@@ -221,11 +224,11 @@ struct Boundary { eta:f32, next:vec4f, slot:u32 }
 fn glass(id:u32)->vec4f{
     if id>=figure_id(0u){
         let figure=cfg.figures[id-figure_id(0u)];
-        return vec4f(figure.surface.rgb,figure.ior);
+        return vec4f(log_tint(figure.surface.rgb)*cfg.figure_layers[id-figure_id(0u)].tint_strength,figure.ior);
     }
-    if id==2u+u32(cfg.count){return vec4f(.98,1,1,cfg.demo_ior);}
+    if id==2u+u32(cfg.count){return vec4f(log_tint(vec3f(.98,1,1)),cfg.demo_ior);}
     let shape=shapes[id-2u];
-    return vec4f(shape.color.rgb,shape.u.w);
+    return vec4f(log_tint(shape.color.rgb)*shape.layer.tint_strength,shape.u.w);
 }
 
 // The most recently entered solid takes precedence in an overlap.
@@ -235,7 +238,7 @@ fn boundary(media:ptr<function,Media>,h:Hit,id:u32,entering:bool)->Boundary{
     let count=(*media).count;
     let current=(*media).current;
     if entering{
-        return Boundary(current.w/h.ior,vec4f(h.surface.rgb,h.ior),count);
+        return Boundary(current.w/h.ior,glass(id),count);
     }
     var slot=count;
     while slot>0u{
@@ -299,7 +302,7 @@ fn visibility(p:vec3f,dir:vec3f,distance:f32,focus:bool)->vec3f{
     media.current=AIR;
     for(var i=0;i<12;i++){
         let h=trace(p+travelled*dir,dir);
-        if any(media.current.rgb!=vec3f(1.)){
+        if any(media.current.rgb!=vec3f(0.)){
             transmission*=absorption(media.current.rgb,min(h.t,distance-travelled));
         }
         travelled+=h.t;
@@ -316,7 +319,7 @@ fn visibility(p:vec3f,dir:vec3f,distance:f32,focus:bool)->vec3f{
         }
         if h.kind==3u{
             let f=fresnel(abs(cosine),media.current.w/h.ior);
-            transmission*=absorption(h.surface.rgb,.1)*(1.-strength*2.*f/(1.+f));
+            transmission*=absorption(log_tint(h.surface.rgb),.1*layer.tint_strength)*(1.-strength*2.*f/(1.+f));
         }else{
             let b=boundary(&media,h,object_id,cosine<0.);
             // Straight shadow rays approximate the angle on the low-index side.
@@ -336,20 +339,16 @@ fn reflectance(tint:vec3f,cosine:f32)->vec3f{
 // GGX with the diffuse 1/pi factor already absorbed in the light powers.
 fn response(surface:vec4f,n:vec3f,v:vec3f,l:vec3f,kind:u32,eta:f32,strength:f32)->vec3f{
     let rough=surface.w;
-    if rough>=1. && kind==0u{return surface.rgb;}
-    let alpha=max(.025,rough*rough);
+    if kind==0u{return surface.rgb;}
+    let alpha=max(.001,rough*rough);
     let nh=clamp(dot(n,normalize(v+l)),0.,1.);
-    let den=nh*nh*(alpha*alpha-1.)+1.;
+    let den=(1.-nh*nh)+nh*nh*alpha*alpha;
     let k=(rough+1.)*(rough+1.)*.125;
     let g=.25/(mix(max(dot(n,v),0.),1.,k)*mix(dot(n,l),1.,k));
     let spec=alpha*alpha*g/(den*den);
     if kind==1u{return reflectance(surface.rgb,dot(normalize(v+l),v))*spec;}
-    if kind>=2u{
-        let f=fresnel(dot(normalize(v+l),v),eta);
-        return vec3f(select(f,2.*f/(1.+f),kind==3u)*spec*strength);
-    }
-    let f=.04*strength;
-    return surface.rgb*(1.-f)+vec3f(f*spec);
+    let f=fresnel(dot(normalize(v+l),v),eta);
+    return vec3f(select(f,2.*f/(1.+f),kind==3u)*spec*strength);
 }
 
 fn sample_lamp(lamp:Lamp)->vec3f{
@@ -386,7 +385,9 @@ fn panel_profile(lamp:Lamp,source:vec3f)->f32{
         let offset=2.*(r-lamp.inner_radius)/(1.-lamp.inner_radius)-1.;
         profile=max(0.,1.-offset*offset);
     }
-    return mix(1.,profile,lamp.falloff);
+    // The high end narrows the bright core even after tone mapping.
+    let focus=lamp.falloff*lamp.falloff;
+    return mix(1.,profile,lamp.falloff)*exp(-9.*focus*focus*(1.-profile));
 }
 
 fn panel_area(lamp:Lamp)->f32{
@@ -477,9 +478,20 @@ fn lighting(p:vec3f,n:vec3f,view:vec3f,h:Hit,eta:f32,strength:f32)->vec3f{
     receiver=object_id==1u && cfg.finishes.z>0. && all(abs(p.xz)*CELLS_PER_UNIT<vec2f(cfg.grid_width*.5-1.));
     if receiver {l+=floor_flux(p.xz)*h.surface.rgb;}
     if any(cfg.sun.rgb>vec3f(0.)){
-        let sun=sunlight();
-        if dot(n,sun)>0.{
-            l+=cfg.sun.rgb*dot(n,sun)*visibility(p,sun,1000.,true)*response(h.surface,n,view,sun,h.kind,eta,strength);
+        if h.kind!=0u && h.surface.w==0.{
+            // A perfectly smooth surface sees the solar disc directly.
+            let reflected=reflect(-view,n);
+            let radius=max(.0025,cfg.sun.w);
+            if dot(reflected,cfg.sun_direction)>inverseSqrt(1.+radius*radius){
+                let f=fresnel(dot(view,n),eta);
+                let spec=select(vec3f(strength*select(f,2.*f/(1.+f),h.kind==3u)),reflectance(h.surface.rgb,dot(view,n)),h.kind==1u);
+                l+=spec*cfg.sun.rgb*visibility(p,reflected,1000.,true)/(radius*radius);
+            }
+        }else{
+            let sun=sunlight();
+            if dot(n,sun)>0.{
+                l+=cfg.sun.rgb*dot(n,sun)*visibility(p,sun,1000.,true)*response(h.surface,n,view,sun,h.kind,eta,strength);
+            }
         }
     }
     // Optical rays already intersect emitters along their sampled path.
@@ -497,7 +509,7 @@ fn lighting(p:vec3f,n:vec3f,view:vec3f,h:Hit,eta:f32,strength:f32)->vec3f{
         if cosine<=0. || forward<=0.{continue;}
         let factor=source.w*lamp_factor(lamp,i,source.xyz,-dir,forward);
         if factor>0.{
-            l+=lamp.power.rgb*factor*cosine/r2*visibility(p,dir,sqrt(r2),true)*response(h.surface,n,view,dir,h.kind,eta,strength);
+            l+=lamp.power.rgb*factor*cosine/r2*visibility(p,dir,sqrt(r2),true)*h.surface.rgb;
         }
     }
     return l;
@@ -506,10 +518,12 @@ fn optical_normal(n:vec3f,ray:vec3f,rough:f32)->vec3f{
     if rough==0.{return n;}
     let alpha=rough*rough;
     let u=min(random(),.999999);
-    let cosine=sqrt((1.-u)/(1.-u+alpha*alpha*u));
+    // Sample GGX slopes directly. Near zero roughness the rounded cosine
+    // can exceed one and make sqrt(1 - cosine²) poison the pixel history.
+    let slope=alpha*sqrt(u/(1.-u));
     let phi=6.283185*random();
     let tangent=normalize(cross(n,select(vec3f(0,0,1),vec3f(1,0,0),abs(n.z)>.99)));
-    let m=n*cosine+sqrt(1.-cosine*cosine)*(cos(phi)*tangent+sin(phi)*cross(n,tangent));
+    let m=normalize(n+slope*(cos(phi)*tangent+sin(phi)*cross(n,tangent)));
     if dot(reflect(ray,m),n)>0.{return m;}
     // Falling back to the geometric normal produces a sharp mirror image
     // on rough surfaces. Fold invalid reflections into the outer hemisphere.
@@ -529,7 +543,7 @@ fn layers(id:u32,h:Hit)->Layers{
     if id>=figure_id(0u){return cfg.figure_layers[id-figure_id(0u)];}
     if id>=2u && id<2u+u32(cfg.count){return shapes[id-2u].layer;}
     // The built-in studio wall and demonstration props have no material records.
-    return Layers(h.surface.rgb,0.,select(0.,1.,h.kind==1u),select(0.,1.,h.kind==2u),1.,0.,0.,0.,0.,0.);
+    return Layers(h.surface.rgb,0.,select(0.,1.,h.kind==1u),select(0.,1.,h.kind==2u),1.,0.,0.,0.,0.,1.);
 }
 
 fn gloss(m:Layers,rough:f32)->f32{return m.specular*(1.-rough*rough);}
@@ -543,8 +557,7 @@ fn coat_fraction(m:Layers,cosine:f32,ior:f32)->f32{
 fn transmission_fraction(m:Layers,h:Hit,cosine:f32)->f32{
     if cosine>=0. && h.kind==2u{return 1.;}
     let coat=coat_fraction(m,abs(cosine),h.ior);
-    let scatter=select(0.,m.scattering,m.depth>0.);
-    return (1.-m.absorption)*(1.-coat)*(1.-scatter)*(1.-m.reflectivity*gloss(m,h.surface.w))*m.translucency;
+    return (1.-m.absorption)*(1.-coat)*(1.-m.reflectivity*gloss(m,h.surface.w))*m.translucency;
 }
 
 // Blur irradiance in the tangent plane of a virtual sheet. Truncate the
@@ -581,7 +594,7 @@ fn radiance(start:vec3f,dir:vec3f)->vec3f{
             }
         }
         if h.t>=1000.{light+=weight*environment(ray);break;}
-        if any(media.current.rgb!=vec3f(1.)){weight*=absorption(media.current.rgb,h.t);}
+        if any(media.current.rgb!=vec3f(0.)){weight*=absorption(media.current.rgb,h.t);}
         var p=origin+h.t*ray;
         let entering=dot(h.n,ray)<0.;
         var outward=select(-h.n,h.n,entering);
@@ -612,12 +625,21 @@ fn radiance(start:vec3f,dir:vec3f)->vec3f{
                 h.surface=vec4f(vec3f(1.),layer.coat_roughness);
             }else{
                 weight*=1.+probability;
-                if layer.depth>0. && random()<layer.scattering {
-                    scatter=true;
-                }else if layer.reflectivity>0. && random()<layer.reflectivity*strength {
+                if layer.reflectivity>0. && random()<layer.reflectivity*strength {
                     h.kind=1u;
                 }else if h.kind<2u || random()>=layer.translucency {
-                    h.kind=0u;
+                    // Only diffuse energy enters the scattering layer. Sample
+                    // surface highlights along the actual microfacet reflection.
+                    let shine=sqrt(strength*fresnel(dot(outward,-ray),1./max(h.ior,1.)));
+                    if shine>0. && random()<shine {
+                        weight*=shine;
+                        h.kind=1u;
+                        h.surface=vec4f(vec3f(1.),h.surface.w);
+                    }else{
+                        weight*=1.+shine;
+                        h.kind=0u;
+                        scatter=layer.depth>0. && random()<layer.scattering;
+                    }
                 }
             }
         }
@@ -644,14 +666,16 @@ fn radiance(start:vec3f,dir:vec3f)->vec3f{
                     travel+=distance;
                     inside=sphere_direction();
                 }
-                if !escaped {break;}
+                // Unresolved walks and open seams use local diffuse lighting
+                // instead of losing the sample to a black termination.
+                if !escaped {travel=depth; object_id=id;}
             }else{
                 let sample_point=sheet_point(id,p,depth);
                 travel=length(vec2f(depth,distance(sample_point,p)));
                 p=sample_point;
                 if id!=1u && random()<.5 {outward=-outward;}
             }
-            h.surface=vec4f(layer.under*absorption(h.surface.rgb,travel*3.),1.);
+            h.surface=vec4f(layer.under*absorption(log_tint(h.surface.rgb),travel*3.),1.);
             h.kind=0u;
             ray=-outward;
         }
@@ -678,7 +702,7 @@ fn radiance(start:vec3f,dir:vec3f)->vec3f{
                 ray=reflect(ray,n);
             }else{
                 ray=transmitted;
-                if sheet {weight*=absorption(h.surface.rgb,.1);}
+                if sheet {weight*=absorption(log_tint(h.surface.rgb),.1*layer.tint_strength);}
                 else {cross_surface(&media,b,id,entering);}
                 origin=p-.0005*outward;
             }
@@ -706,8 +730,15 @@ fn main(@builtin(global_invocation_id) id:vec3u){
     let shift=uv.x*cfg.right.xyz-uv.y*cfg.up.xyz;
     let ray=normalize(cfg.forward.xyz+(1.-cfg.camera.w)*shift);
     var c=radiance(cfg.camera.xyz+cfg.camera.w*shift,ray);
-    if cfg.sample_id>0.{c=mix(history[index].rgb,c,1./(cfg.sample_id+1.));}
-    history[index]=vec4f(c,1);
+    // A single non-finite path must never contaminate later samples.
+    var previous=vec4f(0.);
+    if cfg.sample_id>0.{previous=history[index];}
+    var count=previous.w;
+    if all((bitcast<vec3u>(c)&vec3u(0x7f800000u))!=vec3u(0x7f800000u)){
+        count+=1.;
+        c=mix(previous.rgb,max(c,vec3f(0.)),1./count);
+    }else{c=previous.rgb;}
+    history[index]=vec4f(c,count);
     let mapped=pow(c/(c+.54),vec3f(1./2.2));
     let value=dot(mapped,vec3f(.2126,.7152,.0722));
     textureStore(output,id.xy,vec4f(select(mapped,vec3f(value),cfg.forward.w>0.),1));

@@ -40,6 +40,10 @@ impl Editor {
             .get_mut(self.objects.selected?)
             .filter(|s| s.kind == Kind::Plane)
     }
+    pub fn selected_center(&self) -> Option<glam::Vec3> {
+        self.objects.selected.map(|i| self.objects.items[i].center)
+    }
+
     pub fn shapes(&self) -> &[Shape] {
         &self.objects.items
     }
@@ -115,8 +119,7 @@ impl Editor {
         }
     }
 
-    pub fn pick_material(&mut self, ui: &mut Ui, view: Rect, camera: Camera) {
-        let surface = ui.interact(view, ui.id().with("material-pick"), Sense::click());
+    pub fn pick_material(&mut self, surface: &egui::Response, view: Rect, camera: Camera) {
         if surface.clicked()
             && let Some(pos) = surface.interact_pointer_pos()
             && let Some(i) = self.pick(view, pos, camera)
@@ -232,27 +235,49 @@ impl Editor {
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(i, _)| i)
     }
-    pub fn overlay(&mut self, ui: &mut Ui, view: Rect, camera: Camera) -> bool {
+    pub fn overlay(
+        &mut self,
+        ui: &mut Ui,
+        view: Rect,
+        camera: Camera,
+        surface: &egui::Response,
+    ) -> bool {
         if self.shapes().is_empty() {
             return false;
         }
 
-        let surface = ui.interact(view, ui.id().with("pick"), Sense::click_and_drag());
-        if (surface.clicked() || surface.drag_started())
-            && let Some(pos) = ui
+        let drag_id = surface.id.with("moving-object");
+        if surface.drag_started() {
+            // Route the entire gesture by its press location. Crossing an object
+            // during an orbit must not move it or change the selection.
+            let picked = ui
                 .input(|i| i.pointer.press_origin())
-                .or(surface.interact_pointer_pos())
+                .and_then(|pos| self.pick(view, pos, camera));
+            ui.data_mut(|data| data.insert_temp(drag_id, picked.is_some()));
+            if picked.is_some() {
+                self.objects.selected = picked;
+            }
+        }
+        if surface.clicked()
+            && let Some(pos) = surface.interact_pointer_pos()
         {
             self.objects.selected = self.pick(view, pos, camera);
         }
+        let is_object_drag =
+            surface.dragged() && ui.data(|data| data.get_temp::<bool>(drag_id).unwrap_or(false));
         if let Some(i) = self.objects.selected
             && let Some((center, scale)) = camera.project(view, self.objects.items[i].center)
         {
             let s = &mut self.objects.items[i];
             let before = s.center;
-            translate(ui, view, camera, &mut s.center, center, scale, surface);
+            let delta = if is_object_drag {
+                surface.drag_delta()
+            } else {
+                Vec2::ZERO
+            };
+            translate(ui, view, camera, &mut s.center, center, scale, delta);
             s.constrain();
-            return before != s.center;
+            return is_object_drag || before != s.center;
         }
         false
     }
@@ -265,13 +290,9 @@ fn translate(
     position: &mut glam::Vec3,
     center: Pos2,
     scale: f32,
-    surface: egui::Response,
+    mut delta: Vec2,
 ) {
     let painter = ui.painter().with_clip_rect(view);
-    let mut delta = surface.drag_delta();
-    if surface.dragged() {
-        surface.clone().on_hover_cursor(egui::CursorIcon::Grabbing);
-    }
     for (axis, (name, color)) in AXES.into_iter().enumerate() {
         let dir = camera.axis(axis);
         let end = center + dir * 55.;
@@ -320,7 +341,15 @@ pub fn move_figure(
     ui.painter()
         .with_clip_rect(view)
         .circle_stroke(center, 13., (2., Color32::WHITE));
-    translate(ui, view, camera, position, center, scale, surface);
+    translate(
+        ui,
+        view,
+        camera,
+        position,
+        center,
+        scale,
+        surface.drag_delta(),
+    );
     before != *position
 }
 
@@ -389,6 +418,70 @@ mod tests {
     }
 
     #[test]
+    fn orbit_drag_keeps_its_pivot_when_crossing_a_selected_object() {
+        let view = Rect::from_min_size(pos2(0., 0.), vec2(1200., 650.));
+        let ctx = Context::default();
+        let mut editor = Editor::study();
+        editor.objects.selected = Some(0);
+        let pivot = editor.selected_center().unwrap();
+        let start = Camera::default();
+        let at = start.project(view, pivot).unwrap().0;
+        let mut camera = start;
+        let mut drag = |camera: &mut Camera, locked: bool, from: Pos2, to: Pos2| {
+            let mut nav = crate::camera::Navigation::default();
+            nav.is_locked = locked;
+            let button = |pos, pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            for event in [
+                Event::PointerMoved(from),
+                button(from, true),
+                Event::PointerMoved(from.lerp(to, 0.5)),
+                Event::PointerMoved(to),
+                button(to, false),
+            ] {
+                let _ = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(view),
+                        events: vec![event],
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let surface =
+                            ui.interact(view, ui.id().with("viewport"), Sense::click_and_drag());
+                        let moving = editor.overlay(ui, view, *camera, &surface);
+                        nav.point_handle(ui, view, camera);
+                        if !moving {
+                            nav.orbit_drag(camera, pivot, &surface);
+                        }
+                    },
+                );
+            }
+            assert_eq!(editor.selected_center(), Some(pivot));
+        };
+        let empty = at - vec2(180., 130.);
+        drag(&mut camera, true, empty, at);
+        assert_eq!(camera, start);
+        drag(&mut camera, false, empty, at);
+        assert_ne!(camera, start);
+        assert!(camera.project(view, pivot).unwrap().0.distance(at) < 0.001);
+        camera.orbit_point = Some(pivot);
+        let dest = at + vec2(42., -48.);
+        drag(&mut camera, false, at, dest);
+        assert!(
+            camera
+                .project(view, camera.orbit_point.unwrap())
+                .unwrap()
+                .0
+                .distance(dest)
+                < 0.001
+        );
+    }
+
+    #[test]
     fn viewport_drags_select_and_move_on_axes() {
         let view = Rect::from_min_size(pos2(0., 0.), vec2(1200., 650.));
         let ctx = Context::default();
@@ -401,7 +494,9 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    editor.overlay(ui, view, Camera::default());
+                    let surface =
+                        ui.interact(view, ui.id().with("viewport"), Sense::click_and_drag());
+                    editor.overlay(ui, view, Camera::default(), &surface);
                 },
             );
         };
