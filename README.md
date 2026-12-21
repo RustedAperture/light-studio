@@ -1,6 +1,6 @@
 # Light Study
 
-A desktop lighting reference for 2D artists. This prototype tests a staged scene before general editing, joint controls and saved projects.
+A desktop lighting reference for 2D artists. Pose a mannequin and study how the lighting changes as you move a spotlight.
 
 - [ ] Start with a T-pose or choose **Colour study** for a posed figure beside a red block and white sphere.
 - [ ] Drag the gold handle to move the spotlight. Drop a black-and-white PNG onto the window to mask only that light.
@@ -30,11 +30,20 @@ The sun and spot cast hard shadows. Glass refracts viewing rays but blocks direc
 
 Place your own [female](https://www.cgtrader.com/free-3d-models/character/woman/female-mannequin-b8c7b948-add1-47c9-a89a-cabfb1353ad9) and [male](https://www.cgtrader.com/free-3d-models/character/man/male-mannequin-47bd7b36-d645-4a0c-9813-0f9f42c8d0f6) OBJ downloads in the working directory as `models/female.obj` and `models/male.obj`. Either file works alone. Restart the app to load them. The models folder is Git-ignored. These assets stay local and are subject to their own licences.
 
-Choose **Female** or **Male** in the scene panel, or launch with `cargo run --release -- --model male`. The first available figure is selected on startup, with Female first. Both scenes keep the supplied static pose. The loader uses matte shading, skips external materials and frames the named mannequin separately from the backdrop. The built-in benchmark continues to use BaseMesh.
+Choose **Female** or **Male** in the scene panel, or launch with `cargo run --release -- --model male`. The first available figure is selected on startup, with Female first. Each local mannequin keeps its own pose and joint limits while the app is open. The loader uses matte shading, skips external materials and frames the named mannequin separately from the backdrop. The built-in benchmark continues to use BaseMesh.
+
+### Pose a local mannequin
+
+1. Turn on **Pose joints** and select a dot or choose a joint by name.
+2. Drag the red X, green Y or blue Z ring around the joint. Use the matching slider for precise angles.
+3. Try **Wave** or **T-pose**. Use **Reset joint** for one joint or **Reset pose** to return to the supplied stance.
+4. Turn off **Pose joints** to hide the handles while keeping the pose.
+
+The 15-joint rig is fitted at load time to these two specific OBJ models. Joint limits are approximate. Re-enabling limits preserves existing angles and lets you move back into range. Extreme rotations can pinch the mesh, and feet can pass through the floor. There is no collision detection or pose saving yet.
 
 ## Mannequin asset
 
-[BaseMesh Rigged](https://blendswap.com/blend/3500) by Ben Simonds, rigged by Siarhei Chekolian, is [CC0](assets/BLENDSWAP_LICENSE.txt). The bundled mesh contains two fixed poses derived from the original rig weights. Each pose has 12,864 triangles and a bounding volume hierarchy for ray tracing. Interactive rig controls are still pending.
+[BaseMesh Rigged](https://blendswap.com/blend/3500) by Ben Simonds, rigged by Siarhei Chekolian, is [CC0](assets/BLENDSWAP_LICENSE.txt). The bundled mesh contains two fixed poses derived from the original rig weights. Each pose has 12,864 triangles and a bounding volume hierarchy for ray tracing. The local mannequin rig does not apply to this bundled mesh.
 
 To regenerate the asset, extract BaseMeshRig.blend from the linked ZIP and run from the repository root with Blender 5.3.1. The application itself runs without Blender.
 

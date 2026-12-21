@@ -6,6 +6,7 @@ pub struct Renderer {
     params: Buffer,
     mask: Buffer,
     mannequin: Buffer,
+    pub rigs: std::collections::HashMap<Figure, crate::rig::Rig>,
     pub models: Vec<(String, Figure)>,
     pub import_errors: Vec<String>,
     output: Option<(BindGroup, egui::TextureId, [u32; 2])>,
@@ -38,6 +39,7 @@ impl Renderer {
             BufferUsages::STORAGE | BufferUsages::COPY_DST,
         );
         let mut data = include_bytes!("../assets/mannequin.bin").to_vec();
+        let mut rigs = std::collections::HashMap::new();
         let mut models = Vec::new();
         let mut import_errors = Vec::new();
         for name in ["Female", "Male"] {
@@ -57,6 +59,10 @@ impl Renderer {
                         <= d.limits().max_storage_buffer_binding_size as usize =>
                 {
                     data.extend_from_slice(bytemuck::cast_slice(&records));
+                    rigs.insert(
+                        Figure::Local(offset as u32),
+                        crate::rig::Rig::new(records, offset, name == "Female"),
+                    );
                     models.push((name.to_owned(), Figure::Local(offset as u32)));
                 }
                 Ok(_) => import_errors.push(format!("{name} exceeds GPU buffer limit")),
@@ -68,7 +74,7 @@ impl Renderer {
             &util::BufferInitDescriptor {
                 label: Some("BaseMesh poses"),
                 contents: &data,
-                usage: BufferUsages::STORAGE,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
             },
         );
         let mut r = Self {
@@ -77,6 +83,7 @@ impl Renderer {
             params,
             mask,
             mannequin,
+            rigs,
             models,
             import_errors,
             output: None,
@@ -151,6 +158,16 @@ impl Renderer {
         self.samples = 0;
     }
     pub fn render(&mut self, s: Scene, size: [u32; 2], moving: bool) -> egui::TextureId {
+        if let Figure::Local(offset) = s.figure
+            && let Some(records) = self.rigs.get_mut(&s.figure).and_then(|rig| rig.update())
+        {
+            self.gpu.queue.write_buffer(
+                &self.mannequin,
+                u64::from(offset) * 16,
+                bytemuck::cast_slice(records),
+            );
+            self.samples = 0;
+        }
         let (extent, depth) = s.preview(size, moving);
         if self.output.as_ref().is_none_or(|o| o.2 != extent) {
             self.resize(extent);

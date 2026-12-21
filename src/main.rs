@@ -1,7 +1,9 @@
 mod benchmark;
 mod mask;
 mod obj;
+mod pose_ui;
 mod renderer;
+mod rig;
 mod scene;
 use eframe::egui::{self, Color32, RichText, vec2};
 use renderer::Renderer;
@@ -28,7 +30,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             cc.egui_ctx.set_zoom_factor(1.18);
-            let r = Renderer::new(cc.wgpu_render_state.clone().unwrap());
+            let mut r = Renderer::new(cc.wgpu_render_state.clone().unwrap());
             let bench = args
                 .iter()
                 .any(|a| a == "--benchmark")
@@ -55,6 +57,17 @@ fn main() -> eframe::Result {
             }
             if args.iter().any(|a| a == "--direct") {
                 s.depth = 0;
+            }
+            if args.iter().any(|a| a == "--t-pose")
+                && let Some(rig) = r.rigs.get_mut(&s.figure)
+            {
+                rig.raised_arms();
+            }
+            if args.iter().any(|a| a == "--wave")
+                && let Some(rig) = r.rigs.get_mut(&s.figure)
+            {
+                rig.wave();
+                rig.editing = true;
             }
             let mut app = App {
                 r,
@@ -124,6 +137,9 @@ impl App {
             ui.selectable_value(&mut self.s.figure, Figure::BaseMesh, " BaseMesh ");
             ui.selectable_value(&mut self.s.figure, Figure::Procedural, " Procedural ");
         });
+        if let Some(rig) = self.r.rigs.get_mut(&self.s.figure) {
+            rig.controls(ui);
+        }
         ui.checkbox(&mut self.s.is_optical, "Mirror + glass");
         ui.separator();
         ui.strong("Light intensity");
@@ -154,6 +170,9 @@ impl App {
         ui.add(egui::Slider::new(&mut self.s.depth, 0..=8));
         ui.small("0 keeps reflections and glass");
         if ui.button("Reset scene").clicked() {
+            if let Some(rig) = self.r.rigs.get_mut(&self.s.figure) {
+                rig.angles.fill(glam::Vec3::ZERO);
+            }
             self.s = Scene {
                 figure: self.s.figure,
                 ..Default::default()
@@ -220,10 +239,15 @@ impl eframe::App for App {
                         egui::Sense::drag(),
                     )
                     .on_hover_cursor(egui::CursorIcon::Grab);
-                let moving = handle.dragged();
-                if moving {
+                let mut moving = handle.dragged();
+                if handle.dragged() {
                     let delta = handle.drag_delta() / h.max(1.);
                     self.s.drag_spot(delta.x, delta.y);
+                }
+                let image_slot = ui.painter().add(egui::Shape::Noop);
+                if let Some(rig) = self.r.rigs.get_mut(&self.s.figure) {
+                    moving |= rig.overlay(ui, view);
+                    moving |= rig.editing && ctx.dragged_id().is_some();
                 }
                 let size = view.size() * ctx.pixels_per_point();
                 let size = size / (size.x / 3840.).max(size.y / 2160.).max(1.);
@@ -231,11 +255,14 @@ impl eframe::App for App {
                     .r
                     .render(self.s, [size.x as u32, size.y as u32], moving);
                 let p = ui.painter();
-                p.image(
-                    id,
-                    view,
-                    egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
-                    Color32::WHITE,
+                p.set(
+                    image_slot,
+                    egui::Shape::image(
+                        id,
+                        view,
+                        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                        Color32::WHITE,
+                    ),
                 );
                 let center = pos(self.s);
                 p.circle_filled(center, 16., Color32::from_black_alpha(130));

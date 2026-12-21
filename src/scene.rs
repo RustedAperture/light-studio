@@ -22,7 +22,7 @@ mod tests {
         }
     }
 }
-#[derive(PartialEq, Clone, Copy)]
+#[derive(PartialEq, Eq, Hash, Clone, Copy)]
 pub enum Figure {
     BaseMesh,
     Procedural,
