@@ -3,6 +3,15 @@
 fn probe(@builtin(global_invocation_id) id:vec3u,@builtin(num_workgroups) groups:vec3u){
     let params=history[id.y];
     let index=groups.y+id.y*groups.x*64u+id.x;
+    if params.w == -6.{
+        let g=vec3f(0,0,1);
+        let n=vec3f(.6,0,.8);
+        let wi=vec3f(params.x,0,params.y);
+        let flux=max(0.,dot(g,wi));
+        let diffuse=projected_diffuse(vec4f(1.,1.,1.,0.),g,n,g,wi);
+        history[index]=vec4f(diffuse*flux/INV_PI,0.);
+        return;
+    }
     if params.w == -5.{
         let u=vec2f((f32(id.x)+.5)/4096.,f32(reverseBits(id.x))*2.3283064365386963e-10);
         let sample=dipole_sample(.1,params.y*vec3f(0,1,4),params.x,u);

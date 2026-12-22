@@ -75,6 +75,15 @@ fn connect_light(path:CoatPath,p:vec3f,n:vec3f,view:vec3f,surface:Hit)->vec3f{
     return result;
 }
 
+fn projected_diffuse(surface:vec4f,geometric:vec3f,n:vec3f,view:vec3f,wi:vec3f)->vec3f{
+    // Photon density includes the geometric incidence cosine. Camera
+    // transport uses the shading cosine instead (Veach, section 5.3).
+    let incident=dot(geometric,wi);
+    let shading=dot(n,wi);
+    if incident<=0. || shading<=0.{return vec3f(0.);}
+    return diffuse_response(surface,n,view,wi)*(INV_PI*shading/incident);
+}
+
 // A specular interface cannot be connected to an arbitrary eye vertex.
 // Continue to a diffuse hit and project that vertex onto the sensor instead.
 fn project_light(slot:u32,h:Hit,m:Layers,p:vec3f,wi:vec3f,power:vec3f){
@@ -89,12 +98,11 @@ fn project_light(slot:u32,h:Hit,m:Layers,p:vec3f,wi:vec3f,power:vec3f){
     let view=select(-normalize(delta),-cfg.forward.xyz,ortho);
     let geometric=select(-face,face,dot(face,view)>0.);
     let n=shading_normal(h.n,geometric,-view);
-    if dot(n,wi)<=0. || dot(geometric,wi)<=0.{return;}
     let cv=dot(n,view);
     let path=coat_path(m,cv,false,false);
     let base=(1.-coat_fraction(m,cv,m.coat_optics.w))*(1.-m.reflectivity*m.specular)
             *(1.-m.specular*fresnel(cv,1./max(h.ior,1.)))*(1.-m.absorption);
-    let diffuse=diffuse_response(vec4f(h.surface.rgb,m.diffuse_roughness),n,view,wi)*INV_PI;
+    let diffuse=projected_diffuse(vec4f(h.surface.rgb,m.diffuse_roughness),geometric,n,view,wi);
     // Convert footprint on the film to area at the hit via dω=cos³θ dA.
     let area=span2/(cfg.sensor.y*cfg.sensor.y)*select(z*z*z/length(delta),1.,ortho);
     let radiance=power*base*diffuse*coat_filter(path,dot(n,wi))*abs(dot(face,view))/area;

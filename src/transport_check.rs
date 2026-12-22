@@ -1493,6 +1493,29 @@ fn check_connections(r: &mut Renderer) -> Result<()> {
     let mut lens = Shape::new(Kind::Sphere, 0);
     lens.size = Vec3::splat(0.54);
     lens.center = s.lighting.sun_direction() * 0.6;
+    let cases = [
+        [0., 1., 0., -6.],
+        [0.6, 0.8, 0., -6.],
+        [-0.8, 0.6, 0., -6.],
+        [1., 0., 0., -6.],
+    ];
+    let probes = r.probe(&cases, 64)?;
+    let mut valid = true;
+    for (i, expected) in [0.8, 1., 0., 0.].into_iter().enumerate() {
+        let actual = probes[cases.len() + 64 * i][0];
+        println!("Projected diffuse expected={expected} measured={actual}");
+        valid &= (actual - expected).abs() < 1e-5;
+    }
+    let mut sheet = Shape::new(Kind::Plane, 1);
+    sheet.center = s.lighting.sun_direction() * 1.5;
+    sheet.rotation.x = -90.;
+    sheet.size = vec3(4., 4., 0.);
+    sheet.material = Material {
+        translucency: 1.,
+        ior: 1.,
+        roughness: 0.,
+        ..Material::new([1.; 3])
+    };
     for roughness in [0., 0.42] {
         lens.material = Material {
             roughness,
@@ -1500,26 +1523,32 @@ fn check_connections(r: &mut Renderer) -> Result<()> {
             ior: 1.5,
             ..Material::new([1.; 3])
         };
-        let mut energy = [0.; 2];
-        for (i, size) in [2, 0].into_iter().enumerate() {
-            s.samples = if roughness > 0. && size == 0 {
-                2048
-            } else {
-                128
-            };
-            s.caustic_size = size;
-            let frame = render(r, &s, std::slice::from_ref(&lens), [128, 96])?;
+        let mut energy = [0.; 3];
+        let objects = [lens.clone(), sheet.clone()];
+        let passes = if roughness > 0. { 2048 } else { 128 };
+        for (i, (grid, count, samples)) in [(2, 1, 128), (0, 1, passes), (0, 2, 128)]
+            .into_iter()
+            .enumerate()
+        {
+            s.samples = samples;
+            s.caustic_size = grid;
+            let frame = render(r, &s, &objects[..count], [128, 96])?;
             for y in 73..77 {
                 for x in 57..71 {
                     energy[i] += f64::from(frame[y * 128 + x][1]);
                 }
             }
         }
-        let ratio = energy[1] / energy[0];
-        println!("Floor roughness {roughness} photons vs connections {energy:?} ratio={ratio}");
-        if !ratio.is_finite() || (ratio - 1.).abs() > 0.05 {
-            return Err("Bidirectional energy disagreement".into());
+        for (label, value) in [("lens", energy[1]), ("sheet + lens", energy[2])] {
+            let ratio = value / energy[0];
+            println!("Floor roughness {roughness} {label} / photon reference = {ratio}");
+            if !ratio.is_finite() || (ratio - 1.).abs() > 0.05 {
+                valid = false;
+            }
         }
+    }
+    if !valid {
+        return Err("Bidirectional energy disagreement".into());
     }
     Ok(())
 }

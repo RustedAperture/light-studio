@@ -773,8 +773,13 @@ impl Renderer {
         let mut sensor_pixels = 0u64;
         if self.reuse == Reuse::Bidirectional && glass > 0 && s.floor.translucency == 0. {
             // Narrow transmission peaks make direct vertex connections noisy.
-            // Projection also supports multiple solids and posed meshes.
+            // Direct connections require the first hit to be the selected solid.
+            // Projection can transport the prefix through intervening sheets.
+            let is_sheet_present = shapes.iter().any(|shape| {
+                shape.kind == crate::shapes::Kind::Plane && shape.material.translucency > 0.
+            });
             if glass == 1
+                && !is_sheet_present
                 && let Some((i, _)) = shapes.iter().enumerate().find(|(_, shape)| {
                     let m = shape.material;
                     shape.kind != crate::shapes::Kind::Plane
