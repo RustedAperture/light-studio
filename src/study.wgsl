@@ -40,6 +40,30 @@ fn primary_sample(pixel:u32,sample_id:u32)->vec3f{
     return vec3f((q^shift)>>vec3u(8))/16777216.;
 }
 
+var<private> sky_pixel:u32;
+var<private> is_sky_sampled:bool;
+fn sky_dimensions()->vec3f{
+    if is_sky_sampled{return vec3f(random(),random(),random());}
+    is_sky_sampled=true;
+    // Shuffle within aligned blocks to break camera/sky correlations
+    // without changing the O2m3 point set at multiples of 16 samples.
+    let i=u32(cfg.sample_id);
+    let block=i&0xfffffff0u;
+    let key=(sky_pixel^block)*0x9e3779b9u;
+    let j=((i*(1u|key)+(key>>16u))&15u);
+    let shuffled=j^(j>>2u);
+    let q=primary_sample(sky_pixel^0x80000000u,block+shuffled);
+    // A nested permutation preserves binary strata while decorrelating
+    // the fine jitter from discontinuities in the sky distribution.
+    var bits=reverseBits(vec3u(q*16777216.)<<vec3u(8));
+    bits^=bits*0x3d20adeau;
+    bits+=vec3u(key);
+    bits*=vec3u(1u|key);
+    bits^=bits*0x05526c56u;
+    bits^=bits*0x53a22864u;
+    return vec3f(reverseBits(bits)>>vec3u(8))/16777216.;
+}
+
 var<private> first_dimension:f32 = -1.;
 fn random()->f32{
     if first_dimension>=0.{
@@ -805,6 +829,7 @@ fn main(@builtin(global_invocation_id) id:vec3u){
     seed=index+u32(cfg.sample_id)*79219u;
     let primary=primary_sample(index,u32(cfg.sample_id));
     first_dimension=primary.z;
+    sky_pixel=index;
     let uv=(vec2f(id.xy)+primary.xy-.5*vec2f(size))/f32(size.y);
     let shift=uv.x*cfg.right.xyz-uv.y*cfg.up.xyz;
     let ray=normalize(cfg.forward.xyz+(1.-cfg.camera.w)*shift);

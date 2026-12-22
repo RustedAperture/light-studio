@@ -974,7 +974,7 @@ fn check_sky_detail(r: &mut Renderer, mut s: Scene, dir: &std::path::Path) -> Re
             / pixels.len() as f64)
             .sqrt();
         println!("Sky {name} expected={expected} mean={mean} RMSE={error}");
-        if (mean - expected).abs() > 0.01 || error > 0.25 {
+        if (mean - expected).abs() > 0.01 || error > 0.15 {
             return Err("Unresolved bright sky texel".into());
         }
     }

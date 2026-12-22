@@ -191,6 +191,7 @@ impl Picture {
             }
         }
         let mean = total / weights;
+        let radiance = power.clone();
         // Integrate the bilinear footprint over each texel. Longitude wraps,
         // so a sun on the seam contributes to both end columns.
         for row in power.chunks_exact_mut(w) {
@@ -229,10 +230,40 @@ impl Picture {
             if peaks[tile] <= 4. * mean || mass == 0. {
                 continue;
             }
-            words[base + 2 * tile + 1] = words.len() as u32;
+            // Only tiles carrying at least 1/1024 of sky power can allocate
+            // a quarter-texel table, bounding the extra storage to 4 MiB.
+            let fine = mass * 1024. >= sum;
+            words[base + 2 * tile + 1] = words.len() as u32 | (u32::from(fine) << 31);
             let x = tile % stride * TILE;
             let y = tile / stride * TILE;
             let mut local = 0.;
+            if fine {
+                let start = words.len();
+                for j in y * 4..(y + TILE).min(h) * 4 {
+                    let v = (j as f64 + 0.5) / 4.;
+                    let row = (v - 0.5).clamp(0., (h - 1) as f64);
+                    let top = row as usize;
+                    let bottom = (top + 1).min(h - 1);
+                    let solid = (v * std::f64::consts::PI / h as f64).sin();
+                    for i in x * 4..(x + TILE).min(w) * 4 {
+                        let col = ((i as f64 + 0.5) / 4. - 0.5).rem_euclid(w as f64);
+                        let left = col as usize;
+                        let right = (left + 1) % w;
+                        let horizontal = |r: usize| {
+                            radiance[r * w + left] * (1. - col.fract())
+                                + radiance[r * w + right] * col.fract()
+                        };
+                        local += (horizontal(top) * (1. - row.fract())
+                            + horizontal(bottom) * row.fract())
+                            * solid;
+                        words.push((local as f32).to_bits());
+                    }
+                }
+                for value in &mut words[start..] {
+                    *value = (f32::from_bits(*value) / local as f32).to_bits();
+                }
+                continue;
+            }
             for j in y..(y + TILE).min(h) {
                 for i in x..(x + TILE).min(w) {
                     local += power[j * w + i];
@@ -291,10 +322,12 @@ mod tests {
                 let row = height as usize / 16;
                 for col in [0, cols - 1] {
                     let tile = row * cols + col;
-                    let local = words[base + tile * 2 + 1] as usize;
+                    let address = words[base + tile * 2 + 1];
+                    let local = (address & 0x7fff_ffff) as usize;
+                    let factor = if address >> 31 == 1 { 16 } else { 1 };
                     let n = (width as usize - 8 * col).min(8) * (height as usize - 8 * row).min(8);
                     assert!(local >= base + 2 * count);
-                    assert_eq!(f32::from_bits(words[local + n - 1]), 1.);
+                    assert_eq!(f32::from_bits(words[local + n * factor - 1]), 1.);
                 }
             }
         }
