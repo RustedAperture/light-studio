@@ -58,6 +58,7 @@ pub fn run(r: &mut Renderer) -> Result<()> {
             return Err(format!("linear sky: {px:?}").into());
         }
     }
+    check_subsurface(r, s.clone(), &dir)?;
     check_caustics(r, &dir)?;
     check_sky_detail(r, s.clone(), &dir)?;
     check_sequence(r)?;
@@ -948,6 +949,111 @@ fn check_sky_detail(r: &mut Renderer, mut s: Scene, dir: &std::path::Path) -> Re
         {
             return Err(format!("Plane after sky table, pixel {index} was {pixel:?}").into());
         }
+    }
+    s.floor = wall.material;
+    s.floor_size = glam::Vec2::splat(40.);
+    s.lighting.environment.rotation = 0.;
+    for peak in [0., 4194304.] {
+        let mut sky = image::Rgb32FImage::new(1024, 512);
+        sky.put_pixel(512, 0, image::Rgb([peak; 3]));
+        s.lighting.environment.image = Some(Picture::panorama(
+            "pole".into(),
+            image::DynamicImage::ImageRgb32F(sky),
+        )?);
+        let pixels = render(r, &s, &[], [128, 64])?;
+        let strip = &pixels[52 * 128..];
+        let mean = strip.iter().map(|v| f64::from(v[0])).sum::<f64>() / strip.len() as f64;
+        // At the pole the first row is clamped through half a texel and
+        // tapers linearly over the next one. Its first moment is 13/24.
+        let pitch = std::f64::consts::PI / 512.;
+        let expected = f64::from(peak) * pitch.powi(3) * 13. / (24. * std::f64::consts::PI);
+        println!("Polar sky expected={expected} mean={mean}");
+        if (mean - expected).abs() > 0.02 * expected {
+            return Err("Polar sky energy mismatch".into());
+        }
+    }
+    Ok(())
+}
+
+fn check_subsurface(r: &mut Renderer, mut s: Scene, dir: &std::path::Path) -> Result<()> {
+    s.depth = 0;
+    s.lighting.sun.is_enabled = false;
+    s.lighting.sky.is_enabled = false;
+    s.samples = 128;
+    let mut lamp = Lamp::area();
+    lamp.is_luminance = true;
+    lamp.source.intensity = 1.;
+    lamp.source.colour = Some([1.; 3]);
+    lamp.position = vec3(0., 1.14, 0.);
+    lamp.target = vec3(0., 1.14, 1.);
+    if let crate::lighting::Emitter::Area { size, .. } = &mut lamp.emitter {
+        *size = glam::Vec2::splat(4.);
+    }
+    s.lighting.lamps = vec![lamp];
+    let mut slab = Shape::new(Kind::Block, 0);
+    slab.center = vec3(0., 1.14, 0.6);
+    slab.size = vec3(3., 3., 0.01);
+    slab.material = Material {
+        ior: 1.,
+        specular: 0.,
+        roughness: 0.,
+        scatter_depth: 0.1,
+        scatter_intensity: 1.,
+        ..Material::new([1.; 3])
+    };
+    let mut objects = vec![];
+    for i in 0..3 {
+        let mut tile = slab.clone();
+        tile.center.x = (i as f32 - 1.) * 1.22;
+        tile.size = vec3(1.1, 1.65, [0.01, 0.1, 0.4][i]);
+        objects.push(tile);
+    }
+    render(r, &s, &objects, [384, 216])?;
+    std::fs::rename(r.export()?, dir.join("scattering.png"))?;
+    let mut previous = 1.;
+    let mut valid = true;
+    for thickness in [0.01, 0.1, 0.4] {
+        slab.size.z = thickness;
+        let pixels = render(r, &s, std::slice::from_ref(&slab), [64, 64])?;
+        let mut mean = 0.;
+        for y in 28..36 {
+            for x in 28..36 {
+                mean += pixels[y * 64 + x][0] / 64.;
+            }
+        }
+        let ballistic = (-thickness / slab.material.scatter_depth).exp();
+        println!("SSS thickness={thickness} outgoing={mean} unscattered={ballistic}");
+        valid &= mean <= previous + 0.01 && mean >= ballistic - 0.015;
+        previous = mean;
+    }
+    slab.kind = Kind::Plane;
+    slab.size.z = 0.;
+    let pixels = render(r, &s, &[slab], [64, 64])?;
+    let transmitted = pixels[31 * 64..33 * 64].iter().map(|v| v[0]).sum::<f32>() / 128.;
+    println!("Virtual sheet outgoing={transmitted}");
+    valid &= (0.89..=1.01).contains(&transmitted);
+    let cases = [[1., 0., 0., -5.], [1.5, 0., 0., -5.], [1.5, 2., 0., -5.]];
+    let samples = r.probe(&cases, 4096)?;
+    for (params, rows) in cases.iter().zip(samples[cases.len()..].chunks_exact(4096)) {
+        let ior = f64::from(params[0]);
+        let absorption = f64::from(params[1]);
+        let f = if ior == 1. {
+            0.
+        } else {
+            -1.44 / (ior * ior) + 0.71 / ior + 0.668 + 0.0636 * ior
+        };
+        let virtual_scale = 1. + 4. * (1. + f) / (3. * (1. - f));
+        for (k, ratio) in [0., 1., 4.].into_iter().enumerate() {
+            let albedo = 10. / (10. + ratio * absorption);
+            let tau = (3. * (1. - albedo)).sqrt();
+            let expected = 0.5 * albedo * ((-tau).exp() + (-virtual_scale * tau).exp());
+            let measured = rows.iter().map(|v| f64::from(v[k])).sum::<f64>() / rows.len() as f64;
+            println!("Dipole IOR={ior} channel={k} measured={measured} expected={expected}");
+            valid &= (measured - expected).abs() < 0.002;
+        }
+    }
+    if !valid {
+        return Err("Subsurface transmission outside energy bounds".into());
     }
     Ok(())
 }

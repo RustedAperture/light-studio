@@ -505,17 +505,28 @@ fn transmission_fraction(m:Layers,h:Hit,cosine:f32)->f32{
     return (1.-coat)*(1.-m.reflectivity*m.specular)*m.translucency;
 }
 
-// Blur irradiance in the tangent plane of a virtual sheet. Truncate the
-// sample at the rim so it cannot pick up light from outside the sheet.
+// Jensen et al. (2001), eq. 4. Choose a real or virtual source and
+// sample its unattenuated radial profile in one of the RGB channels.
+struct DiffusionSample { radius:f32, weight:vec3f }
+fn dipole_sample(depth:f32,sigma_a:vec3f,ior:f32,u:vec2f)->DiffusionSample{
+    let f=select(clamp(.668+.0636*ior+.71/ior-1.44/(ior*ior),0.,.999),0.,ior==1.);
+    let scale=select(1.,1.+4.*(1.+f)/(3.*(1.-f)),u.x>=.5);
+    let alpha=1./(1.+depth*sigma_a);
+    let z=scale*alpha;
+    let channel=min(2u,u32(fract(2.*u.x)*3.));
+    let t=1.-u.y;
+    let radius=z[channel]*sqrt(max(0.,1.-t*t))/t;
+    let distance=sqrt(z*z+radius*radius);
+    let pdf=z/(distance*distance*distance);
+    let tau=distance*sqrt(3.*(depth*sigma_a)*(1.+depth*sigma_a));
+    let w=alpha*(1.+tau)*exp(-tau)*pdf/dot(pdf,vec3f(1./3.));
+    return DiffusionSample(radius*depth,w);
+}
+
 fn sheet_point(id:u32,p:vec3f,depth:f32)->vec3f{
     let radius=depth*sqrt(-2.*log(max(1.-random(),1e-6)));
     let phi=6.283185*random();
     let offset=radius*vec2f(cos(phi),sin(phi));
-    if id==1u{
-        var q=p.xz+offset;
-        if cfg.floor_half.x>0.{q=clamp(q,-cfg.floor_half,cfg.floor_half);}
-        return vec3f(q.x,0.,q.y);
-    }
     let sheet=shapes[id-2u];
     let u=sheet.u.xyz;
     let v=sheet.v.xyz;
@@ -523,28 +534,6 @@ fn sheet_point(id:u32,p:vec3f,depth:f32)->vec3f{
     let local=vec2f(dot(q,u),dot(q,v));
     let coord=clamp(local+offset,-sheet.half_size.xy,sheet.half_size.xy);
     return sheet.center+coord.x*u+coord.y*v;
-}
-
-// Approximate the forward component missed by diffuse exit sampling.
-// Trace from inside the surface to measure thickness, then check blockers
-// between the exit and the actual emitter. Sheets use a virtual thickness.
-fn backlight(p:vec3f,ray:vec3f,id:u32,sheet:bool,depth:f32,coefficient:vec3f)->vec3f{
-    let forward=normalize(ray+.025*sphere_direction());
-    let lamp=source_hit(p,forward,1000.,false,0.);
-    if lamp.w>=1000.{return vec3f(0.);}
-    var thickness=.01;
-    var start=.0005;
-    if !sheet{
-        let exit_hit=trace(p+start*forward,forward);
-        if object_id!=id || exit_hit.t>=lamp.w{return vec3f(0.);}
-        thickness=start+exit_hit.t;
-        start=thickness+.0005;
-    }
-    let transmission=exp(-thickness/depth);
-    if transmission<.00001{return vec3f(0.);}
-    let visible=visibility(p+start*forward,forward,lamp.w-start,false);
-    let tint=absorption(coefficient,thickness);
-    return lamp.rgb*visible*tint*transmission;
 }
 
 fn ambient_shading(p:vec3f,n:vec3f)->f32{
@@ -642,27 +631,44 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
             let depth=layer.depth;
             let coefficient=log_filter(h.surface.rgb,3.,layer.absorption);
             var travel=0.;
-            let sheet=id==1u || (id>=2u && id<2u+u32(cfg.count) && shapes[id-2u].kind==3.);
-            if diffuse==0. && cfg.lamp_count>0. {
-                let glow=backlight(p,ray,id,sheet,depth,coefficient);
-                light+=weight*layer.under*glow;
-                object_id=id;
-            }
-            if !sheet {
-                var q=p-.0005*outward;
-                var inside=refract(ray,outward,1./h.ior);
+            var ballistic=false;
+            let sheet=id>=2u && id<2u+u32(cfg.count) && shapes[id-2u].kind==3.;
+            if id==1u{
+                let profile=dipole_sample(depth,-coefficient,max(1.,h.ior),vec2f(random(),random()));
+                let phi=6.283185307*random();
+                p+=profile.radius*vec3f(cos(phi),0,sin(phi));
+                if cfg.floor_half.x>0. && any(abs(p.xz)>cfg.floor_half){break;}
+                weight*=profile.weight;
+            }else if !sheet {
+                var q=p;
+                let eta=media.current.w/max(1.,h.ior);
+                var inside=refract(ray,outward,eta);
+                if dot(inside,inside)==0.{break;}
+                var collided=false;
                 var escaped=false;
-                for(var j=0;j<8;j++){
-                    let distance=-log(max(1.-random(),1e-6))*depth;
+                for(var j=0;j<32;j++){
+                    let distance=-log(1.-random())*depth;
                     let exit_hit=trace(q,inside);
                     if exit_hit.t<=distance {
-                        if object_id!=id {break;}
+                        if object_id!=id || exit_hit.t>=1000.{break;}
                         travel+=exit_hit.t;
-                        p=q+inside*exit_hit.t;
-                        outward=select(-exit_hit.n,exit_hit.n,dot(exit_hit.n,inside)>0.);
+                        q+=inside*exit_hit.t;
+                        let normal=select(-face,face,dot(face,inside)>0.);
+                        if !collided{
+                            let f=fresnel(dot(inside,normal),1./eta);
+                            if random()<reflection_probability(f,strength,false){
+                                inside=reflect(inside,normal);
+                                continue;
+                            }
+                            ray=refract(inside,-normal,1./eta);
+                            ballistic=true;
+                        }
+                        p=q;
+                        outward=normal;
                         escaped=true;
                         break;
                     }
+                    collided=true;
                     q+=inside*distance;
                     travel+=distance;
                     inside=sphere_direction();
@@ -671,12 +677,29 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
                 // instead of losing the sample to a black termination.
                 if !escaped {travel=max(travel,depth); object_id=id;}
             }else{
-                let sample_point=sheet_point(id,p,depth);
-                travel=length(vec2f(depth,distance(sample_point,p)));
-                p=sample_point;
-                if id!=1u && random()<.5 {outward=-outward;}
+                // A plane has no exit geometry. Keep its virtual thickness
+                // and split the transmitted and scattered energy by optical depth.
+                let thickness=.01/max(.0001,abs(dot(ray,outward)));
+                ballistic=random()<exp(-thickness/depth);
+                travel=thickness;
+                if ballistic{outward=-outward;}
+                else{
+                    let sample_point=sheet_point(id,p,depth);
+                    travel=length(vec2f(thickness,distance(sample_point,p)));
+                    p=sample_point;
+                    if random()<.5{outward=-outward;}
+                }
             }
-            h.surface=vec4f(layer.under*absorption(coefficient,travel),0.);
+            let tint=layer.under*absorption(coefficient,travel);
+            if ballistic{
+                weight*=tint;
+                origin=p+.0005*outward;
+                previous_pdf=0.;
+                lamp_path_pdf=0.;
+                sky_path_pdf=0.;
+                continue;
+            }
+            h.surface=vec4f(tint,0.);
             h.kind=0u;
             ray=-outward;
         }

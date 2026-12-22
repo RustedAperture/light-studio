@@ -3,6 +3,12 @@
 fn probe(@builtin(global_invocation_id) id:vec3u,@builtin(num_workgroups) groups:vec3u){
     let params=history[id.y];
     let index=groups.y+id.y*groups.x*64u+id.x;
+    if params.w == -5.{
+        let u=vec2f((f32(id.x)+.5)/4096.,f32(reverseBits(id.x))*2.3283064365386963e-10);
+        let sample=dipole_sample(.1,params.y*vec3f(0,1,4),params.x,u);
+        history[index]=vec4f(sample.weight,sample.radius);
+        return;
+    }
     if params.w == -4.{
         var layer:Layers;
         layer.coat=params.x;
