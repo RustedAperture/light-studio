@@ -129,6 +129,7 @@ impl Mapping {
         s: &crate::scene::Scene,
         [w, h]: [u32; 2],
         is_export: bool,
+        timestamp_writes: Option<ComputePassTimestampWrites<'_>>,
     ) {
         let mut settings = s.display;
         settings.is_clipping_visible &= !is_export;
@@ -138,7 +139,10 @@ impl Mapping {
             bytemuck::cast_slice(&settings.parameters(s.is_greyscale)),
         );
         let groups = self.groups.as_ref().unwrap();
-        let mut pass = encoder.begin_compute_pass(&Default::default());
+        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
+            timestamp_writes,
+            ..Default::default()
+        });
         if settings.is_auto {
             pass.set_pipeline(&self.meter);
             pass.set_bind_group(0, &groups[0], &[]);

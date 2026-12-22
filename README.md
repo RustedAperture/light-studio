@@ -179,6 +179,14 @@ Choose **T-pose**, **Wave**, **Seated**, **Balance** or **Spear** in the scene p
 
 Each bundled mannequin has 15 editable joints. Both collarbones follow arm movement automatically. Dual quaternion skinning helps preserve volume at bent joints. Wrist limits reduce sideways movement near full flexion. Joint limits are approximate. Re-enabling limits preserves existing angles and lets you move back into range. Extreme rotations can pinch the mesh, and feet can pass through the floor. Ground collision applies to placement only. Joint posing and object-to-object collisions are unconstrained.
 
+## Stationary project benchmark
+
+- Open a saved 128-sample project with `cargo run --locked --release -- --compute --profile-still 32 --project "scene.lightstudy"`. Use `--ray-query` for hardware traversal or `64` for the larger camera workgroup.
+- Keep the fullscreen viewport still. After 16 warmup samples the profiler restarts accumulation, times 128 samples through GPU completion, prints a `STILL` JSON line and exits. Use the same viewport, GPU, build and project across trials.
+- On Windows place both `tools/profile-still` scripts beside `light-studio.exe` in a writable directory. Open `profile-still.cmd`, select the project and let all 12 runs finish. The CSV contains timing, setup and a raw output fingerprint. The project and rendered pixels stay local.
+- Compare medians separately for each backend. Camera width stays eight. Height changes from four to eight while photon, scattering, resume and ordering passes stay fixed. GPU pass times are milliseconds per sample. The remainder includes editor work, setup, transfers, waits and presentation between samples. It cannot isolate presentation time.
+- The profiler requires Vulkan timestamps and path reuse off. Verify fingerprints within a backend before comparing speed. A change can indicate a rendering difference or a different order of floating-point photon accumulation.
+
 ## BodyKun benchmark
 
 Both renderers use the [bundled BodyKun model](#rebuild-the-bundled-models). Run `cargo run --release -- --benchmark --compute` or replace `--compute` with `--ray-query`. Each pass moves a striped spotlight over the same T-pose with sun and sky, using 30 warm-up frames and 180 measured frames.

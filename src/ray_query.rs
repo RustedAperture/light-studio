@@ -5,21 +5,35 @@ use eframe::{
 };
 use std::{collections::HashMap, sync::Arc};
 
-pub fn configure(options: &mut eframe::NativeOptions, is_vulkan_required: bool) {
+pub fn configure(
+    options: &mut eframe::NativeOptions,
+    is_vulkan_required: bool,
+    is_profiling: bool,
+) {
     let WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup else {
         return;
     };
-    if is_vulkan_required {
+    if is_vulkan_required || is_profiling {
         setup.instance_descriptor.backends = Backends::VULKAN;
     }
     let default = setup.device_descriptor.clone();
     setup.device_descriptor = Arc::new(move |adapter| {
         let mut desc = default(adapter);
+        if is_profiling {
+            desc.required_features |= adapter.features() & Features::TIMESTAMP_QUERY;
+        }
         if adapter
             .features()
             .contains(Features::EXPERIMENTAL_RAY_QUERY)
         {
             desc.required_features |= Features::EXPERIMENTAL_RAY_QUERY;
+            // Hardware traversal binds the mesh index buffer alongside the walk queue.
+            if adapter.limits().max_storage_buffers_per_shader_stage >= 9 {
+                desc.required_limits.max_storage_buffers_per_shader_stage = desc
+                    .required_limits
+                    .max_storage_buffers_per_shader_stage
+                    .max(9);
+            }
             desc.required_limits = desc
                 .required_limits
                 .using_acceleration_structure_values(adapter.limits());

@@ -150,7 +150,7 @@ fn primitive(shape:Primitive){
         let q=p+t*d;
         if abs(dot(q,shape.u.xyz))<=r.x && abs(dot(q,shape.v.xyz))<=r.y{
             var color=shape.color;
-            if shape.v.w>0.{
+            if !DIRECT_STUDIO && shape.v.w>0.{
                 let uv=.5+vec2f(dot(q,shape.u.xyz),-dot(q,shape.v.xyz))/(2.*r.xy);
                 let pixel=picture(u32(shape.v.w),uv);
                 if pixel.a<=0. || (pixel.a<1. && random()>=pixel.a){return;}
@@ -245,7 +245,7 @@ fn trace_analytic(origin:vec3f,dir:vec3f){
         primitive(shapes[i]);
         if hit.t<old{object_id=2u+i;}
     }
-    if cfg.optics>0.{
+    if !DIRECT_STUDIO && cfg.optics>0.{
         let n=normalize(vec3f(-.59,0,.81));
         let v=vec3f(1.27,1.13,-.59)-o;
         let t=dot(v,n)/dot(d,n);
@@ -301,7 +301,7 @@ const SHADOW_STEPS=12u;
 const AIR=vec4f(0.,0.,0.,1.);
 // Each lane owns separate camera and shadow stacks. Workgroup memory keeps
 // dynamically indexed IDs out of the ray's registers, with no cross-lane reads.
-var<workgroup> medium_ids:array<array<u32,GROUP_SIZE>,MAX_STEPS+SHADOW_STEPS>;
+var<workgroup> medium_ids:array<array<u32,TILE_WIDTH*CAMERA_HEIGHT>,MAX_STEPS+SHADOW_STEPS>;
 var<private> media_lane:u32;
 struct Media {
     base:u32,
@@ -668,6 +668,58 @@ fn ambient_shading(p:vec3f,n:vec3f)->f32{
 
 // Resume at the hit, before lobe selection. Replaying that choice requires
 // the random state after intersection, including any alpha-tested planes.
+struct Segment {
+    point:vec3f, depth:f32, normal:vec3f, eta:f32, ray:vec3f, strength:f32,
+    id:u32, rng:u32, travel:f32, ballistic:u32, steps:u32,
+}
+var<private> segment:Segment;
+
+fn propagate(entry:Segment)->Segment{
+    var result=entry;
+    let depth=entry.depth;let id=entry.id;let strength=entry.strength;
+    let eta=entry.eta;
+    var q=entry.point;
+    var inside=refract(entry.ray,entry.normal,eta);
+    if dot(inside,inside)==0.{return entry;}
+    // Lobe selection has already consumed the primary random dimension.
+    seed=entry.rng;
+    var collided=false;
+    var escaped=false;
+    for(var j=0;j<32;j++){
+        result.steps++;
+        let distance=-log(1.-random())*depth;
+        let exit_distance=scatter_exit_distance(q,inside,distance);
+        if exit_distance<=distance {
+            if object_id!=id || exit_distance>=1000.{break;}
+            result.travel+=exit_distance;
+            q+=inside*exit_distance;
+            let normal=select(-face,face,dot(face,inside)>0.);
+            if !collided{
+                let f=fresnel(dot(inside,normal),1./eta);
+                if random()<reflection_probability(f,strength,false){
+                    inside=reflect(inside,normal);
+                    continue;
+                }
+                result.ray=refract(inside,-normal,1./eta);
+                result.ballistic=1u;
+            }
+            result.point=q;
+            result.normal=normal;
+            escaped=true;
+            break;
+        }
+        collided=true;
+        q+=inside*distance;
+        result.travel+=distance;
+        inside=sphere_direction();
+    }
+    // Unresolved walks and open seams use local diffuse lighting
+    // instead of losing the sample to a black termination.
+    if !escaped {result.travel=max(result.travel,depth);}
+    result.rng=seed;
+    return result;
+}
+
 struct Walk {
     pixel:u32, rng:u32, dimension:f32, id:u32,
     surface:Hit, normal:vec3f, step:u32,
@@ -683,6 +735,7 @@ var<private> path_step:u32;
 var<private> scatter_steps:u32;
 
 fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
+    let bounce_limit=select(cfg.depth,0.,DIRECT_STUDIO);
     var origin=start;var ray=dir;
     var light=vec3f(0);var weight=vec3f(1);
     var diffuse=0.;
@@ -804,6 +857,10 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
                 if !in_floor(p.xz){break;}
                 weight*=profile.weight;
             }else if !sheet {
+                let is_saved=QUEUED && is_resuming && i==first;
+                if !is_saved{
+                    segment=Segment(p,depth,outward,media.current.w/max(1.,h.ior),ray,strength,id,seed,0.,0u,0u);
+                }
                 if QUEUED && !is_resuming {
                     walk.pixel=sky_pixel;walk.step=i;walk.id=id;
                     walk.surface=surface;walk.normal=face;
@@ -817,43 +874,13 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
                     for(var k=0u;k<media.count;k++){walk.ids[k]=medium_ids[k][media_lane];}
                     if enqueue(){is_pending=true;return vec3f(0.);}
                 }
-                var q=p;
-                let eta=media.current.w/max(1.,h.ior);
-                var inside=refract(ray,outward,eta);
-                if dot(inside,inside)==0.{break;}
-                var collided=false;
-                var escaped=false;
-                for(var j=0;j<32;j++){
-                    if QUEUED{scatter_steps++;}
-                    let distance=-log(1.-random())*depth;
-                    let exit_distance=scatter_exit_distance(q,inside,distance);
-                    if exit_distance<=distance {
-                        if object_id!=id || exit_distance>=1000.{break;}
-                        travel+=exit_distance;
-                        q+=inside*exit_distance;
-                        let normal=select(-face,face,dot(face,inside)>0.);
-                        if !collided{
-                            let f=fresnel(dot(inside,normal),1./eta);
-                            if random()<reflection_probability(f,strength,false){
-                                inside=reflect(inside,normal);
-                                continue;
-                            }
-                            ray=refract(inside,-normal,1./eta);
-                            ballistic=true;
-                        }
-                        p=q;
-                        outward=normal;
-                        escaped=true;
-                        break;
-                    }
-                    collided=true;
-                    q+=inside*distance;
-                    travel+=distance;
-                    inside=sphere_direction();
+                if !is_saved{
+                    segment=propagate(segment);
                 }
-                // Unresolved walks and open seams use local diffuse lighting
-                // instead of losing the sample to a black termination.
-                if !escaped {travel=max(travel,depth); object_id=id;}
+                if segment.steps==0u{break;}
+                p=segment.point;ray=segment.ray;outward=segment.normal;
+                travel=segment.travel;ballistic=segment.ballistic!=0u;
+                object_id=id;seed=segment.rng;scatter_steps+=segment.steps;
             }else{
                 // A plane has no exit geometry. Keep its virtual thickness
                 // and split the transmitted and scattered energy by optical depth.
@@ -905,9 +932,9 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
                 light+=weight*lighting(path,origin,outward,-ray,h,b.eta,select(strength,0.,scatter));
                 is_floor_path=is_floor_path || (receiver && h.kind==1u);
             }
-            light+=weight*direct_emission(path,origin,outward,-ray,h,b.eta,strength,h.kind!=0u || diffuse<cfg.depth);
+            if !DIRECT_STUDIO{light+=weight*direct_emission(path,origin,outward,-ray,h,b.eta,strength,h.kind!=0u || diffuse<bounce_limit);}
         }
-        light+=weight*direct_sky(path,p,select(geometric,outward,scatter),outward,-ray,h,b.eta,strength,h.kind==0u && diffuse>=cfg.depth);
+        light+=weight*direct_sky(path,p,select(geometric,outward,scatter),outward,-ray,h,b.eta,strength,h.kind==0u && diffuse>=bounce_limit);
         if h.kind>0u{
             let event=sample_surface(h,ray,outward,geometric,b.eta,strength,true);
             if event.weight==0.{break;}
@@ -932,14 +959,14 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
         // between bright planes must not compound values above one.
         let colour=select(min(h.surface.rgb,vec3f(1.)),h.surface.rgb,diffuse==0.);
         let view=-ray;
-        if cfg.ao>0. && diffuse==0.{weight*=ambient_shading(origin,outward);}
+        if !DIRECT_STUDIO && cfg.ao>0. && diffuse==0.{weight*=ambient_shading(origin,outward);}
         let lobe=diffuse_lobe(outward,view,h.surface.w);
         ray=diffuse_direction(lobe,vec2f(random(),random()));
         previous_pdf=diffuse_pdf(lobe,ray);
         if previous_pdf<=0.{break;}
         weight*=coat_filter(path,dot(outward,ray))*diffuse_response(vec4f(colour,h.surface.w),outward,view,ray)*(dot(outward,ray)*INV_PI/previous_pdf);
         sky_path_pdf=previous_pdf;
-        if diffuse>=cfg.depth{
+        if diffuse>=bounce_limit{
             light+=weight*mis(previous_pdf,sky_pdf(ray))*environment(ray)*visibility(origin,ray,1000.,false);
             break;
         }
@@ -974,7 +1001,7 @@ fn place_pixel(pos:vec2u,group:vec2u,size:vec2u,bucket:u32){
     let dest=select(pos.xy,base+offset+slot,all(base+ORDER_TILE<=size));
     if all(pos.xy<size){textureStore(order_out,dest,vec4u(index));}
 }
-@compute @workgroup_size(TILE_WIDTH,TILE_HEIGHT)
+@compute @workgroup_size(TILE_WIDTH,CAMERA_HEIGHT)
 fn main(@builtin(global_invocation_id) pos:vec3u,@builtin(local_invocation_index) idx:u32){
     media_lane=idx;
     let size=textureDimensions(output);
@@ -1037,7 +1064,7 @@ fn camera_pixel(index:u32,size:vec2u){
         c=mix(previous.rgb,max(c,vec3f(0.)),1./count);
     }else{c=previous.rgb;}
     history[index]=vec4f(c,count);
-    if QUEUED {
+    if QUEUED && cfg.sample_id==0. {
         // Only the next dispatch order depends on this estimate.
         let key=select((primary_id%8u)*4u+min(3u,path_step),32u+min(scatter_steps,31u),scatter_steps>0u);
         textureStore(output,id.xy,vec4f(f32(key)/255.));

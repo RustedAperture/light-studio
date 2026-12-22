@@ -96,20 +96,32 @@ struct App {
     capture: Option<String>,
     bench: Option<benchmark::Benchmark>,
 }
-fn main() -> eframe::Result {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().collect();
     let is_benchmark = args.iter().any(|a| a == "--benchmark");
+    let profile = args
+        .iter()
+        .position(|a| a == "--profile-still")
+        .map(|i| match args.get(i + 1).map(String::as_str) {
+            Some("32") => Ok(32),
+            Some("64") => Ok(64),
+            _ => Err("Use --profile-still 32 or --profile-still 64."),
+        })
+        .transpose()?;
+    if profile.is_some() && (is_benchmark || !args.windows(2).any(|a| a[0] == "--project")) {
+        return Err("Stationary profiling requires --project FILE without --benchmark.".into());
+    }
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_fullscreen(is_benchmark)
+            .with_fullscreen(is_benchmark || profile.is_some())
             .with_inner_size([1240., 760.])
             .with_min_inner_size([760., 520.]),
         ..Default::default()
     };
     let is_ray_query = args.iter().any(|a| a == "--ray-query");
     let is_hardware_preferred = is_ray_query || !args.iter().any(|a| a == "--compute");
-    ray_query::configure(&mut options, is_ray_query);
-    eframe::run_native(
+    ray_query::configure(&mut options, is_ray_query, profile.is_some());
+    Ok(eframe::run_native(
         "Light Studio",
         options,
         Box::new(move |cc| {
@@ -221,9 +233,17 @@ fn main() -> eframe::Result {
                     _ => {}
                 }
             }
+            if let Some(threads) = profile {
+                if app.s.samples != 128 || app.builder.is_open {
+                    return Err(
+                        "Open a 128-sample project in the camera viewport for profiling.".into(),
+                    );
+                }
+                app.r.profile_still(threads)?;
+            }
             Ok(Box::new(app))
         }),
-    )
+    )?)
 }
 impl App {
     fn adjustments(&mut self, ui: &mut egui::Ui) {

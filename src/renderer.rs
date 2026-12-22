@@ -1,3 +1,4 @@
+mod profile;
 use crate::lighting::{LAMP_FLOATS, MASK_PIXELS, MAX_LAMPS};
 const FIGURE_START: usize = 44 + MAX_LAMPS * LAMP_FLOATS;
 const LAYER_START: usize = FIGURE_START + 12 * crate::scene::MAX_FIGURES;
@@ -53,10 +54,12 @@ pub fn caustic_bytes(size: u32) -> u64 {
 
 // The shader also checks the actual buffer capacity. Never enqueue more
 // paths than the resume dispatch covers, even if the record layout shrinks.
-const MAX_WALKS: u32 = 131072;
+const MAX_WALKS: u32 = 262144;
+const WALK_BYTES: u64 = 16 + MAX_WALKS as u64 * (256 + 80);
 
 struct WalkPass {
     start: ComputePipeline,
+    scatter: ComputePipeline,
     resume: ComputePipeline,
     rebalance: ComputePipeline,
     queue: Buffer,
@@ -69,7 +72,8 @@ struct Pipelines {
     is_hardware: bool,
 }
 impl Pipelines {
-    fn source(is_hardware: bool, reuse: Reuse, is_queued: bool) -> String {
+    fn source(is_hardware: bool, reuse: Reuse, is_queued: bool, camera_height: u32) -> String {
+        let direct_studio = is_hardware && is_queued;
         let mesh = if is_hardware {
             include_str!("ray_query.wgsl")
         } else {
@@ -83,10 +87,12 @@ impl Pipelines {
         format!(
             "{mesh}
 const QUEUED:bool={is_queued};
+const DIRECT_STUDIO:bool={direct_studio};
 const MAX_WALKS:u32={MAX_WALKS}u;
 {scheduling}
 const TILE_WIDTH:u32={TILE_WIDTH}u;
 const TILE_HEIGHT:u32={TILE_HEIGHT}u;
+const CAMERA_HEIGHT:u32={camera_height}u;
 const GROUP_SIZE:u32={GROUP_SIZE}u;
 const ORDER_TILE:u32={ORDER_TILE}u;
 const SKY_BINS:u32={}u;
@@ -115,10 +121,13 @@ const PHOTON_WORDS:u32={PHOTON_WORDS}u;
         is_hardware: bool,
         reuse: Reuse,
         is_queued: bool,
+        camera_height: u32,
     ) -> impl Fn(&str) -> ComputePipeline {
         let shader = d.create_shader_module(ShaderModuleDescriptor {
             label: Some("Lighting"),
-            source: ShaderSource::Wgsl(Self::source(is_hardware, reuse, is_queued).into()),
+            source: ShaderSource::Wgsl(
+                Self::source(is_hardware, reuse, is_queued, camera_height).into(),
+            ),
         });
         move |entry| {
             d.create_compute_pipeline(&ComputePipelineDescriptor {
@@ -133,7 +142,7 @@ const PHOTON_WORDS:u32={PHOTON_WORDS}u;
     }
 
     fn new(d: &Device, is_hardware: bool, reuse: Reuse) -> Self {
-        let pipeline = Self::compiler(d, is_hardware, reuse, false);
+        let pipeline = Self::compiler(d, is_hardware, reuse, false, TILE_HEIGHT);
         Self {
             main: pipeline("main"),
             caustics: pipeline("photons"),
@@ -187,24 +196,32 @@ pub enum Reuse {
     Bidirectional,
 }
 impl WalkPass {
-    fn new(d: &Device) -> Self {
-        let compile = Pipelines::compiler(d, false, Reuse::Off, true);
+    fn new(d: &Device, is_hardware: bool, height: u32) -> Self {
+        let compile = Pipelines::compiler(d, is_hardware, Reuse::Off, true, height);
         Self {
             start: compile("main"),
+            scatter: compile("scatter_walks"),
             resume: compile("resume"),
             rebalance: compile("rebalance"),
             queue: d.create_buffer(&BufferDescriptor {
                 label: Some("Pending subsurface walks"),
-                size: 16 + u64::from(MAX_WALKS) * 256,
+                size: WALK_BYTES,
                 usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
         }
     }
 }
+struct WalkGroups {
+    scatter: BindGroup,
+    rebalance: BindGroup,
+}
+
 pub struct Renderer {
+    profile: Option<profile::Profile>,
     walks: Option<WalkPass>,
-    rebalance: Option<BindGroup>,
+    walk_groups: Option<WalkGroups>,
+    has_emitters: bool,
     reuse: Reuse,
     pub gpu: RenderState,
     albedo: crate::albedo::Albedo,
@@ -264,15 +281,17 @@ impl Renderer {
             BufferUsages::STORAGE | BufferUsages::COPY_DST,
         );
         Self {
+            profile: None,
             walks: None,
-            rebalance: None,
+            walk_groups: None,
+            has_emitters: false,
             shapes,
             reuse: Reuse::Off,
             uploaded: Vec::new(),
             albedo: crate::albedo::Albedo::new(
                 d,
                 &gpu.queue,
-                Pipelines::source(false, Reuse::Off, false),
+                Pipelines::source(false, Reuse::Off, false, TILE_HEIGHT),
             ),
             mapping: crate::display::Mapping::new(d),
             pipelines: Pipelines::new(d, is_hardware && hardware.is_some(), Reuse::Off),
@@ -355,6 +374,8 @@ impl Renderer {
             .alternate
             .get_or_insert_with(|| Pipelines::new(&self.gpu.device, is_enabled, self.reuse));
         std::mem::swap(&mut self.pipelines, other);
+        self.walks = None;
+        self.walk_groups = None;
         self.reset_rendering();
     }
     pub fn reuse(&self) -> Reuse {
@@ -497,9 +518,24 @@ impl Renderer {
             .create_view(&Default::default())
         });
         let order = self.pipelines.pixel_order(&self.gpu, width, height);
-        let walks = is_queued.then(|| self.walks.get_or_insert_with(|| WalkPass::new(d)));
-        self.rebalance = walks.as_ref().map(|passes| {
-            d.create_bind_group(&BindGroupDescriptor {
+        let camera_height = self.profile.as_ref().map_or(TILE_HEIGHT, |p| p.height);
+        let walks = is_queued.then(|| {
+            self.walks
+                .get_or_insert_with(|| WalkPass::new(d, self.pipelines.is_hardware, camera_height))
+        });
+        self.walk_groups = walks.as_ref().map(|passes| {
+            let mut query = entries.clone();
+            query.retain(|e| matches!(e.binding, 0 | 4 | 5 | 6 | 7 | 9));
+            query.push(BindGroupEntry {
+                binding: 18,
+                resource: passes.queue.as_entire_binding(),
+            });
+            let scatter = d.create_bind_group(&BindGroupDescriptor {
+                label: Some("Subsurface segments"),
+                layout: &passes.scatter.get_bind_group_layout(0),
+                entries: &query,
+            });
+            let rebalance = d.create_bind_group(&BindGroupDescriptor {
                 label: Some("Next preview order"),
                 layout: &passes.rebalance.get_bind_group_layout(0),
                 entries: &[
@@ -512,7 +548,8 @@ impl Renderer {
                         resource: BindingResource::TextureView(&view),
                     },
                 ],
-            })
+            });
+            WalkGroups { scatter, rebalance }
         });
         let group = [0, 1].map(|i| {
             let mut bindings = entries.clone();
@@ -588,7 +625,7 @@ impl Renderer {
         lanes: u32,
     ) -> Result<Vec<[f32; 4]>, Box<dyn std::error::Error>> {
         let device = &self.gpu.device;
-        let source = Pipelines::source(self.is_hardware_enabled(), self.reuse, false)
+        let source = Pipelines::source(self.is_hardware_enabled(), self.reuse, false, TILE_HEIGHT)
             + include_str!("transport_check/probes.wgsl");
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("Transport probes"),
@@ -669,6 +706,7 @@ impl Renderer {
                 scene,
                 [*width, *height],
                 true,
+                None,
             );
         }
         encoder.copy_texture_to_buffer(
@@ -692,6 +730,7 @@ impl Renderer {
                 scene,
                 [*width, *height],
                 false,
+                None,
             );
             self.gpu.queue.submit([restore.finish()]);
         }
@@ -795,6 +834,7 @@ impl Renderer {
         size: [u32; 2],
         moving: bool,
     ) -> egui::TextureId {
+        self.profile_frame(moving, s);
         let mut data = [0.; UNIFORM_FLOATS];
         let mut changed = [false; crate::scene::MAX_FIGURES];
         let (count, glass_figures) =
@@ -861,6 +901,7 @@ impl Renderer {
                 &mut self.rigs,
                 &self.static_areas,
             );
+            self.has_emitters = table.len() > 1;
             let bytes = bytemuck::cast_slice(&table);
             if bytes.len() as u64 > self.emitters.size() {
                 self.emitters = self.gpu.device.create_buffer(&BufferDescriptor {
@@ -959,8 +1000,19 @@ impl Renderer {
         }
         let scatters =
             |m: &crate::material::Material| m.scatter_intensity > 0. && m.scatter_depth > 0.;
-        let is_queued = moving
-            && !self.is_hardware_enabled()
+        let limits = self.gpu.device.limits();
+        // The hardware walk pipeline specializes away unused lighting and image branches.
+        let is_direct_studio = !moving
+            && depth == 0
+            && !s.is_optical
+            && s.lighting.ao_intensity == 0.
+            && !self.has_emitters
+            && shapes.iter().all(|shape| shape.image.is_none());
+        let is_queued = (moving || s.samples > 1)
+            && (!self.is_hardware_enabled()
+                || (is_direct_studio && limits.max_storage_buffers_per_shader_stage >= 9))
+            && u64::from(limits.max_storage_buffer_binding_size) >= WALK_BYTES
+            && limits.max_buffer_size >= WALK_BYTES
             && self.reuse == Reuse::Off
             && ((s.is_figure_visible
                 && s.figures
@@ -970,7 +1022,7 @@ impl Renderer {
                     shape.kind != crate::shapes::Kind::Plane && scatters(&shape.material)
                 }));
         if grow
-            || is_queued != self.rebalance.is_some()
+            || is_queued != self.walk_groups.is_some()
             || grew_emitters
             || is_new_pixels
             || is_grid_changed
@@ -998,7 +1050,7 @@ impl Renderer {
             if redraw {
                 let mut enc = self.gpu.device.create_command_encoder(&Default::default());
                 self.mapping
-                    .encode(&self.gpu.queue, &mut enc, s, [*w, *h], false);
+                    .encode(&self.gpu.queue, &mut enc, s, [*w, *h], false, None);
                 self.gpu.queue.submit([enc.finish()]);
             }
             return *id;
@@ -1082,37 +1134,57 @@ impl Renderer {
         if data[42] > 0. {
             // Each path writes its own record. Clearing the heads makes old records unreachable.
             enc.clear_buffer(&self.flux, 0, Some(heads * 4));
-            let mut pass = enc.begin_compute_pass(&Default::default());
+            let mut pass = enc.begin_compute_pass(&ComputePassDescriptor {
+                timestamp_writes: self.profile.as_ref().map(|p| p.timestamps(self.samples, 0)),
+                ..Default::default()
+            });
             pass.set_pipeline(&self.pipelines.caustics);
             pass.set_bind_group(0, self.photon_group.as_ref().unwrap(), &[]);
             pass.dispatch_workgroups(rays / GROUP_SIZE, 1, 1);
         }
         {
-            let walks = self.walks.as_ref().zip(self.rebalance.as_ref());
+            let walks = self.walks.as_ref().zip(self.walk_groups.as_ref());
             if let Some((walks, _)) = walks {
                 enc.clear_buffer(&walks.queue, 0, Some(4));
             }
-            let mut pass = enc.begin_compute_pass(&Default::default());
-            if let Some((walks, rebalance)) = walks {
+            let mut pass = enc.begin_compute_pass(&ComputePassDescriptor {
+                timestamp_writes: self.profile.as_ref().map(|p| p.timestamps(self.samples, 2)),
+                ..Default::default()
+            });
+            let camera_height = self.profile.as_ref().map_or(TILE_HEIGHT, |p| p.height);
+            if let Some((walks, groups)) = walks {
                 pass.set_pipeline(&walks.start);
                 pass.set_bind_group(0, &group[0], &[]);
-                pass.dispatch_workgroups(w.div_ceil(TILE_WIDTH), h.div_ceil(TILE_HEIGHT), 1);
+                pass.dispatch_workgroups(w.div_ceil(TILE_WIDTH), h.div_ceil(camera_height), 1);
+                pass.set_pipeline(&walks.scatter);
+                pass.set_bind_group(0, &groups.scatter, &[]);
+                pass.dispatch_workgroups(MAX_WALKS.div_ceil(GROUP_SIZE), 1, 1);
                 pass.set_pipeline(&walks.resume);
                 pass.set_bind_group(0, &group[1], &[]);
                 pass.dispatch_workgroups(MAX_WALKS.div_ceil(GROUP_SIZE), 1, 1);
-                pass.set_pipeline(&walks.rebalance);
-                pass.set_bind_group(0, rebalance, &[]);
-                pass.dispatch_workgroups(w.div_ceil(ORDER_TILE), h.div_ceil(ORDER_TILE), 1);
+                if moving && self.samples == 0 {
+                    pass.set_pipeline(&walks.rebalance);
+                    pass.set_bind_group(0, &groups.rebalance, &[]);
+                    pass.dispatch_workgroups(w.div_ceil(ORDER_TILE), h.div_ceil(ORDER_TILE), 1);
+                }
             } else {
                 pass.set_pipeline(&self.pipelines.main);
                 pass.set_bind_group(0, &group[self.samples as usize % 2], &[]);
-                pass.dispatch_workgroups(w.div_ceil(TILE_WIDTH), h.div_ceil(TILE_HEIGHT), 1);
+                pass.dispatch_workgroups(w.div_ceil(TILE_WIDTH), h.div_ceil(camera_height), 1);
             }
         }
-        self.mapping
-            .encode(&self.gpu.queue, &mut enc, s, [*w, *h], false);
+        self.mapping.encode(
+            &self.gpu.queue,
+            &mut enc,
+            s,
+            [*w, *h],
+            false,
+            self.profile.as_ref().map(|p| p.timestamps(self.samples, 4)),
+        );
         self.gpu.queue.submit([enc.finish()]);
         self.samples += 1;
-        *id
+        let id = *id;
+        self.profile_sample(data[42] > 0.);
+        id
     }
 }
