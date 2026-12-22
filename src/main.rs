@@ -100,6 +100,12 @@ struct App {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().collect();
     let is_benchmark = args.iter().any(|a| a == "--benchmark");
+    let is_headless = args.iter().any(|a| a == "--headless");
+    let is_transport = args.iter().any(|a| a == "--transport-check");
+    let is_reuse_check = args.iter().any(|a| a == "--reuse-check");
+    if is_headless && (!is_benchmark || is_reuse_check) {
+        return Err("Use --headless with --benchmark and without --reuse-check.".into());
+    }
     let profile = args
         .iter()
         .position(|a| a == "--profile-still")
@@ -122,6 +128,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let is_ray_query = args.iter().any(|a| a == "--ray-query");
     let is_hardware_preferred = is_ray_query || !args.iter().any(|a| a == "--compute");
     ray_query::configure(&mut options, is_ray_query, profile.is_some());
+    let is_pt = args.iter().any(|a| a == "--restir-pt");
+    let is_bdpt = args.iter().any(|a| a == "--restir-bdpt");
+    let create_renderer = move |gpu| -> Result<Renderer, String> {
+        let mut r = Renderer::new(gpu, is_hardware_preferred);
+        if is_ray_query && !r.is_hardware_available() {
+            return Err(
+                "Vulkan ray queries unavailable. Start without --ray-query for compute.".into(),
+            );
+        }
+        if is_pt {
+            r.set_reuse(renderer::Reuse::Path);
+        }
+        if is_bdpt {
+            r.set_reuse(renderer::Reuse::Bidirectional);
+        }
+        Ok(r)
+    };
+    if is_headless || (is_benchmark && is_transport && !is_reuse_check) {
+        let config = &options.wgpu_options;
+        let gpu = pollster::block_on(async {
+            let instance = config.wgpu_setup.new_instance().await;
+            eframe::egui_wgpu::RenderState::create(config, &instance, None, Default::default())
+                .await
+        })?;
+        let mut renderer = create_renderer(gpu)?;
+        for pass in 1..=3 {
+            println!("Render-only pass {pass}/3");
+            benchmark::Benchmark::default().measure(&mut renderer);
+        }
+        return Ok(());
+    }
     options.wgpu_options.desired_maximum_frame_latency = Some(1);
     Ok(eframe::run_native(
         "Light Studio",
@@ -131,34 +168,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             cc.egui_ctx.global_style_mut(controls::theme);
             cc.egui_ctx.set_zoom_factor(1.18);
             let ui_gpu = cc.wgpu_render_state.clone().unwrap();
-            let is_direct = is_benchmark
-                || profile.is_some()
-                || args
-                    .iter()
-                    .any(|a| matches!(a.as_str(), "--transport-check" | "--reuse-check"));
-            let mut r = Renderer::new(ui_gpu.clone(), is_hardware_preferred);
-            if is_ray_query && !r.is_hardware_available() {
-                return Err(
-                    "Vulkan ray queries unavailable. Start without --ray-query for compute.".into(),
-                );
-            }
-            if args.iter().any(|a| a == "--restir-pt") {
-                r.set_reuse(renderer::Reuse::Path);
-            }
-            if args.iter().any(|a| a == "--restir-bdpt") {
-                r.set_reuse(renderer::Reuse::Bidirectional);
-            }
-            if args.iter().any(|a| a == "--reuse-check") {
+            let is_direct = is_benchmark || profile.is_some() || is_transport || is_reuse_check;
+            let mut r = create_renderer(ui_gpu.clone())?;
+            if is_reuse_check {
                 transport_check::reuse(&mut r).map_err(|e| e.to_string())?;
                 std::process::exit(0);
             }
-            if args.iter().any(|a| a == "--transport-check") {
-                if is_benchmark {
-                    for _ in 0..3 {
-                        benchmark::Benchmark::default().measure(&mut r);
-                    }
-                    std::process::exit(0);
-                }
+            if is_transport {
                 transport_check::run(&mut r).map_err(|e| e.to_string())?;
                 std::process::exit(0);
             }
