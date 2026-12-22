@@ -25,6 +25,31 @@ fn render(r: &mut Renderer, s: &Scene, shapes: &[Shape], size: [u32; 2]) -> Resu
     }
     Ok(pixels)
 }
+fn check_adaptive(r: &mut Renderer, mut scene: Scene) -> Result<()> {
+    scene.camera = scene.camera.relative_to(vec3(12., 0., 0.), 1.);
+    scene.samples = 64;
+    r.set_adaptive(true);
+    for _ in 0..scene.samples {
+        r.render(&scene, &[], [8, 8], false);
+    }
+    let adaptive = r.read_linear()?;
+    r.set_adaptive(false);
+    let full = render(r, &scene, &[], [8, 8])?;
+    for (a, b) in adaptive.iter().zip(&full) {
+        let count = (a[3].to_bits() >> 16).checked_sub(256).unwrap_or_default();
+        if !(33..64).contains(&count)
+            || a[..3]
+                .iter()
+                .zip(b)
+                .any(|(x, y)| !x.is_finite() || (x - y).abs() > 1e-5)
+        {
+            return Err(format!("Adaptive sky mismatch at {count} samples: {a:?} vs {b:?}").into());
+        }
+    }
+    println!("verified adaptive sky sampling, revisits and full-quality reset");
+    Ok(())
+}
+
 fn check_shape_query(r: &mut Renderer) -> Result<()> {
     use crate::renderer::SHAPE_QUERY_THRESHOLD;
     let scene = Scene {
@@ -109,6 +134,7 @@ pub fn run(r: &mut Renderer) -> Result<()> {
             return Err(format!("linear sky: {px:?}").into());
         }
     }
+    check_adaptive(r, s.clone())?;
     check_lamp_occlusion(r, s.clone())?;
     check_tinted_coat(r, s.clone(), &dir)?;
     check_subsurface(r, s.clone(), &dir)?;

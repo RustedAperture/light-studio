@@ -7,7 +7,7 @@ struct Figure { placement:vec4f, surface:vec4f, finish:f32, ior:f32, root:f32, o
 struct Layers {
     under:vec3f, absorption:f32,
     reflectivity:f32, translucency:f32, specular:f32, scattering:f32,
-    depth:f32, coat:f32, coat_roughness:f32, tint_strength:f32, emission:vec4f, coat_optics:vec4f, diffuse_roughness:f32,
+    depth:f32, coat:f32, coat_roughness:f32, tint_strength:f32, emission:vec4f, coat_optics:vec4f, diffuse_roughness:f32, solid_index:f32,
 }
 struct Settings {
     lamp_count:f32, depth: f32, sample_id: f32, hide_sky: f32,
@@ -17,7 +17,7 @@ struct Settings {
     floor_surface:vec4f, finishes:vec4f,
     lamps:array<Lamp,8>, figures:array<Figure,8>,
     figure_layers:array<Layers,8>, floor_layer:Layers, floor_half:vec2f, photon_radius:f32, connection_id:f32, sensor:vec2f,
-    corners:f32, ceiling:f32, outline:array<vec4f,128>, camera_row:u32,
+    corners:f32, ceiling:f32, outline:array<vec4f,128>, camera_row:u32, solid_count:f32, glass_figures:f32, adaptive:f32,
 }
 @group(0) @binding(0) var<uniform> cfg: Settings;
 @group(0) @binding(1) var output: texture_storage_2d<rgba8unorm,write>;
@@ -328,7 +328,11 @@ fn glass(id:u32)->vec4f{
 fn initialize_media(media:ptr<function,Media>,start:vec3f,ray:vec3f){
     (*media).current=AIR;
     var distances:array<f32,MAX_STEPS>;
-    for(var id=2u;id<figure_id(u32(cfg.figure_count));id++){
+    if cfg.solid_count==0. && cfg.glass_figures==0. && cfg.optics==0.{return;}
+    let solids=u32(cfg.solid_count);
+    for(var slot=0u;slot<solids+1u+u32(cfg.figure_count);slot++){
+        var id=2u+u32(cfg.count)+slot-solids;
+        if slot<solids{id=2u+u32(shapes[slot].layer.solid_index);}
         o=start;
         d=-ray;
         hit.t=1000.;
@@ -438,10 +442,7 @@ fn visibility(p:vec3f,dir:vec3f,distance:f32,focus:bool)->vec3f{
     var media:Media;
     media.current=AIR;
     media.base=MAX_STEPS;
-    var is_mesh_opaque=true;
-    for(var j=0u;j<u32(cfg.figure_count);j++){
-        if cfg.figures[j].finish==2.{is_mesh_opaque=false;break;}
-    }
+    let is_mesh_opaque=cfg.glass_figures==0.;
     for(var i=0u;i<SHADOW_STEPS;i++){
         let origin=p+travelled*dir;
         trace_analytic(origin,dir);
@@ -579,7 +580,7 @@ fn layers(id:u32,h:Hit)->Layers{
     if id>=figure_id(0u){return cfg.figure_layers[id-figure_id(0u)];}
     if id>=2u && id<2u+u32(cfg.count){return shapes[id-2u].layer;}
     // The built-in studio wall and demonstration props have no material records.
-    return Layers(h.surface.rgb,0.,select(0.,1.,h.kind==1u),select(0.,1.,h.kind==2u),1.,0.,0.,0.,0.,1.,vec4f(0.),vec4f(1.),h.surface.w);
+    return Layers(h.surface.rgb,0.,select(0.,1.,h.kind==1u),select(0.,1.,h.kind==2u),1.,0.,0.,0.,0.,1.,vec4f(0.),vec4f(1.),h.surface.w,0.);
 }
 
 // OpenPBR (2025), eq. 86. The reflected path crosses the coat twice.
@@ -1009,7 +1010,24 @@ fn main(@builtin(global_invocation_id) pos:vec3u,@builtin(local_invocation_index
     let size=textureDimensions(output);
     let pixel=pos.xy+vec2u(0u,cfg.camera_row);
     if any(pixel>=size){return;}
-    camera_pixel(textureLoad(pixel_order,pixel,0).x,size);
+    let index=textureLoad(pixel_order,pixel,0).x;
+    if cfg.adaptive>0. && cfg.sample_id>=32.{
+        let last=history[index];
+        let n=adaptive_count(last.w);
+        let tolerance=.02*max(.01,length(last.rgb));
+        // Revisit each stable pixel once per eight passes with a changing sample phase.
+        let tile=pixel.x/TILE_WIDTH+(pixel.y/CAMERA_HEIGHT)*size.x;
+        let phase=path_hash(tile^(u32(cfg.sample_id)/8u));
+        if n>=32. && adaptive_m2(last.w)<tolerance*tolerance*n*(n-1.) && (u32(cfg.sample_id)+phase)%8u!=0u{return;}
+    }
+    camera_pixel(index,size);
+}
+fn adaptive_count(packed:f32)->f32{
+    return f32((bitcast<u32>(packed)>>16u)-256u);
+}
+fn adaptive_m2(packed:f32)->f32{
+    let deviation=unpack2x16float(bitcast<u32>(packed)).x;
+    return deviation*deviation;
 }
 fn camera_pixel(index:u32,size:vec2u){
     let id=vec3u(index%size.x,index/size.x,0u);
@@ -1062,10 +1080,23 @@ fn camera_pixel(index:u32,size:vec2u){
     var previous=vec4f(0.);
     if cfg.sample_id>0.{previous=history[index];}
     var count=previous.w;
+    var m2=0.;
+    if cfg.adaptive>0. && cfg.sample_id>0.{
+        count=adaptive_count(previous.w);
+        m2=adaptive_m2(previous.w);
+    }
     if all((bitcast<vec3u>(c)&vec3u(0x7f800000u))!=vec3u(0x7f800000u)){
         count+=1.;
-        c=mix(previous.rgb,max(c,vec3f(0.)),1./count);
+        let sample=max(c,vec3f(0.));
+        c=mix(previous.rgb,sample,1./count);
+        if cfg.adaptive>0.{m2+=max(0.,dot(sample-previous.rgb,sample-c));}
     }else{c=previous.rgb;}
+    if cfg.adaptive>0.{
+        // The upper half stores the sample count (up to 4096) biased into
+        // normal f32 values. The lower half stores sqrt(Welford M2) as f16.
+        let deviation=pack2x16float(vec2f(min(65504.,sqrt(m2)),0.));
+        count=bitcast<f32>(((u32(count)+256u)<<16u)|deviation);
+    }
     history[index]=vec4f(c,count);
     if QUEUED && cfg.sample_id==0. {
         // Only the next dispatch order depends on this estimate.

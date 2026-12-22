@@ -1,4 +1,4 @@
-struct Display { gain:vec3f, curve:f32, grey:f32, auto_gain:f32, warnings:f32, pad:f32 }
+struct Display { gain:vec3f, curve:f32, grey:f32, auto_gain:f32, warnings:f32, denoise:f32 }
 @group(0) @binding(0) var<uniform> settings:Display;
 @group(0) @binding(1) var output:texture_storage_2d<rgba8unorm,write>;
 @group(0) @binding(2) var<storage,read> linear:array<vec4f>;
@@ -26,7 +26,25 @@ fn meter(@builtin(local_invocation_id) id:vec3u,@builtin(local_invocation_index)
 fn display(@builtin(global_invocation_id) id:vec3u){
     let size=textureDimensions(output);
     if any(id.xy>=size){return;}
-    var c=linear[id.y*size.x+id.x].rgb*settings.gain;
+    let center=linear[id.y*size.x+id.x].rgb;
+    var c=center;
+    if settings.denoise>0.{
+        var total=1.;
+        for(var y=-1;y<=1;y++){
+            for(var x=-1;x<=1;x++){
+                if x==0 && y==0{continue;}
+                let p=vec2i(id.xy)+vec2i(x,y);
+                if any(p<vec2i(0)) || any(p>=vec2i(size)){continue;}
+                let neighbour=linear[u32(p.y)*size.x+u32(p.x)].rgb;
+                let delta=(neighbour-center)/(.04+center+neighbour);
+                let weight=exp2(-.75*f32(x*x+y*y)-5.*dot(delta,delta));
+                c+=weight*neighbour;
+                total+=weight;
+            }
+        }
+        c/=total;
+    }
+    c*=settings.gain;
     if settings.auto_gain>0.{c*=adjustment;}
     if settings.grey>0.{c=vec3f(dot(c,Y));}
     if settings.curve==0.{c=c/(c+.54);}

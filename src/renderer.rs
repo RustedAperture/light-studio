@@ -279,6 +279,8 @@ pub struct Renderer {
     last: Option<(Scene, bool)>,
     pub samples: u32,
     pub camera_bands: u32,
+    is_adaptive: bool,
+    glass_shapes: usize,
 }
 impl Renderer {
     pub fn new(gpu: RenderState, is_hardware: bool) -> Self {
@@ -313,6 +315,8 @@ impl Renderer {
             walks: None,
             walk_groups: None,
             has_emitters: false,
+            is_adaptive: false,
+            glass_shapes: 0,
             shapes,
             reuse: Reuse::Off,
             uploaded: Vec::new(),
@@ -451,14 +455,14 @@ impl Renderer {
         }
     }
     fn upload_masks(&self, s: &Scene) {
-        for (i, lamp) in s.lighting.lamps.iter().enumerate() {
+        for (i, lamp) in s.lighting.active_lamps().enumerate() {
             let Some(mask) = lamp.stencil() else {
                 continue;
             };
             let prev = self
                 .last
                 .as_ref()
-                .and_then(|(s, _)| s.lighting.lamps.get(i))
+                .and_then(|(s, _)| s.lighting.active_lamps().nth(i))
                 .and_then(|l| l.stencil());
             if prev.is_none_or(|old| !std::sync::Arc::ptr_eq(&old.pixels, &mask.pixels)) {
                 self.gpu.queue.write_buffer(
@@ -898,17 +902,47 @@ impl Renderer {
         self.render_sample(s, shapes, size, moving, true)
     }
 
-    pub fn render_linear(
+    pub fn set_adaptive(&mut self, is_adaptive: bool) {
+        if self.is_adaptive != is_adaptive {
+            self.is_adaptive = is_adaptive;
+            self.samples = 0;
+        }
+    }
+
+    pub fn render_export_sample(&mut self, s: &Scene, shapes: &[Shape], size: [u32; 2]) {
+        self.render_sample(s, shapes, size, false, false);
+        self.wait_for_scene();
+    }
+
+    fn wait_for_scene(&self) {
+        self.gpu.device.poll(PollType::wait_indefinitely()).unwrap();
+    }
+
+    pub fn render_snapshot(
         &mut self,
         s: &Scene,
         shapes: &[Shape],
         size: [u32; 2],
         moving: bool,
-    ) -> Result<([u32; 2], BufferView), Box<dyn std::error::Error>> {
+        spare: Option<Buffer>,
+    ) -> ([u32; 2], Buffer) {
         self.render_sample(s, shapes, size, moving, false);
-        let extent = self.output.as_ref().ok_or("No image")?.2;
-        let pixels = self.map_pixels(self.history.as_ref().ok_or("No samples")?)?;
-        Ok((extent, pixels))
+        let extent = self.output.as_ref().unwrap().2;
+        let src = self.history.as_ref().unwrap();
+        // Only a buffer released by the UI can become the next snapshot.
+        let dst = spare.filter(|b| b.size() == src.size()).unwrap_or_else(|| {
+            self.gpu.device.create_buffer(&BufferDescriptor {
+                label: Some("Completed linear image"),
+                size: src.size(),
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(src, 0, &dst, 0, src.size());
+        self.gpu.queue.submit([encoder.finish()]);
+        self.wait_for_scene();
+        (extent, dst)
     }
 
     fn render_sample(
@@ -1015,9 +1049,10 @@ impl Renderer {
                     mapped_at_creation: false,
                 });
             }
+            self.glass_shapes = 0;
             if !shapes.is_empty() {
                 let mut offset = self.plane_start;
-                let records: Vec<_> = shapes
+                let mut records: Vec<_> = shapes
                     .iter()
                     .map(|shape| {
                         let mut record = shape.record();
@@ -1028,6 +1063,14 @@ impl Renderer {
                         record
                     })
                     .collect();
+                // Store a dense solid index in the unused padding of the first N layers.
+                for (i, shape) in shapes.iter().enumerate() {
+                    if shape.kind != crate::shapes::Kind::Plane && shape.material.translucency > 0.
+                    {
+                        records[self.glass_shapes][10][1] = i as f32;
+                        self.glass_shapes += 1;
+                    }
+                }
                 self.gpu
                     .queue
                     .write_buffer(&self.shapes, 0, bytemuck::cast_slice(&records));
@@ -1036,14 +1079,10 @@ impl Renderer {
             self.uploaded.extend_from_slice(shapes);
             self.samples = 0;
         }
-        let glass = shapes
-            .iter()
-            .filter(|shape| {
-                shape.kind != crate::shapes::Kind::Plane && shape.material.translucency > 0.
-            })
-            .count()
-            + usize::from(s.is_optical)
-            + glass_figures;
+        let glass = self.glass_shapes + usize::from(s.is_optical) + glass_figures;
+        data[BAND_OFFSET + 1] = self.glass_shapes as f32;
+        data[BAND_OFFSET + 2] = glass_figures as f32;
+        data[BAND_OFFSET + 3] = f32::from(self.is_adaptive);
         let size_units = if glass > 0 && s.floor.translucency == 0. {
             s.caustic_size
         } else {
@@ -1159,7 +1198,7 @@ impl Renderer {
 
         let lights = &s.lighting;
         data[..8].copy_from_slice(&[
-            lights.lamps.len() as f32,
+            lights.active_lamps().count() as f32,
             depth as f32,
             self.samples as f32,
             0.,
@@ -1224,7 +1263,7 @@ impl Renderer {
             .as_chunks_mut::<LAMP_FLOATS>()
             .0
             .iter_mut()
-            .zip(&lights.lamps)
+            .zip(lights.active_lamps())
         {
             slot.copy_from_slice(&lamp.record());
         }
@@ -1260,7 +1299,7 @@ impl Renderer {
                     // Some drivers serialize independent queues behind long dispatches.
                     // Keep only one band outstanding so presentation can run between them.
                     self.gpu.queue.submit([enc.finish()]);
-                    self.gpu.device.poll(PollType::wait_indefinitely()).unwrap();
+                    self.wait_for_scene();
                     self.gpu.queue.write_buffer(
                         &self.params,
                         (BAND_OFFSET * 4) as u64,

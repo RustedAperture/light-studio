@@ -16,4 +16,3 @@ egui-file-dialog = { version = "0.13", default-features = false }
 base64 = "0.22"
 tempfile = "3"
 tobj = { version = "4", default-features = false }
-pollster = "0.4"

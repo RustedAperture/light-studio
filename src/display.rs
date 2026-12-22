@@ -57,6 +57,7 @@ impl Display {
 }
 
 pub struct Mapping {
+    pub is_denoised: bool,
     meter: ComputePipeline,
     map: ComputePipeline,
     params: Buffer,
@@ -89,6 +90,7 @@ impl Mapping {
             })
         };
         Self {
+            is_denoised: false,
             meter: pipeline("meter"),
             map: pipeline("display"),
             params: buffer(32, BufferUsages::UNIFORM | BufferUsages::COPY_DST),
@@ -133,11 +135,9 @@ impl Mapping {
     ) {
         let mut settings = s.display;
         settings.is_clipping_visible &= !is_export;
-        q.write_buffer(
-            &self.params,
-            0,
-            bytemuck::cast_slice(&settings.parameters(s.is_greyscale)),
-        );
+        let mut params = settings.parameters(s.is_greyscale);
+        params[7] = f32::from(self.is_denoised && !is_export);
+        q.write_buffer(&self.params, 0, bytemuck::cast_slice(&params));
         let groups = self.groups.as_ref().unwrap();
         let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
             timestamp_writes,

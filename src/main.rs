@@ -123,7 +123,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let is_hardware_preferred = is_ray_query || !args.iter().any(|a| a == "--compute");
     ray_query::configure(&mut options, is_ray_query, profile.is_some());
     options.wgpu_options.desired_maximum_frame_latency = Some(1);
-    let config = options.wgpu_options.clone();
     Ok(eframe::run_native(
         "Light Studio",
         options,
@@ -137,21 +136,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 || args
                     .iter()
                     .any(|a| matches!(a.as_str(), "--transport-check" | "--reuse-check"));
-            let gpu = if is_direct {
-                ui_gpu.clone()
-            } else {
-                pollster::block_on(async {
-                    let instance = config.wgpu_setup.new_instance().await;
-                    eframe::egui_wgpu::RenderState::create(
-                        &config,
-                        &instance,
-                        None,
-                        Default::default(),
-                    )
-                    .await
-                })?
-            };
-            let mut r = Renderer::new(gpu, is_hardware_preferred);
+            let mut r = Renderer::new(ui_gpu.clone(), is_hardware_preferred);
             if is_ray_query && !r.is_hardware_available() {
                 return Err(
                     "Vulkan ray queries unavailable. Start without --ray-query for compute.".into(),
@@ -312,15 +297,23 @@ impl App {
     }
     fn project_window(&mut self, ui: &mut egui::Ui) {
         self.project_controls(ui);
+        self.r.export_size.control(ui, "Export", "Viewport");
 
         ui.separator();
-        if ui
+        if let Some(done) = self.r.export_progress() {
+            if ui
+                .button(format!("Cancel export · {done} samples"))
+                .clicked()
+            {
+                self.r.cancel_export();
+            }
+        } else if ui
             .add_enabled(self.r.can_export(&self.s), egui::Button::new("Export PNG"))
             .on_disabled_hover_text(format!("Wait for {} samples", self.s.samples))
             .clicked()
         {
             self.r.request_export(&self.s);
-            self.export_message = "Exporting…".into();
+            self.export_message.clear();
         }
         if !self.export_message.is_empty() {
             ui.small(&self.export_message);
@@ -332,6 +325,15 @@ impl App {
                 "Viewport FPS beside the samples. Keeps the last reading when rendering stops.",
             );
         });
+        self.r.viewport_limit.control(ui, "Viewport", "Native");
+        ui.checkbox(&mut self.r.is_denoised, "Denoise viewport")
+            .on_hover_text(
+                "Smooth nearby colours in the viewport. The PNG keeps the unfiltered samples.",
+            );
+        ui.add_enabled(self.transport == renderer::Reuse::Off || self.s.depth == 0,
+            egui::Checkbox::new(&mut self.r.is_adaptive, "Adaptive sampling"))
+            .on_hover_text("Spend fewer rays on stable pixels after 32 samples. Exports use the full sample count.")
+            .on_disabled_hover_text("Requires path reuse off.");
         let mut is_hardware = self.r.is_hardware_enabled();
         if ui
             .add_enabled(
@@ -339,7 +341,7 @@ impl App {
                 egui::Checkbox::new(&mut is_hardware, "Hardware ray tracing"),
             )
             .on_hover_text(
-                "Experimental Vulkan ray queries for mannequin meshes. Switch off to use compute.",
+                "Vulkan ray queries for figure meshes and dense scenes. Switch off to use compute.",
             )
             .changed()
         {
@@ -568,7 +570,6 @@ impl eframe::App for App {
                     }
                 }
                 let size = view.size() * ctx.pixels_per_point();
-                let size = size / (size.x / 3840.).max(size.y / 2160.).max(1.);
                 if is_editable
                     && matches!(self.tab, Tab::Materials | Tab::Lighting)
                     && surface.clicked()
@@ -598,9 +599,7 @@ impl eframe::App for App {
                     self.transport
                 });
                 let was_complete = self.r.samples == self.s.samples;
-                let id = self
-                    .r
-                    .render(&self.s, &geometry, [size.x as u32, size.y as u32], moving);
+                let id = self.r.render(&self.s, &geometry, size, moving);
                 if !was_complete && self.r.samples == self.s.samples {
                     ctx.request_repaint();
                 }
@@ -625,7 +624,14 @@ impl eframe::App for App {
                     let mut label = if moving {
                         "Preview".into()
                     } else {
-                        format!("{} / {} samples", self.r.samples, self.s.samples)
+                        let unit = if self.r.is_adaptive
+                            && (self.transport == renderer::Reuse::Off || self.s.depth == 0)
+                        {
+                            "passes"
+                        } else {
+                            "samples"
+                        };
+                        format!("{} / {} {unit}", self.r.samples, self.s.samples)
                     };
                     if self.is_fps_visible {
                         let fps = self

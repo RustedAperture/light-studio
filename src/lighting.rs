@@ -460,6 +460,12 @@ impl Default for Lighting {
 }
 
 impl Lighting {
+    pub fn active_lamps(&self) -> impl Iterator<Item = &Lamp> {
+        self.lamps
+            .iter()
+            .filter(|lamp| lamp.source.is_enabled && lamp.source.intensity > 0.)
+    }
+
     pub fn follow_targets(
         &mut self,
         figures: &[crate::scene::Mannequin],

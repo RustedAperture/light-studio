@@ -62,18 +62,13 @@ fn photons(@builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_ind
     var target_id=2u+u32(cfg.count);
     var center=vec3f(.85,.365,.51);
     var radius=.365;
-    for(var i=0u;i<u32(cfg.count);i++){
+    if slot<u32(cfg.solid_count){
+        let i=u32(shapes[slot].layer.solid_index);
         let shape=shapes[i];
-        if shape.finish!=2. || shape.kind==3.{continue;}
-        if slot==0u{
-            center=shape.center;
-            radius=select(length(shape.half_size),shape.half_size.x,shape.kind==1.);
-            target_id=2u+i;
-            break;
-        }
-        slot--;
-    }
-
+        center=shape.center;
+        radius=select(length(shape.half_size),shape.half_size.x,shape.kind==1.);
+        target_id=2u+i;
+    }else{slot-=u32(cfg.solid_count);}
     if target_id==2u+u32(cfg.count){
         for(var i=0u;i<u32(cfg.figure_count);i++){
             let figure=cfg.figures[i];

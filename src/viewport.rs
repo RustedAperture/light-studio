@@ -8,14 +8,84 @@ use crate::{
 use eframe::{egui, egui_wgpu::RenderState, wgpu::*};
 use std::{
     collections::HashMap,
-    sync::{Arc, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        mpsc,
+    },
     thread,
 };
+
+#[derive(Default, Clone, Copy, PartialEq)]
+pub enum Resolution {
+    #[default]
+    Automatic,
+    Hd,
+    FullHd,
+    Qhd,
+    Uhd,
+}
+
+impl Resolution {
+    fn height(self) -> Option<u32> {
+        match self {
+            Self::Automatic => None,
+            Self::Hd => Some(720),
+            Self::FullHd => Some(1080),
+            Self::Qhd => Some(1440),
+            Self::Uhd => Some(2160),
+        }
+    }
+
+    pub fn control(&mut self, ui: &mut egui::Ui, label: &str, automatic: &str) {
+        let choices = [
+            (Self::Automatic, automatic),
+            (Self::Hd, "720p"),
+            (Self::FullHd, "1080p"),
+            (Self::Qhd, "1440p"),
+            (Self::Uhd, "4K"),
+        ];
+        ui.horizontal(|ui| {
+            ui.label(label);
+            egui::ComboBox::from_id_salt(label)
+                .selected_text(choices[*self as usize].1)
+                .show_ui(ui, |ui| {
+                    for (value, name) in choices {
+                        ui.selectable_value(self, value, name);
+                    }
+                });
+        });
+    }
+
+    fn extent(self, size: egui::Vec2, is_export: bool) -> [u32; 2] {
+        let size = size.max(egui::Vec2::splat(1.));
+        let target = self.height().map_or(size.y, |h| h as f32);
+        let height = if is_export {
+            target
+        } else {
+            target.min(size.y)
+        };
+        // Keep the camera framing on ultrawide screens and stay within a 4K history buffer.
+        let aspect = size.x / size.y;
+        let h = height
+            .min(2160.)
+            .min((3840. * 2160. / aspect).sqrt())
+            .floor()
+            .max(1.);
+        [
+            (h * aspect)
+                .round()
+                .clamp(1., (3840. * 2160. / h).floor().min(8192.)) as u32,
+            h as u32,
+        ]
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 struct View {
     size: [u32; 2],
     is_moving: bool,
+    is_adaptive: bool,
     is_hardware: bool,
     reuse: Reuse,
 }
@@ -53,52 +123,78 @@ impl Request {
 }
 
 enum Job {
-    Render(Arc<Request>, Option<Models>),
-    Export(Box<Scene>, mpsc::Sender<String>),
+    Render(Arc<Request>, Option<Models>, Option<Buffer>),
+    Export(Arc<Request>, [u32; 2], mpsc::Sender<String>),
 }
-struct Image([u32; 2], BufferView, u32);
+struct Image([u32; 2], Buffer, u32);
 
 struct Worker {
     sender: Option<mpsc::SyncSender<Job>>,
     receiver: mpsc::Receiver<Image>,
     thread: Option<thread::JoinHandle<()>>,
+    is_export_cancelled: Arc<AtomicBool>,
+    exported_samples: Arc<AtomicU32>,
 }
 
 impl Worker {
     fn new(mut renderer: Renderer, ctx: egui::Context) -> Self {
         let (sender, jobs) = mpsc::sync_channel(1);
         let (results, receiver) = mpsc::sync_channel(1);
+        let is_export_cancelled = Arc::new(AtomicBool::new(false));
+        let stop = is_export_cancelled.clone();
+        let exported_samples = Arc::new(AtomicU32::new(0));
+        let progress = exported_samples.clone();
         let thread = thread::spawn(move || {
             const MAX_BANDS: u32 = 16;
+            let bands = |elapsed: std::time::Duration| {
+                (elapsed.as_millis() / 12).clamp(1, MAX_BANDS as u128) as u32
+            };
             renderer.camera_bands = MAX_BANDS;
             for job in jobs {
                 match job {
-                    Job::Render(req, models) => {
+                    Job::Render(req, models, spare) => {
                         if let Some(models) = models {
                             renderer.install(models);
                         }
                         renderer.set_hardware(req.view.is_hardware);
                         renderer.set_reuse(req.view.reuse);
+                        renderer.set_adaptive(req.view.is_adaptive);
                         let start = std::time::Instant::now();
-                        let (size, pixels) = renderer
-                            .render_linear(
-                                &req.scene,
-                                &req.shapes,
-                                req.view.size,
-                                req.view.is_moving,
-                            )
-                            .expect("Scene readback failed");
-                        renderer.camera_bands =
-                            (start.elapsed().as_millis() / 12).clamp(1, MAX_BANDS as u128) as u32;
+                        let (size, pixels) = renderer.render_snapshot(
+                            &req.scene,
+                            &req.shapes,
+                            req.view.size,
+                            req.view.is_moving,
+                            spare,
+                        );
+                        renderer.camera_bands = bands(start.elapsed());
                         if results.send(Image(size, pixels, renderer.samples)).is_err() {
                             break;
                         }
                     }
-                    Job::Export(scene, reply) => {
-                        let message = match renderer.export_scene(&scene) {
-                            Ok(path) => format!("Saved {}", path.display()),
-                            Err(e) => format!("Export failed: {e}"),
+                    Job::Export(req, size, reply) => {
+                        renderer.set_adaptive(false);
+                        let viewport_bands = renderer.camera_bands;
+                        if size != req.view.size {
+                            renderer.camera_bands = MAX_BANDS;
+                        }
+                        let message = loop {
+                            if stop.load(Ordering::Relaxed) {
+                                break "Export cancelled".into();
+                            }
+                            let start = std::time::Instant::now();
+                            renderer.render_export_sample(&req.scene, &req.shapes, size);
+                            renderer.camera_bands = bands(start.elapsed());
+                            progress.store(renderer.samples, Ordering::Relaxed);
+                            if renderer.samples >= req.scene.samples {
+                                break match renderer.export_scene(&req.scene) {
+                                    Ok(path) => format!("Saved {}", path.display()),
+                                    Err(e) => format!("Export failed: {e}"),
+                                };
+                            }
+                            ctx.request_repaint();
                         };
+                        renderer.camera_bands = viewport_bands;
                         let _ = reply.send(message);
                     }
                 }
@@ -109,12 +205,15 @@ impl Worker {
             sender: Some(sender),
             receiver,
             thread: Some(thread),
+            is_export_cancelled,
+            exported_samples,
         }
     }
 }
 
 impl Drop for Worker {
     fn drop(&mut self) {
+        self.is_export_cancelled.store(true, Ordering::Relaxed);
         self.sender.take();
         let _ = self.thread.take().unwrap().join();
     }
@@ -134,9 +233,15 @@ pub struct Viewport {
     worker: Option<Worker>,
     request: Option<Arc<Request>>,
     is_busy: bool,
+    native_size: egui::Vec2,
+    pub viewport_limit: Resolution,
+    pub export_size: Resolution,
+    pub is_adaptive: bool,
+    pub is_denoised: bool,
+    spare: Option<Buffer>,
     image: Option<(egui::TextureId, Texture, Buffer)>,
     mapping: crate::display::Mapping,
-    displayed: Option<(crate::display::Display, bool)>,
+    displayed: Option<(crate::display::Display, bool, bool)>,
     pub samples: u32,
     pub frames: u64,
     export_result: Option<mpsc::Receiver<String>>,
@@ -158,6 +263,12 @@ impl Viewport {
             worker: None,
             request: None,
             is_busy: false,
+            native_size: egui::Vec2::ZERO,
+            viewport_limit: Resolution::Automatic,
+            export_size: Resolution::Automatic,
+            is_adaptive: false,
+            is_denoised: false,
+            spare: None,
             image: None,
             mapping: crate::display::Mapping::new(&ui.device),
             displayed: None,
@@ -220,9 +331,32 @@ impl Viewport {
                     && r.scene.same_render(s)
             })
     }
+    pub fn export_progress(&self) -> Option<u32> {
+        self.export_result.as_ref()?;
+        Some(
+            self.worker
+                .as_ref()?
+                .exported_samples
+                .load(Ordering::Relaxed),
+        )
+    }
+    pub fn cancel_export(&self) {
+        if let Some(worker) = &self.worker {
+            worker.is_export_cancelled.store(true, Ordering::Relaxed);
+        }
+    }
     pub fn request_export(&mut self, s: &Scene) {
+        let worker = self.worker.as_ref().unwrap();
+        worker.is_export_cancelled.store(false, Ordering::Relaxed);
+        worker.exported_samples.store(0, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
-        self.send(Job::Export(Box::new(s.clone()), tx));
+        let mut req = self.request.as_ref().unwrap().clone();
+        Arc::make_mut(&mut req).scene = s.clone();
+        let size = match self.export_size {
+            Resolution::Automatic => req.view.size,
+            preset => preset.extent(self.native_size, true),
+        };
+        self.send(Job::Export(req, size, tx));
         self.export_result = Some(rx);
     }
     pub fn poll_export(&mut self) -> Option<String> {
@@ -245,7 +379,7 @@ impl Viewport {
             .try_send(job)
             .unwrap();
     }
-    fn upload(&mut self, [width, height]: [u32; 2], pixels: &[u8]) {
+    fn accept(&mut self, [width, height]: [u32; 2], pixels: Buffer) {
         let gpu = &self.ui;
         let size = Extent3d {
             width,
@@ -272,27 +406,24 @@ impl Viewport {
                 &texture.create_view(&Default::default()),
                 FilterMode::Linear,
             );
-            let linear = gpu.device.create_buffer(&BufferDescriptor {
-                label: Some("Completed linear image"),
-                size: pixels.len() as u64,
-                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            self.mapping.bind(
-                &gpu.device,
-                &texture.create_view(&Default::default()),
-                &linear,
-            );
-            self.image = Some((id, texture, linear));
+            self.image = Some((id, texture, pixels));
+        } else {
+            let previous = &mut self.image.as_mut().unwrap().2;
+            self.spare = Some(std::mem::replace(previous, pixels));
         }
-        gpu.queue
-            .write_buffer(&self.image.as_ref().unwrap().2, 0, pixels);
+        let (_, texture, linear) = self.image.as_ref().unwrap();
+        self.mapping.bind(
+            &gpu.device,
+            &texture.create_view(&Default::default()),
+            linear,
+        );
         self.displayed = None;
     }
 
     fn present(&mut self, s: &Scene) -> Option<egui::TextureId> {
         let (id, texture, _) = self.image.as_ref()?;
-        let settings = (s.display, s.is_greyscale);
+        let settings = (s.display, s.is_greyscale, self.is_denoised);
+        self.mapping.is_denoised = self.is_denoised;
         if self.displayed != Some(settings) {
             let mut encoder = self.ui.device.create_command_encoder(&Default::default());
             self.mapping.encode(
@@ -312,9 +443,11 @@ impl Viewport {
         &mut self,
         s: &Scene,
         shapes: &[Shape],
-        size: [u32; 2],
+        native_size: egui::Vec2,
         is_moving: bool,
     ) -> Option<egui::TextureId> {
+        self.native_size = native_size;
+        let size = self.viewport_limit.extent(native_size, false);
         if let Some(r) = &mut self.direct {
             r.set_hardware(self.is_hardware);
             r.set_reuse(self.reuse);
@@ -326,6 +459,7 @@ impl Viewport {
         let view = View {
             size,
             is_moving,
+            is_adaptive: self.is_adaptive && !is_moving && self.reuse == Reuse::Off,
             is_hardware: self.is_hardware,
             reuse: self.reuse,
         };
@@ -348,7 +482,7 @@ impl Viewport {
                 Ok(Image(extent, pixels, samples)) => {
                     self.frames += 1;
                     if state != Match::Obsolete {
-                        self.upload(extent, &pixels);
+                        self.accept(extent, pixels);
                     }
                     if is_current {
                         self.samples = samples;
@@ -376,7 +510,8 @@ impl Viewport {
                 Arc::make_mut(req).scene.samples = s.samples;
             }
             let models = self.pending_models.take();
-            self.send(Job::Render(self.request.clone().unwrap(), models));
+            let spare = self.spare.take();
+            self.send(Job::Render(self.request.clone().unwrap(), models, spare));
             self.is_busy = true;
         }
         self.present(s)
@@ -392,6 +527,7 @@ fn completed_samples_belong_only_to_the_matching_scene() {
         size: [800, 600],
         is_moving: true,
         is_hardware: false,
+        is_adaptive: false,
         reuse: Reuse::Off,
     };
     let mut req = Request {
@@ -436,6 +572,7 @@ fn display_navigation_and_constraints_preserve_completed_samples() {
         size: [800, 600],
         is_moving: false,
         is_hardware: false,
+        is_adaptive: false,
         reuse: Reuse::Off,
     };
     let req = Request {
@@ -462,4 +599,23 @@ fn display_navigation_and_constraints_preserve_completed_samples() {
     assert_eq!(req.classify(view, &scene, &[shape]), Match::Obsolete);
     scene.figures[0].pose_mut().angles[0].x += 1.;
     assert_eq!(req.classify(view, &scene, &req.shapes), Match::Obsolete);
+}
+
+#[test]
+fn viewport_caps_preserve_framing_and_export_can_exceed_the_window() {
+    use Resolution::*;
+    for (limit, input, is_export, expected) in [
+        (Automatic, [2560, 1440], false, [2560, 1440]),
+        (FullHd, [3440, 1440], false, [2580, 1080]),
+        (Hd, [2560, 1440], false, [1280, 720]),
+        (Qhd, [1280, 720], false, [1280, 720]),
+        (Qhd, [1280, 720], true, [2560, 1440]),
+        (Uhd, [1920, 1080], true, [3840, 2160]),
+        (Automatic, [0, 0], false, [1, 1]),
+    ] {
+        let size = egui::vec2(input[0] as f32, input[1] as f32);
+        assert_eq!(limit.extent(size, is_export), expected);
+    }
+    let [w, h] = Uhd.extent(egui::vec2(3440., 1440.), true);
+    assert!(w * h <= 3840 * 2160 && (w as f32 / h as f32 - 3440. / 1440.).abs() < 0.001);
 }

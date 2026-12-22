@@ -1323,7 +1323,6 @@ dependencies = [
  "egui-file-dialog",
  "glam",
  "image",
- "pollster",
  "serde",
  "serde_json",
  "tempfile",

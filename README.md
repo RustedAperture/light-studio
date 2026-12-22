@@ -118,11 +118,17 @@ Open the folder icon and choose **Project → Rendering**. Turn **Path tracing**
 
 **ReSTIR PT** reuses paths from neighbouring pixels. **ReSTIR BDPT** also traces caustics onto visible surfaces. Both are experimental and can use more time and GPU memory. Launch with `--restir-pt` or `--restir-bdpt` to select one. Use `--workspace project` to open the rendering controls.
 
-**Hardware ray tracing** selects the mannequin intersection backend independently. Switching restarts sample accumulation and keeps the scene and camera intact. The choice stays active across projects until you quit. Hardware ray tracing starts on when the adapter supports it. Otherwise Light Studio uses compute. Pass `--compute` to start with it off or `--ray-query` to require Vulkan ray queries.
+**Viewport** limits the height of the rendered scene. The interface stays at the window’s native resolution. At 3440 × 1440, choosing 1080p renders 2580 × 1080 with the same framing. The cap never enlarges a smaller viewport. Movement previews halve each dimension again. Images stay within 2160 rows and the 3840 × 2160 pixel budget.
+
+**Export** defaults to the viewport size. Choose a separate size up to 4K to render a PNG at that resolution with the same aspect ratio. A different size or adaptive preview requires a full render. You can cancel it in Project. The editor keeps displaying the last completed image until export finishes.
+
+**Denoise viewport** applies a small edge-aware colour filter to the displayed image. Switching it preserves accumulation. **Adaptive sampling** lets stable pixels take fewer samples after the first 32 passes, with one revisit per eight passes. It can miss rare highlights. It applies to stationary views with path reuse off. Both options start off and leave exports unfiltered and fully sampled.
+
+**Hardware ray tracing** selects the intersection backend independently. Switching restarts sample accumulation and keeps the scene and camera intact. The choice stays active across projects until you quit. Hardware ray tracing starts on when the adapter supports it. Otherwise Light Studio uses compute. Pass `--compute` to start with it off or `--ray-query` to require Vulkan ray queries.
 
 **Show FPS** displays the viewport frame rate beside the sample count or Preview label. It starts off each launch. At the sample target the renderer stops and the counter keeps the last active reading. Hide guides hides both counters.
 
-Hardware ray tracing uses experimental Vulkan ray queries for mannequin triangles. The other shapes use the same analytic intersections in both modes. The toggle is disabled if the current GPU or driver lacks support. The full-screen benchmark exits automatically.
+Hardware ray tracing uses Vulkan ray queries for figure meshes. With 512 or more scene shapes, it also culls groups of objects before applying the same analytic intersection tests used by compute. The toggle is disabled if the current GPU or driver lacks support. The full-screen benchmark exits automatically.
 
 New scenes start with BodyChan in a T-pose. Choose BodyKun in **Environment** or launch with `--model bodykun`. Add `--t-pose` to the capture command for the initial pose.
 
