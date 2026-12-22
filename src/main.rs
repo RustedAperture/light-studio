@@ -319,7 +319,7 @@ impl App {
             .on_disabled_hover_text(format!("Wait for {} samples", self.s.samples))
             .clicked()
         {
-            self.r.request_export();
+            self.r.request_export(&self.s);
             self.export_message = "Exporting…".into();
         }
         if !self.export_message.is_empty() {

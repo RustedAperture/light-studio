@@ -45,6 +45,18 @@ pub const STUDY: [Shape; 2] = [
     },
 ];
 
+pub fn same_geometry(a: &[Shape], b: &[Shape]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(old, new)| {
+            if old.is_ground_ignored == new.is_ground_ignored {
+                return old == new;
+            }
+            let mut previous = old.clone();
+            previous.is_ground_ignored = new.is_ground_ignored;
+            previous == *new
+        })
+}
+
 impl Shape {
     pub fn new(kind: Kind, index: usize) -> Self {
         let x = [0.91, -0.91, 0.36, -0.36, 1.5, -1.5][index % 6];

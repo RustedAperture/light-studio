@@ -159,6 +159,26 @@ impl Default for Scene {
     }
 }
 impl Scene {
+    pub fn same_render(&self, other: &Self) -> bool {
+        if self == other {
+            return true;
+        }
+        let mut previous = self.clone();
+        previous.display = other.display;
+        previous.is_greyscale = other.is_greyscale;
+        previous.camera.orbit_point = other.camera.orbit_point;
+        previous.samples = other.samples;
+        for (figure, next) in previous.figures.iter_mut().zip(&other.figures) {
+            figure.is_ground_ignored = next.is_ground_ignored;
+            for (name, pose) in &mut figure.poses {
+                if let Some(next_pose) = next.poses.get(name) {
+                    pose.limits = next_pose.limits;
+                }
+            }
+        }
+        previous == *other
+    }
+
     pub fn preview(&self, size: [u32; 2], moving: bool) -> ([u32; 2], u32) {
         if moving {
             (size.map(|x| (x / 2).max(1)), self.depth.min(1))

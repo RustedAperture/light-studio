@@ -56,11 +56,11 @@ impl History {
             return false;
         };
         let stage = scene.is_study as usize;
-        // Display mapping can reuse the accumulated linear image.
-        let mut previous = before.scene.clone();
-        previous.display = scene.display;
-        previous.is_greyscale = scene.is_greyscale;
-        previous != *scene || before.editors[stage].shapes() != editors[stage].shapes()
+        !before.scene.same_render(scene)
+            || !crate::shapes::same_geometry(
+                before.editors[stage].shapes(),
+                editors[stage].shapes(),
+            )
     }
 
     fn finish(&mut self, after: &Edit) {

@@ -614,7 +614,7 @@ impl Renderer {
     }
     pub fn read_linear(&self) -> Result<Vec<[f32; 4]>, Box<dyn std::error::Error>> {
         let src = self.history.as_ref().ok_or("No samples")?;
-        self.read_pixels(src)
+        Ok(bytemuck::cast_slice(&self.map_pixels(src)?).to_vec())
     }
 
     pub fn probe(
@@ -667,10 +667,10 @@ impl Renderer {
             pass.dispatch_workgroups(lanes / 64, cases.len() as u32, 1);
         }
         self.gpu.queue.submit([encoder.finish()]);
-        self.read_pixels(&buffer)
+        Ok(bytemuck::cast_slice(&self.map_pixels(&buffer)?).to_vec())
     }
 
-    fn read_pixels(&self, src: &Buffer) -> Result<Vec<[f32; 4]>, Box<dyn std::error::Error>> {
+    fn map_pixels(&self, src: &Buffer) -> Result<BufferView, Box<dyn std::error::Error>> {
         let device = &self.gpu.device;
         let dst = device.create_buffer(&BufferDescriptor {
             label: Some("Linear transport check"),
@@ -681,13 +681,9 @@ impl Renderer {
         let mut enc = device.create_command_encoder(&Default::default());
         enc.copy_buffer_to_buffer(src, 0, &dst, 0, src.size());
         self.gpu.queue.submit([enc.finish()]);
-        let bytes = Self::map_read(device, &dst)?;
-        Ok(bytemuck::cast_slice(&bytes).to_vec())
+        Self::map_read(device, &dst)
     }
-    pub fn pixels(
-        &self,
-        is_export: bool,
-    ) -> Result<([u32; 2], Vec<u8>), Box<dyn std::error::Error>> {
+    fn pixels(&self, scene: &Scene) -> Result<([u32; 2], Vec<u8>), Box<dyn std::error::Error>> {
         let (_, _, [width, height], texture) = self.output.as_ref().ok_or("No image yet")?;
         let row = *width * 4;
         let stride = row.next_multiple_of(COPY_BYTES_PER_ROW_ALIGNMENT);
@@ -699,17 +695,14 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let mut encoder = device.create_command_encoder(&Default::default());
-        let scene = &self.last.as_ref().ok_or("No camera")?.0;
-        if is_export && scene.display.is_clipping_visible {
-            self.mapping.encode(
-                &self.gpu.queue,
-                &mut encoder,
-                scene,
-                [*width, *height],
-                true,
-                None,
-            );
-        }
+        self.mapping.encode(
+            &self.gpu.queue,
+            &mut encoder,
+            scene,
+            [*width, *height],
+            true,
+            None,
+        );
         encoder.copy_texture_to_buffer(
             texture.as_image_copy(),
             TexelCopyBufferInfo {
@@ -723,7 +716,7 @@ impl Renderer {
             texture.size(),
         );
         self.gpu.queue.submit([encoder.finish()]);
-        if is_export && scene.display.is_clipping_visible {
+        if scene.display.is_clipping_visible {
             let mut restore = device.create_command_encoder(&Default::default());
             self.mapping.encode(
                 &self.gpu.queue,
@@ -744,7 +737,14 @@ impl Renderer {
     }
 
     pub fn export(&self) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
-        let ([width, height], pixels) = self.pixels(true)?;
+        self.export_scene(&self.last.as_ref().ok_or("No camera")?.0)
+    }
+
+    pub fn export_scene(
+        &self,
+        scene: &Scene,
+    ) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+        let ([width, height], pixels) = self.pixels(scene)?;
         let folder = std::env::current_dir()?.join("references");
         std::fs::create_dir_all(&folder)?;
         let stamp = std::time::SystemTime::now()
@@ -840,6 +840,30 @@ impl Renderer {
         size: [u32; 2],
         moving: bool,
     ) -> egui::TextureId {
+        self.render_sample(s, shapes, size, moving, true)
+    }
+
+    pub fn render_linear(
+        &mut self,
+        s: &Scene,
+        shapes: &[Shape],
+        size: [u32; 2],
+        moving: bool,
+    ) -> Result<([u32; 2], BufferView), Box<dyn std::error::Error>> {
+        self.render_sample(s, shapes, size, moving, false);
+        let extent = self.output.as_ref().ok_or("No image")?.2;
+        let pixels = self.map_pixels(self.history.as_ref().ok_or("No samples")?)?;
+        Ok((extent, pixels))
+    }
+
+    fn render_sample(
+        &mut self,
+        s: &Scene,
+        shapes: &[Shape],
+        size: [u32; 2],
+        moving: bool,
+        is_displayed: bool,
+    ) -> egui::TextureId {
         self.profile_frame(moving, s);
         let mut data = [0.; UNIFORM_FLOATS];
         let mut changed = [false; crate::scene::MAX_FIGURES];
@@ -890,7 +914,7 @@ impl Renderer {
                 });
         }
         let mut grew_emitters = false;
-        if self.uploaded != shapes
+        if !crate::shapes::same_geometry(&self.uploaded, shapes)
             || self.last.as_ref().is_none_or(|(old, _)| {
                 old.figures != s.figures
                     || old.is_figure_visible != s.is_figure_visible
@@ -920,7 +944,7 @@ impl Renderer {
             }
             self.gpu.queue.write_buffer(&self.emitters, 0, bytes);
         }
-        if is_new_pixels || self.uploaded != shapes {
+        if is_new_pixels || !crate::shapes::same_geometry(&self.uploaded, shapes) {
             if grow {
                 self.shapes = self.gpu.device.create_buffer(&BufferDescriptor {
                     label: Some("Primitives"),
@@ -1042,18 +1066,16 @@ impl Renderer {
             prev.display = s.display;
             prev.is_greyscale = s.is_greyscale;
         }
-        if self
-            .last
-            .as_ref()
-            .is_none_or(|(prev, was_moving)| prev != s || *was_moving != moving)
-        {
+        if self.last.as_ref().is_none_or(|(prev, was_moving)| {
+            !prev.same_render(s) || *was_moving != moving || self.samples > s.samples
+        }) {
             self.upload_masks(s);
             self.samples = 0;
             self.last = Some((s.clone(), moving));
         }
         let (group, id, [w, h], _) = self.output.as_ref().unwrap();
         if self.samples >= s.samples {
-            if redraw {
+            if redraw && is_displayed {
                 let mut enc = self.gpu.device.create_command_encoder(&Default::default());
                 self.mapping
                     .encode(&self.gpu.queue, &mut enc, s, [*w, *h], false, None);
@@ -1197,14 +1219,16 @@ impl Renderer {
                 }
             }
         }
-        self.mapping.encode(
-            &self.gpu.queue,
-            &mut enc,
-            s,
-            [*w, *h],
-            false,
-            self.profile.as_ref().map(|p| p.timestamps(self.samples, 4)),
-        );
+        if is_displayed {
+            self.mapping.encode(
+                &self.gpu.queue,
+                &mut enc,
+                s,
+                [*w, *h],
+                false,
+                self.profile.as_ref().map(|p| p.timestamps(self.samples, 4)),
+            );
+        }
         self.gpu.queue.submit([enc.finish()]);
         self.samples += 1;
         let id = *id;

@@ -20,6 +20,7 @@ struct View {
     reuse: Reuse,
 }
 
+#[derive(Clone)]
 struct Request {
     scene: Scene,
     shapes: Vec<Shape>,
@@ -38,7 +39,7 @@ impl Request {
         if self.view != view {
             return Match::Obsolete;
         }
-        if self.scene == *scene && self.shapes == shapes {
+        if self.scene.same_render(scene) && crate::shapes::same_geometry(&self.shapes, shapes) {
             return Match::Current;
         }
         // A continuous drag can outpace every render. Display the latest preview
@@ -53,9 +54,9 @@ impl Request {
 
 enum Job {
     Render(Arc<Request>, Option<Models>),
-    Export(mpsc::Sender<String>),
+    Export(Box<Scene>, mpsc::Sender<String>),
 }
-struct Image([u32; 2], Vec<u8>, u32);
+struct Image([u32; 2], BufferView, u32);
 
 struct Worker {
     sender: Option<mpsc::SyncSender<Job>>,
@@ -79,16 +80,22 @@ impl Worker {
                         renderer.set_hardware(req.view.is_hardware);
                         renderer.set_reuse(req.view.reuse);
                         let start = std::time::Instant::now();
-                        renderer.render(&req.scene, &req.shapes, req.view.size, req.view.is_moving);
-                        let (size, pixels) = renderer.pixels(false).expect("Scene readback failed");
+                        let (size, pixels) = renderer
+                            .render_linear(
+                                &req.scene,
+                                &req.shapes,
+                                req.view.size,
+                                req.view.is_moving,
+                            )
+                            .expect("Scene readback failed");
                         renderer.camera_bands =
                             (start.elapsed().as_millis() / 12).clamp(1, MAX_BANDS as u128) as u32;
                         if results.send(Image(size, pixels, renderer.samples)).is_err() {
                             break;
                         }
                     }
-                    Job::Export(reply) => {
-                        let message = match renderer.export() {
+                    Job::Export(scene, reply) => {
+                        let message = match renderer.export_scene(&scene) {
                             Ok(path) => format!("Saved {}", path.display()),
                             Err(e) => format!("Export failed: {e}"),
                         };
@@ -127,7 +134,9 @@ pub struct Viewport {
     worker: Option<Worker>,
     request: Option<Arc<Request>>,
     is_busy: bool,
-    image: Option<(egui::TextureId, Texture)>,
+    image: Option<(egui::TextureId, Texture, Buffer)>,
+    mapping: crate::display::Mapping,
+    displayed: Option<(crate::display::Display, bool)>,
     pub samples: u32,
     pub frames: u64,
     export_result: Option<mpsc::Receiver<String>>,
@@ -137,7 +146,7 @@ impl Viewport {
     pub fn new(r: Renderer, ui: RenderState, is_direct: bool, ctx: egui::Context) -> Self {
         let mut view = Self {
             model_limit: r.gpu.device.limits().max_storage_buffer_binding_size as usize,
-            ui,
+            ui: ui.clone(),
             capacity: r.capacity,
             rigs: r.rigs.clone(),
             models: r.models.clone(),
@@ -150,6 +159,8 @@ impl Viewport {
             request: None,
             is_busy: false,
             image: None,
+            mapping: crate::display::Mapping::new(&ui.device),
+            displayed: None,
             samples: 0,
             frames: 0,
             export_result: None,
@@ -177,7 +188,7 @@ impl Viewport {
         self.models = models.labels.clone();
         self.samples = 0;
         self.request = None;
-        if let Some((id, _)) = self.image.take() {
+        if let Some((id, _, _)) = self.image.take() {
             self.ui.renderer.write().free_texture(&id);
         }
         if let Some(r) = &mut self.direct {
@@ -206,12 +217,12 @@ impl Viewport {
                 !r.view.is_moving
                     && r.view.is_hardware == self.is_hardware
                     && r.view.reuse == self.reuse
-                    && r.scene == *s
+                    && r.scene.same_render(s)
             })
     }
-    pub fn request_export(&mut self) {
+    pub fn request_export(&mut self, s: &Scene) {
         let (tx, rx) = mpsc::channel();
-        self.send(Job::Export(tx));
+        self.send(Job::Export(Box::new(s.clone()), tx));
         self.export_result = Some(rx);
     }
     pub fn poll_export(&mut self) -> Option<String> {
@@ -241,7 +252,7 @@ impl Viewport {
             height,
             depth_or_array_layers: 1,
         };
-        if self.image.as_ref().is_none_or(|(_, t)| t.size() != size) {
+        if self.image.as_ref().is_none_or(|(_, t, _)| t.size() != size) {
             let texture = gpu.device.create_texture(&TextureDescriptor {
                 label: Some("Completed scene"),
                 size,
@@ -249,11 +260,11 @@ impl Viewport {
                 sample_count: 1,
                 dimension: TextureDimension::D2,
                 format: TextureFormat::Rgba8Unorm,
-                usage: TextureUsages::COPY_DST | TextureUsages::TEXTURE_BINDING,
+                usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             });
             let mut renderer = gpu.renderer.write();
-            if let Some((id, _)) = self.image.take() {
+            if let Some((id, _, _)) = self.image.take() {
                 renderer.free_texture(&id);
             }
             let id = renderer.register_native_texture(
@@ -261,18 +272,41 @@ impl Viewport {
                 &texture.create_view(&Default::default()),
                 FilterMode::Linear,
             );
-            self.image = Some((id, texture));
+            let linear = gpu.device.create_buffer(&BufferDescriptor {
+                label: Some("Completed linear image"),
+                size: pixels.len() as u64,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.mapping.bind(
+                &gpu.device,
+                &texture.create_view(&Default::default()),
+                &linear,
+            );
+            self.image = Some((id, texture, linear));
         }
-        gpu.queue.write_texture(
-            self.image.as_ref().unwrap().1.as_image_copy(),
-            pixels,
-            TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(width * 4),
-                rows_per_image: None,
-            },
-            size,
-        );
+        gpu.queue
+            .write_buffer(&self.image.as_ref().unwrap().2, 0, pixels);
+        self.displayed = None;
+    }
+
+    fn present(&mut self, s: &Scene) -> Option<egui::TextureId> {
+        let (id, texture, _) = self.image.as_ref()?;
+        let settings = (s.display, s.is_greyscale);
+        if self.displayed != Some(settings) {
+            let mut encoder = self.ui.device.create_command_encoder(&Default::default());
+            self.mapping.encode(
+                &self.ui.queue,
+                &mut encoder,
+                s,
+                [texture.width(), texture.height()],
+                false,
+                None,
+            );
+            self.ui.queue.submit([encoder.finish()]);
+            self.displayed = Some(settings);
+        }
+        Some(*id)
     }
     pub fn render(
         &mut self,
@@ -307,7 +341,7 @@ impl Viewport {
             self.samples = 0;
         }
         if self.export_result.is_some() {
-            return self.image.as_ref().map(|v| v.0);
+            return self.present(s);
         }
         if self.is_busy {
             match self.worker.as_ref().unwrap().receiver.try_recv() {
@@ -320,7 +354,7 @@ impl Viewport {
                         self.samples = samples;
                     }
                 }
-                Err(mpsc::TryRecvError::Empty) => return self.image.as_ref().map(|v| v.0),
+                Err(mpsc::TryRecvError::Empty) => return self.present(s),
                 Err(mpsc::TryRecvError::Disconnected) => panic!("Scene worker stopped"),
             }
             self.is_busy = false;
@@ -333,12 +367,19 @@ impl Viewport {
                 view,
             }));
         }
+        if self.samples > s.samples {
+            self.samples = 0;
+        }
         if self.samples < s.samples {
+            let req = self.request.as_mut().unwrap();
+            if req.scene.samples != s.samples {
+                Arc::make_mut(req).scene.samples = s.samples;
+            }
             let models = self.pending_models.take();
             self.send(Job::Render(self.request.clone().unwrap(), models));
             self.is_busy = true;
         }
-        self.image.as_ref().map(|v| v.0)
+        self.present(s)
     }
 }
 
@@ -346,7 +387,7 @@ impl Viewport {
 fn completed_samples_belong_only_to_the_matching_scene() {
     let scene = Scene::default();
     let mut edited = scene.clone();
-    edited.display.stops += 1.;
+    edited.depth += 1;
     let view = View {
         size: [800, 600],
         is_moving: true,
@@ -384,4 +425,41 @@ fn completed_samples_belong_only_to_the_matching_scene() {
     assert_eq!(req.classify(req.view, &edited, &[]), Match::Obsolete);
     let shape = Shape::new(crate::shapes::Kind::Block, 0);
     assert_eq!(req.classify(req.view, &scene, &[shape]), Match::Obsolete);
+}
+
+#[test]
+fn display_navigation_and_constraints_preserve_completed_samples() {
+    let mut scene = Scene::default();
+    scene.figures.push(crate::scene::Mannequin::new("BodyKun"));
+    let mut shape = Shape::new(crate::shapes::Kind::Sphere, 0);
+    let view = View {
+        size: [800, 600],
+        is_moving: false,
+        is_hardware: false,
+        reuse: Reuse::Off,
+    };
+    let req = Request {
+        scene: scene.clone(),
+        shapes: vec![shape.clone()],
+        view,
+    };
+    scene.display.kelvin = 3200.;
+    scene.display.tint = 0.4;
+    scene.display.curve = crate::display::ToneCurve::Filmic;
+    scene.display.is_auto = true;
+    scene.display.is_clipping_visible = true;
+    scene.is_greyscale = true;
+    scene.camera.orbit_point = Some(glam::Vec3::Y);
+    scene.samples *= 2;
+    scene.figures[0].is_ground_ignored = true;
+    scene.figures[0].pose_mut().limits = false;
+    shape.is_ground_ignored = true;
+    assert_eq!(
+        req.classify(view, &scene, std::slice::from_ref(&shape)),
+        Match::Current
+    );
+    shape.center.y += 1.;
+    assert_eq!(req.classify(view, &scene, &[shape]), Match::Obsolete);
+    scene.figures[0].pose_mut().angles[0].x += 1.;
+    assert_eq!(req.classify(view, &scene, &req.shapes), Match::Obsolete);
 }
