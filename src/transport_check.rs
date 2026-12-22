@@ -1677,12 +1677,15 @@ fn check_connections(r: &mut Renderer) -> Result<()> {
     Ok(())
 }
 
-pub fn enhanced(r: &mut Renderer) -> Result<()> {
+pub fn enhanced(r: &mut Renderer, is_denoising: bool) -> Result<()> {
+    if is_denoising && !crate::optix::available(r) {
+        return Err("Requires an NVIDIA GPU and the Windows OptiX build".into());
+    }
     use crate::renderer::Reuse;
     use std::time::Instant;
     let size = [640, 360];
     println!(
-        "{} hardware={} 640x360, reference passes 33-160, median of three batches",
+        "{} hardware={} 640x360, reference passes 33-160, median of three batches, one quality sequence",
         r.gpu.adapter.get_info().name,
         r.is_hardware_enabled()
     );
@@ -1747,36 +1750,105 @@ pub fn enhanced(r: &mut Renderer) -> Result<()> {
                 }
             }
             times.sort_by(f64::total_cmp);
-            let rmse = (pixels
-                .iter()
-                .zip(&reference)
-                .map(|(p, q)| (0..3).map(|k| f64::from(p[k] - q[k]).powi(2)).sum::<f64>())
-                .sum::<f64>()
-                / (3 * pixels.len()) as f64)
-                .sqrt();
+            let error = |pixels: &[[f32; 4]]| {
+                (pixels
+                    .iter()
+                    .zip(&reference)
+                    .map(|(p, q)| (0..3).map(|k| f64::from(p[k] - q[k]).powi(2)).sum::<f64>())
+                    .sum::<f64>()
+                    / (3 * pixels.len()) as f64)
+                    .sqrt()
+            };
+            let rmse = error(&pixels);
             let drift = energy(&pixels) / energy(&reference) - 1.;
             println!(
                 "{name} {label} {samples}spp ms={times:.2?} RMSE={rmse:.6} energy={:.3}%",
                 drift * 100.
             );
+            if is_denoising {
+                let (_, snapshot) = r.render_snapshot(&scene, shapes, size, false, None);
+                let mut filter_times = [0.; 3];
+                let mut filtered_error = 0.;
+                for time in &mut filter_times {
+                    let start = Instant::now();
+                    let output = crate::optix::filter(r, &snapshot, size)?;
+                    let bytes = r.map_pixels(&output)?;
+                    *time = start.elapsed().as_secs_f64() * 1000.;
+                    let result: &[[f32; 4]] = bytemuck::cast_slice(&bytes);
+                    if result.len() != pixels.len() || result == pixels {
+                        return Err("Invalid OptiX output".into());
+                    }
+                    filtered_error = error(result);
+                }
+                if r.read_linear()? != pixels {
+                    return Err("OptiX modified accumulation".into());
+                }
+                filter_times.sort_by(f64::total_cmp);
+                println!(
+                    "{name} {label} {samples}spp OptiX ms={filter_times:.2?} RMSE={filtered_error:.6}"
+                );
+            }
             if drift.abs() > 0.015 && !is_stress {
                 return Err("Energy drift over 1.5%".into());
             }
         }
-        if is_stress {
-            continue;
+        if name == "studio" {
+            scene.samples = 4;
+            check_enhanced_edits(r, scene)?;
         }
-        scene.samples = 4;
-        let size = [97, 65];
-        render(r, &scene, shapes, size)?;
-        scene.camera = scene.camera.relative_to(vec3(0.2, 0., 0.), 1.);
-        let edited = render(r, &scene, shapes, size)?;
-        r.set_reuse(Reuse::Off);
-        r.set_reuse(Reuse::Enhanced);
-        if edited != render(r, &scene, shapes, size)? {
-            return Err("Stale reservoir after camera edit".into());
+    }
+    Ok(())
+}
+
+fn check_enhanced_edits(r: &mut Renderer, mut scene: Scene) -> Result<()> {
+    let size = [97, 65];
+    let mut shapes = crate::shapes::STUDY.to_vec();
+    render(r, &scene, &shapes, size)?;
+    for edit in [
+        "narrow",
+        "wide",
+        "orthographic",
+        "camera",
+        "geometry",
+        "material",
+        "picture",
+        "remove picture",
+    ] {
+        match edit {
+            "narrow" | "wide" | "orthographic" => {
+                let mut camera = serde_json::to_value(scene.camera)?;
+                camera["fov"] = if edit == "narrow" {
+                    15.0.into()
+                } else {
+                    100.0.into()
+                };
+                camera["is_ortho"] = (edit == "orthographic").into();
+                scene.camera = serde_json::from_value(camera)?;
+            }
+            "camera" => scene.camera = scene.camera.relative_to(vec3(0.2, 0., 0.), 1.),
+            "geometry" => shapes[0].center.x += 0.5,
+            "material" => shapes[0].material.color = [0.05, 0.7, 0.8],
+            "picture" => {
+                let mut plane = Shape::new(Kind::Plane, 0);
+                plane.center = vec3(0., 1., 1.);
+                let dir = tempfile::tempdir()?;
+                let file = dir.path().join("alpha.png");
+                image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 128])).save(&file)?;
+                plane.image = Some(Picture::import(&file, false)?);
+                shapes.push(plane);
+            }
+            "remove picture" => {
+                shapes.pop();
+            }
+            _ => unreachable!(),
         }
-        println!("Camera edit matched reset");
+        let edited = render(r, &scene, &shapes, size)?;
+        // A size change forces new reservoir textures even if the scene keys match.
+        render(r, &scene, &shapes, [32, 24])?;
+        if edited != render(r, &scene, &shapes, size)? {
+            return Err(format!("Stale Enhanced reservoir after {edit} edit").into());
+        }
+        println!("{edit} edit matched fresh reservoirs");
     }
     Ok(())
 }

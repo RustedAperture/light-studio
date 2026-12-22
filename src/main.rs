@@ -174,7 +174,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return renderer::trace::check(&mut renderer);
         }
         if is_enhanced_check {
-            return transport_check::enhanced(&mut renderer);
+            return transport_check::enhanced(&mut renderer, is_optix_check);
         }
         if is_optix_check {
             return optix::check(&mut renderer);

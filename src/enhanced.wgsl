@@ -70,8 +70,12 @@ fn candidate(p:vec3f,dir:vec3f,key:u32)->DiffusePath{
 fn density(a:Receiver,dir:vec3f,t:f32,normal:vec3f)->f32{
     let pdf=diffuse_pdf(diffuse_lobe(a.n,a.view,a.roughness),dir);
     if t>=1000.{return pdf;}
-    let d=cfg.camera.xyz-a.p;
-    let primary=.0002*dot(d,d)/max(.001,dot(a.n,a.view))/(4.*3.14159265);
+    // Perspective pixels expand with axial depth and foreshorten off axis.
+    // Orthographic pixels span a fixed world area at every depth.
+    let depth=dot(a.p-cfg.camera.xyz,cfg.forward.xyz);
+    let projected=select(depth*depth*max(0.,dot(-a.view,cfg.forward.xyz)),1.,cfg.camera.w>0.);
+    let pitch=length(cfg.up)/f32(textureDimensions(old_paths).y);
+    let primary=pitch*pitch*projected/max(.001,dot(a.n,a.view));
     let area=pdf*abs(dot(normal,dir))/(t*t);
     let reverse=INV_PI*max(0.,dot(a.n,dir))/(t*t);
     return select(area,0.,max(area,reverse)*primary>1.);
