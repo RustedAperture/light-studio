@@ -41,7 +41,7 @@ BodyChan and BodyKun travel with the project, including both meshes and their cr
 
 - Choose the floor, mannequin or an object in **Materials**. Click a primitive in the viewport to select it without moving it.
 - Every surface has the same controls. Pick its **Base colour** and lower **Roughness** for sharper reflections. Drag a number for fine adjustments or click to type. **Reset material** restores a matte surface.
-- **Reflectivity** mixes in a tinted mirror. For a mirror, use white, reflectivity and specular strength at 1, roughness at 0. At roughness 1 the base is matte.
+- **Reflectivity** mixes in a tinted mirror. For a mirror, use white, reflectivity and specular strength at 1, roughness at 0. At roughness 1 the reflection spreads broadly and remains visible.
 - **Specular strength** controls surface highlights, mirror reflections, clear coat and glass reflections. Zero turns them off. Light trapped inside glass can still reflect internally.
 - **Translucency** sends the remaining light through the surface. For clear glass, set white, translucency 1, reflectivity 0, roughness 0 and **Index of refraction** 1.5. Increase roughness to frost it. Use 1.333 for water.
 - **Transmission tint** controls how strongly the base colour filters light in glass, shadows and caustics. Use 0 for clear transmission, 1 for the original strength, or up to 16 for a stronger tint. Longer paths through a solid pick up more colour.
@@ -61,7 +61,7 @@ Older projects load with their active base colour or optical tint and roughness.
 - Under **Sky**, choose **Desert** for the included panorama, **Studio** for the plain backdrop or **Import HDR / EXR** for a 2∶1 equirectangular image. Drop an HDR or EXR on the Lighting tab to change the sky. In Environment or Materials a selected plane gets the image instead. Rotate the environment to align landmarks and reflections.
 - **Sky → Backdrop scale** changes the apparent size of the panorama from 0.25× to 3×. Try 0.6× when a room looks too large. The camera, scene, illumination and reflection directions stay fixed. This changes the framing of the background image, so reflected features may no longer line up with it.
 - **AO intensity** adds contact shading where nearby surfaces block ambient and bounced light. Zero preserves normal ray-traced occlusion. Try 1–2 around feet or folds. For a stronger gradient on an isolated curved surface, lower Sky intensity and add a light to one side.
-- The skybox provides background, reflections and directional fill. The app normalises the panorama’s average brightness and stores up to 2,048 × 1,024 pixels in RGBE. Use Sky intensity to adjust brightness. The direct Sun is independent.
+- The skybox provides background, reflections and directional fill. The engine preserves the panorama’s relative brightness by default and stores up to 2,048 × 1,024 pixels in RGBE. Use Sky intensity to adjust brightness. The direct Sun is independent.
 - New scenes use [Klippad Dawn 2](https://polyhaven.com/a/klippad_dawn_2) by Greg Zaal via Poly Haven, [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
 - Set the sun’s azimuth around the stage, elevation above the horizon and softness in degrees. Zero softness makes sharp shadows. Sky provides independent fill.
 - Add up to eight local lights in any combination of **+ Spot**, **+ Area** and **+ Point**. Drag a numbered circle or rectangle to move it parallel to the camera. Type or drag the X, Y and Z fields for precise placement.
@@ -70,12 +70,12 @@ Older projects load with their active base colour or optical tint and roughness.
 - Select **Manual point**, drag the **Show aim handle** crosshair or edit the target coordinates to stop following. **Reset aim** points back to the centre of the figure’s starting position.
 - For spots and area lights, **Orbit around aim target** moves the light while keeping it pointed at the target. **Distance** sets the radius in scene units. **Altitude** tilts the orbit from −90° below to +90° overhead. **Azimuth** turns around the target from +Z at 0° toward +X at 90°. Dragging the light or target updates these values.
 - Set the spot’s full cone angle with **Spread**. **Source radius** controls the visible disc, its reflection and shadow softness. At zero the light still illuminates the scene as a point source with no visible disc. Increase **Sharpness** for a crisper cone edge.
-- Set an area light’s width, height and roll. **Sharpness** narrows its beam toward a straight projection. **Edge falloff** dims the edges of the panel to mimic a softbox. At 1 the centre stays at full brightness and the surrounding panel fades steeply.
+- Set an area light’s width, height and roll. **Sharpness** narrows its beam toward a straight projection. **Edge falloff** dims the edges of the panel to mimic a softbox. At fixed flux, the centre brightens to offset the dimmer edges.
 - Turn on **Ring stencil** for a circular emitter. **Diameter** shares the panel width. **Ring width** sets the lit fraction of the radius. Falloff feathers both edges. High sharpness makes the ring pattern clearer on a nearby surface.
-- **Show source** makes the emitting face visible directly to the camera. Position yourself in the beam to see it. Turn this off to hide the face while keeping the light and its reflections. A zero-radius spot uses a small visible disc.
+- **Show source** makes the emitting face visible directly to the camera. Position yourself in the beam to see it. Turn this off to hide the face while keeping the light and its reflections. A zero-radius spot has no visible disc.
 - Select a spot and drop a PNG onto the window. Black blocks its beam and white transmits it. Adjust the stencil’s offset, scale and rotation. Uncheck **Stencil** to bypass it or drop another image to replace it. Each spotlight has its own mask.
 
-Intensity uses relative units. Colour temperature approximates blackbody colour. The area panels emit from one side and their outlines are viewport guides.
+Output uses the source-specific units in [Engine validation](#engine-validation). Colour temperature approximates blackbody colour. Area panels default to one-sided emission. The existing inspector retains its legacy slider ranges until UI integration.
 
 ## Frame a reference
 
@@ -169,7 +169,17 @@ Each bundled mannequin has 15 editable joints. Both collarbones follow arm movem
 
 Both renderers use the [bundled BodyKun model](#rebuild-the-bundled-models). Run `cargo run --release -- --benchmark --compute` or replace `--compute` with `--ray-query`. Each pass moves a striped spotlight over the same T-pose with sun and sky, using 30 warm-up frames and 180 measured frames.
 
-### Local measurement
+### Engine validation
+
+- Run `cargo run --release --locked -- --transport-check --compute` or use `--ray-query`. The process exits after the checks and writes PNGs and linear RGBA32F samples under `references/<backend>/`. Alpha holds the sample count.
+- Add `--benchmark` to that command to run three render-only passes instead. Matte, optics and frosted glass use the same pose and moving light. Timings include CPU submission and waiting for completion.
+- Project version 11 stores lengths in cm. The internal mesh coordinate basis maps the 2.12-unit reference figure to 190 cm. Older projects retain geometry, poses and materials and reset lighting, camera and saved views. Keep a copy for older builds.
+- Linear RGB uses sRGB primaries and luminance weights 0.2126, 0.7152 and 0.0722. Custom colours and gels accept linear triples or sRGB hex strings. Only the source is luminance-normalised. A gel absorbs light.
+- The sun uses direct normal lux and full angular diameter. Points use lumens, spots use on-axis candela and panels use lumens or luminance in cd/m². Surface emission uses cd/m². An uncalibrated HDR sky retains its relative scale. Avoid adding a second sun to an HDR panorama that already contains one.
+- The floor photon pass targets solid glass under the sun and analytic lamps. Sky and glowing surfaces contribute through camera paths. Straight transparent shadows, thin sheets and the floor reconstruction remain approximations.
+- The rough-surface lookup estimates [Turquin's multiple scattering correction](https://blog.selfshadow.com/publications/turquin/ms_comp_final.pdf#page=4) from single-scatter escape fractions. This restores energy approximately without modelling each microscopic bounce. The camera display pass applies manual or auto exposure, white balance, tone mapping and sRGB encoding to the accumulated frame.
+
+### Historical measurement before the transport changes
 
 Tested on Linux Wayland with an RX 9070 XT, Mesa 26.3.2 RADV and Vulkan. The driver emitted a non-conformance warning. The 960 × 540 preview was displayed at 1920 × 1080 inside a 5120 × 1440 window.
 

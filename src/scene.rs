@@ -1,3 +1,4 @@
+pub const CM_PER_UNIT: f64 = 190. / 2.12_f32 as f64;
 use crate::material::Material;
 #[cfg(test)]
 mod tests {
@@ -88,6 +89,8 @@ pub struct Scene {
     pub is_floor_finite: bool,
     #[serde(default = "default_floor_size")]
     pub floor_size: glam::Vec2,
+    #[serde(default)]
+    pub display: crate::display::Display,
     pub camera: crate::camera::Camera,
     pub is_greyscale: bool,
     pub lighting: crate::lighting::Lighting,
@@ -117,6 +120,7 @@ impl Default for Scene {
             floor_size: default_floor_size(),
             static_materials: static_materials(),
             figure_position: glam::Vec3::ZERO,
+            display: Default::default(),
             camera: Default::default(),
             is_greyscale: false,
             lighting: Default::default(),

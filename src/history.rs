@@ -135,6 +135,26 @@ mod tests {
         }
     }
     #[test]
+    fn exposure_and_gel_undo_together_without_camera_movement() {
+        let mut h = History {
+            before: Some(edit()),
+            ..Default::default()
+        };
+        let mut after = edit();
+        after.scene.display.stops = 1.;
+        after.scene.lighting.lamps[0].source.gel = Some([0.3, 1., 0.9]);
+        h.finish(&after);
+        let before = h.step(after, false).unwrap();
+        assert_eq!(before.scene.display.stops, 0.);
+        let restored = h.step(before, true).unwrap();
+        assert_eq!(restored.scene.display.stops, 1.);
+        assert_eq!(
+            restored.scene.lighting.lamps[0].source.gel,
+            Some([0.3, 1., 0.9])
+        );
+    }
+
+    #[test]
     fn one_step_per_drag_across_tools_excludes_camera_and_branches() {
         let mut h = History {
             before: Some(edit()),

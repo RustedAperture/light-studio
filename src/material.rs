@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 #[serde(from = "StoredMaterial")]
 pub struct Material {
     pub color: [f32; 3],
+    pub emission_colour: [f32; 3],
+    pub luminance: f32,
+    pub is_two_sided: bool,
     pub roughness: f32,
     pub reflectivity: f32,
     pub translucency: f32,
@@ -30,6 +33,9 @@ enum LegacyFinish {
 
 #[derive(Deserialize)]
 struct StoredMaterial {
+    emission_colour: Option<[f32; 3]>,
+    luminance: Option<f32>,
+    is_two_sided: Option<bool>,
     color: [f32; 3],
     #[serde(default)]
     finish: LegacyFinish,
@@ -52,6 +58,9 @@ struct StoredMaterial {
 impl From<StoredMaterial> for Material {
     fn from(old: StoredMaterial) -> Self {
         let mut m = Self::new(old.color);
+        m.emission_colour = old.emission_colour.unwrap_or([1.; 3]);
+        m.luminance = old.luminance.unwrap_or(0.);
+        m.is_two_sided = old.is_two_sided.unwrap_or(false);
         m.roughness = old.roughness.unwrap_or(m.roughness);
         m.ior = old.ior.unwrap_or(m.ior);
         m.tint_strength = old.tint_strength.unwrap_or(1.);
@@ -136,6 +145,9 @@ impl Material {
     pub const fn new(color: [f32; 3]) -> Self {
         Self {
             color,
+            emission_colour: [1.; 3],
+            luminance: 0.,
+            is_two_sided: false,
             ior: glass_index(),
             scatter_depth: 0.,
             light_absorption: 0.,
@@ -158,13 +170,15 @@ impl Material {
     }
 
     pub fn is_valid(self) -> bool {
-        (0.0..=0.5).contains(&self.scatter_depth)
+        (0.0..=1e8).contains(&self.luminance)
+            && (0.0..=0.5).contains(&self.scatter_depth)
             && (0.0..=16.).contains(&self.tint_strength)
             && IOR_RANGE.contains(&self.ior)
             && self
                 .color
                 .into_iter()
                 .chain(self.under_colour.into_iter().flatten())
+                .chain(self.emission_colour)
                 .chain([
                     self.roughness,
                     self.reflectivity,
@@ -178,7 +192,16 @@ impl Material {
                 .all(|v| (0.0..=1.).contains(&v))
     }
 
-    pub fn layers(self) -> [[f32; 4]; 3] {
+    pub fn emission(self) -> glam::Vec3 {
+        let rgb = glam::Vec3::from_array(self.emission_colour);
+        let y = rgb.dot(crate::lighting::LUMA);
+        if y > 0. {
+            rgb / y * self.luminance
+        } else {
+            glam::Vec3::ZERO
+        }
+    }
+    pub fn layers(self) -> [[f32; 4]; 4] {
         let [r, g, b] = self.under_colour.unwrap_or(self.color);
         [
             [r, g, b, self.light_absorption],
@@ -194,6 +217,7 @@ impl Material {
                 self.coat_roughness,
                 self.tint_strength,
             ],
+            self.emission().extend(self.is_two_sided.into()).to_array(),
         ]
     }
 

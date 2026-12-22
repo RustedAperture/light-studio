@@ -1,0 +1,37 @@
+
+@compute @workgroup_size(64)
+fn probe(@builtin(global_invocation_id) id:vec3u,@builtin(num_workgroups) groups:vec3u){
+    let params=history[id.y];
+    let index=groups.y+id.y*groups.x*64u+id.x;
+    if params.w==0.{
+        let normal=vec3f(0.,0.,1.);
+        let diffuse=response(vec4f(.25,.5,.75,1.),normal,normal,normal,0u,1.,0.);
+        let tir=fresnel(sqrt(.5),1.5);
+        let f=fresnel(1.,2./3.);
+        let sheet=2.*f/(1.+f);
+        let reflected=response(vec4f(1.),normal,normal,normal,1u,1.,1.);
+        history[index]=select(vec4f(diffuse,tir),vec4f(f,1.-sheet,reflected.x,absorption(vec3f(-.5),2.).x),id.x%2u==1u);
+        return;
+    }
+    let eta=params.z;
+    let n=vec3f(0,0,1);
+    let ray=vec3f(sin(params.y),0.,-cos(params.y));
+    let h=Hit(0.,n,vec4f(1.,1.,1.,params.x),select(1u,2u,eta>0.),1.5,0.);
+    seed=index*747796405u+2891336453u;
+    var sum=vec4f(0.);
+    var grazing=vec2f(0.);
+    for(var j=0u;j<u32(params.w);j++){
+        let saved=seed;
+        let photon=sample_surface(h,ray,n,n,eta,1.,false);
+        seed=saved;
+        let camera=sample_surface(h,ray,n,n,eta,1.,true);
+        let scale=select(1.,eta*eta,photon.crosses);
+        let error=abs(camera.weight-photon.weight*scale);
+        let valid=error<=1e-5 && camera.crosses==photon.crosses && abs(length(photon.direction)-1.)<1e-5;
+        let flux=select(vec2f(photon.weight,0.),vec2f(0.,photon.weight),photon.crosses);
+        if abs(photon.direction.z)<.5{grazing+=flux;}
+        sum+=vec4f(flux,select(1.,0.,valid),photon.weight);
+    }
+    history[index]=vec4f(sum.xy,grazing)/params.w;
+    history[index+groups.y*groups.x*64u]=vec4f(sum.z,compensation(h,-ray.z,eta,1.).x,0.,0.);
+}

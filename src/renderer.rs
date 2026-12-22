@@ -1,9 +1,9 @@
 use crate::lighting::{LAMP_FLOATS, MASK_PIXELS, MAX_LAMPS};
 const FIGURE_START: usize = 44 + MAX_LAMPS * LAMP_FLOATS;
 const LAYER_START: usize = FIGURE_START + 12 * crate::scene::MAX_FIGURES;
-const FLOOR_BOUNDS: usize = LAYER_START + 12 * (crate::scene::MAX_FIGURES + 1);
+const FLOOR_BOUNDS: usize = LAYER_START + 16 * (crate::scene::MAX_FIGURES + 1);
 const UNIFORM_FLOATS: usize = FLOOR_BOUNDS + 4;
-const SHAPE_BYTES: u64 = std::mem::size_of::<[[f32; 4]; 8]>() as u64;
+const SHAPE_BYTES: u64 = std::mem::size_of::<[[f32; 4]; 9]>() as u64;
 use crate::scene::{Figure, Scene};
 use crate::shapes::Shape;
 use eframe::{egui, egui_wgpu::RenderState, wgpu::*};
@@ -25,23 +25,28 @@ struct Pipelines {
     is_hardware: bool,
 }
 impl Pipelines {
-    fn new(d: &Device, is_hardware: bool) -> Self {
+    fn source(is_hardware: bool) -> String {
         let mesh = if is_hardware {
             include_str!("ray_query.wgsl")
         } else {
             include_str!("mesh.wgsl")
         };
+        format!(
+            "{}\nconst CELLS_PER_UNIT:f32={CELLS_PER_UNIT}.;\n{}\n{}\n{}",
+            mesh,
+            concat!(
+                include_str!("transport.wgsl"),
+                "\n",
+                include_str!("emission.wgsl")
+            ),
+            include_str!("study.wgsl"),
+            include_str!("photons.wgsl")
+        )
+    }
+    fn new(d: &Device, is_hardware: bool) -> Self {
         let shader = d.create_shader_module(ShaderModuleDescriptor {
             label: Some("Lighting"),
-            source: ShaderSource::Wgsl(
-                format!(
-                    "{}\nconst CELLS_PER_UNIT:f32={CELLS_PER_UNIT}.;\n{}\n{}",
-                    mesh,
-                    include_str!("study.wgsl"),
-                    include_str!("photons.wgsl")
-                )
-                .into(),
-            ),
+            source: ShaderSource::Wgsl(Self::source(is_hardware).into()),
         });
         let pipeline = |entry| {
             d.create_compute_pipeline(&ComputePipelineDescriptor {
@@ -63,6 +68,8 @@ impl Pipelines {
 
 pub struct Renderer {
     pub gpu: RenderState,
+    albedo: crate::albedo::Albedo,
+    mapping: crate::display::Mapping,
     pipelines: Pipelines,
     alternate: Option<Pipelines>,
     flux: Buffer,
@@ -71,11 +78,15 @@ pub struct Renderer {
     params: Buffer,
     mask: Buffer,
     pictures: Buffer,
+    sky_mean: f32,
+    emitters: Buffer,
+    static_areas: crate::emitters::Areas,
     mannequin: Buffer,
     pub capacity: usize,
     stride: usize,
     extra_start: usize,
     shapes: Buffer,
+    history: Option<Buffer>,
     uploaded: Vec<Shape>,
     pub rigs: std::collections::HashMap<Figure, crate::rig::Rig>,
     pub models: Vec<(String, Figure)>,
@@ -114,6 +125,8 @@ impl Renderer {
         Self {
             shapes,
             uploaded: Vec::new(),
+            albedo: crate::albedo::Albedo::new(d, &gpu.queue, Pipelines::source(false)),
+            mapping: crate::display::Mapping::new(d),
             pipelines: Pipelines::new(d, is_hardware && hardware.is_some()),
             alternate: None,
             flux: buffer(
@@ -124,6 +137,9 @@ impl Renderer {
             hardware,
             params,
             mask,
+            sky_mean: 1.,
+            emitters: buffer(16, BufferUsages::STORAGE | BufferUsages::COPY_DST),
+            static_areas: crate::emitters::static_areas(&models),
             pictures: buffer(8, BufferUsages::STORAGE | BufferUsages::COPY_DST),
             gpu,
             mannequin,
@@ -132,6 +148,7 @@ impl Renderer {
             extra_start: models.data.len() / 16,
             rigs: models.rigs,
             models: models.labels,
+            history: None,
             output: None,
             last: None,
             samples: 0,
@@ -169,6 +186,7 @@ impl Renderer {
         self.hardware = crate::ray_query::RayScene::new(&self.gpu.device, &models.data);
         self.stride = models.stride();
         self.extra_start = models.data.len() / 16;
+        self.static_areas = crate::emitters::static_areas(&models);
         self.rigs = models.rigs;
         self.models = models.labels;
         self.reset_rendering();
@@ -241,7 +259,7 @@ impl Renderer {
         let history = d.create_buffer(&BufferDescriptor {
             label: None,
             size: width as u64 * height as u64 * 16,
-            usage: BufferUsages::STORAGE,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         let mut entries = vec![
@@ -290,12 +308,17 @@ impl Renderer {
             binding: 9,
             resource: self.pictures.as_entire_binding(),
         });
+        entries.push(BindGroupEntry {
+            binding: 10,
+            resource: self.emitters.as_entire_binding(),
+        });
+        entries.extend(self.albedo.bindings());
         let group = d.create_bind_group(&BindGroupDescriptor {
             label: None,
             layout: &self.pipelines.main.get_bind_group_layout(0),
             entries: &entries,
         });
-        entries.retain(|e| e.binding != 1 && e.binding != 2);
+        entries.retain(|e| e.binding != 1 && e.binding != 2 && e.binding != 10);
         self.photon_group = Some(d.create_bind_group(&BindGroupDescriptor {
             label: Some("Floor caustics"),
             layout: &self.pipelines.caustics.get_bind_group_layout(0),
@@ -306,8 +329,95 @@ impl Renderer {
             ui.free_texture(&id);
         }
         let id = ui.register_native_texture(d, &view, FilterMode::Linear);
+        self.mapping.bind(d, &view, &history);
+        self.history = Some(history);
         self.output = Some((group, id, [width, height], view.texture().clone()));
         self.samples = 0;
+    }
+    fn map_read(
+        device: &Device,
+        buffer: &Buffer,
+    ) -> Result<BufferView, Box<dyn std::error::Error>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        buffer.slice(..).map_async(MapMode::Read, move |result| {
+            let _ = tx.send(result);
+        });
+        device.poll(PollType::wait_indefinitely())?;
+        rx.recv()??;
+        let bytes = buffer.slice(..).get_mapped_range();
+        Ok(bytes)
+    }
+    pub fn read_linear(&self) -> Result<Vec<[f32; 4]>, Box<dyn std::error::Error>> {
+        let src = self.history.as_ref().ok_or("No samples")?;
+        self.read_pixels(src)
+    }
+
+    pub fn probe(
+        &self,
+        cases: &[[f32; 4]],
+        lanes: u32,
+    ) -> Result<Vec<[f32; 4]>, Box<dyn std::error::Error>> {
+        let device = &self.gpu.device;
+        let source = Pipelines::source(self.is_hardware_enabled())
+            + include_str!("transport_check/probes.wgsl");
+        let module = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("Transport probes"),
+            source: ShaderSource::Wgsl(source.into()),
+        });
+        let pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
+            label: None,
+            layout: None,
+            module: &module,
+            entry_point: Some("probe"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("Probe results"),
+            size: 16 * cases.len() as u64 * (1 + 2 * lanes as u64),
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_SRC | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.gpu
+            .queue
+            .write_buffer(&buffer, 0, bytemuck::cast_slice(cases));
+        let [texture, sampler] = self.albedo.bindings();
+        let group = device.create_bind_group(&BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                BindGroupEntry {
+                    binding: 2,
+                    resource: buffer.as_entire_binding(),
+                },
+                texture,
+                sampler,
+            ],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(lanes / 64, cases.len() as u32, 1);
+        }
+        self.gpu.queue.submit([encoder.finish()]);
+        self.read_pixels(&buffer)
+    }
+
+    fn read_pixels(&self, src: &Buffer) -> Result<Vec<[f32; 4]>, Box<dyn std::error::Error>> {
+        let device = &self.gpu.device;
+        let dst = device.create_buffer(&BufferDescriptor {
+            label: Some("Linear transport check"),
+            size: src.size(),
+            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = device.create_command_encoder(&Default::default());
+        enc.copy_buffer_to_buffer(src, 0, &dst, 0, src.size());
+        self.gpu.queue.submit([enc.finish()]);
+        let bytes = Self::map_read(device, &dst)?;
+        Ok(bytemuck::cast_slice(&bytes).to_vec())
     }
     pub fn export(&self) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
         let (_, _, [width, height], texture) = self.output.as_ref().ok_or("No image yet")?;
@@ -321,6 +431,16 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let mut encoder = device.create_command_encoder(&Default::default());
+        let scene = &self.last.as_ref().ok_or("No camera")?.0;
+        if scene.display.is_clipping_visible {
+            self.mapping.encode(
+                &self.gpu.queue,
+                &mut encoder,
+                scene,
+                [*width, *height],
+                true,
+            );
+        }
         encoder.copy_texture_to_buffer(
             texture.as_image_copy(),
             TexelCopyBufferInfo {
@@ -334,13 +454,18 @@ impl Renderer {
             texture.size(),
         );
         self.gpu.queue.submit([encoder.finish()]);
-        let (tx, rx) = std::sync::mpsc::channel();
-        buffer.slice(..).map_async(MapMode::Read, move |result| {
-            let _ = tx.send(result);
-        });
-        device.poll(PollType::wait_indefinitely())?;
-        rx.recv()??;
-        let bytes = buffer.slice(..).get_mapped_range();
+        if scene.display.is_clipping_visible {
+            let mut restore = device.create_command_encoder(&Default::default());
+            self.mapping.encode(
+                &self.gpu.queue,
+                &mut restore,
+                scene,
+                [*width, *height],
+                false,
+            );
+            self.gpu.queue.submit([restore.finish()]);
+        }
+        let bytes = Self::map_read(device, &buffer)?;
         let mut pixels = Vec::with_capacity((row * height) as usize);
         for line in bytes.chunks_exact(stride as usize) {
             pixels.extend_from_slice(&line[..row as usize]);
@@ -417,7 +542,7 @@ impl Renderer {
                     (base, root)
                 }
             };
-            layers[12 * count..][..12].copy_from_slice(pose.material.layers().as_flattened());
+            layers[16 * count..][..16].copy_from_slice(pose.material.layers().as_flattened());
             let slot = &mut data[12 * count..][..12];
             slot[..4].copy_from_slice(&figure.position.extend(figure.scale).to_array());
             slot[4..8].copy_from_slice(&pose.material.record());
@@ -470,6 +595,7 @@ impl Renderer {
             let mut words = Vec::new();
             if let Some(image) = sky {
                 image.append(&mut words);
+                self.sky_mean = image.append_sky_cdf(&mut words);
             } else {
                 words.extend([0, 0]);
             }
@@ -485,6 +611,35 @@ impl Renderer {
                     usage: BufferUsages::STORAGE,
                 });
         }
+        let mut grew_emitters = false;
+        if self.uploaded != shapes
+            || self.last.as_ref().is_none_or(|(old, _)| {
+                old.figures != s.figures
+                    || old.is_figure_visible != s.is_figure_visible
+                    || old.floor != s.floor
+                    || old.floor_size != s.floor_size
+                    || old.is_floor_finite != s.is_floor_finite
+            })
+        {
+            let table = crate::emitters::distribution(
+                s,
+                shapes,
+                &self.models,
+                &mut self.rigs,
+                &self.static_areas,
+            );
+            let bytes = bytemuck::cast_slice(&table);
+            if bytes.len() as u64 > self.emitters.size() {
+                self.emitters = self.gpu.device.create_buffer(&BufferDescriptor {
+                    label: Some("Emissive surfaces"),
+                    size: bytes.len() as u64,
+                    usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                grew_emitters = true;
+            }
+            self.gpu.queue.write_buffer(&self.emitters, 0, bytes);
+        }
         if is_new_pixels || self.uploaded != shapes {
             if grow {
                 self.shapes = self.gpu.device.create_buffer(&BufferDescriptor {
@@ -495,7 +650,7 @@ impl Renderer {
                 });
             }
             if !shapes.is_empty() {
-                let mut offset = 2 + sky.map_or(0, |img| img.bytes() / 4);
+                let mut offset = 2 + sky.map_or(0, |img| img.bytes() / 4 + 128 * 64);
                 let records: Vec<_> = shapes
                     .iter()
                     .map(|shape| {
@@ -539,11 +694,18 @@ impl Renderer {
             });
         }
         if grow
+            || grew_emitters
             || is_new_pixels
             || is_grid_changed
             || self.output.as_ref().is_none_or(|o| o.2 != extent)
         {
             self.resize(extent);
+        }
+        let mut redraw = false;
+        if let Some((prev, _)) = &mut self.last {
+            redraw = prev.display != s.display || prev.is_greyscale != s.is_greyscale;
+            prev.display = s.display;
+            prev.is_greyscale = s.is_greyscale;
         }
         if self
             .last
@@ -556,6 +718,12 @@ impl Renderer {
         }
         let (group, id, [w, h], _) = self.output.as_ref().unwrap();
         if self.samples >= s.samples {
+            if redraw {
+                let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+                self.mapping
+                    .encode(&self.gpu.queue, &mut enc, s, [*w, *h], false);
+                self.gpu.queue.submit([enc.finish()]);
+            }
             return *id;
         }
 
@@ -579,16 +747,23 @@ impl Renderer {
             &lights
                 .sun
                 .emission()
-                .extend(lights.softness.to_radians().tan())
+                .extend((lights.softness.to_radians() * 0.5).sin())
                 .to_array(),
         );
         data[28..31].copy_from_slice(&lights.sun_direction().to_array());
         data[31] = lights.environment.rotation / 360.;
-        data[32..35].copy_from_slice(&lights.sky.emission().to_array());
+        let scale = if sky.is_some() && lights.is_sky_normalized && self.sky_mean > 0. {
+            self.sky_mean
+        } else {
+            1.
+        };
+        data[32..35]
+            .copy_from_slice(&(lights.sky.emission() * lights.sky_stops.exp2() / scale).to_array());
+        data[3] = f32::from(lights.is_backdrop_hidden);
         data[36..40].copy_from_slice(&s.floor.record());
         data[40] = s.floor.kind();
         data[41] = s.floor.ior;
-        data[FLOOR_BOUNDS - 12..FLOOR_BOUNDS].copy_from_slice(s.floor.layers().as_flattened());
+        data[FLOOR_BOUNDS - 16..FLOOR_BOUNDS].copy_from_slice(s.floor.layers().as_flattened());
         if s.is_floor_finite {
             data[FLOOR_BOUNDS..FLOOR_BOUNDS + 2].copy_from_slice(&(s.floor_size * 0.5).to_array());
         }
@@ -623,6 +798,8 @@ impl Renderer {
             pass.set_bind_group(0, group, &[]);
             pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
         }
+        self.mapping
+            .encode(&self.gpu.queue, &mut enc, s, [*w, *h], false);
         self.gpu.queue.submit([enc.finish()]);
         self.samples += 1;
         *id

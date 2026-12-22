@@ -83,7 +83,7 @@ impl Shape {
         let (u, v) = self.plane_axes();
         (u.y.abs() * self.size.x + v.y.abs() * self.size.y) * 0.5
     }
-    pub fn record(&self) -> [[f32; 4]; 8] {
+    pub fn record(&self) -> [[f32; 4]; 9] {
         let kind = match self.kind {
             Kind::Block => 0.,
             Kind::Sphere => 1.,
@@ -91,7 +91,7 @@ impl Shape {
             Kind::Plane => 3.,
         };
         let (u, v) = self.plane_axes();
-        let [layer, weights, details] = self.material.layers();
+        let [layer, weights, details, emission] = self.material.layers();
         [
             self.center.extend(kind).to_array(),
             (self.size * 0.5).extend(self.material.kind()).to_array(),
@@ -101,6 +101,7 @@ impl Shape {
             layer,
             weights,
             details,
+            emission,
         ]
     }
     pub fn resize_from_base(&mut self, previous_height: f32) {

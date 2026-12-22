@@ -15,7 +15,65 @@ use std::{
     path::Path,
 };
 
-const VERSION: u32 = 10;
+const VERSION: u32 = 11;
+
+// Use f64 on disk so centimetre conversion round-trips f32 mesh coordinates.
+fn scale_lengths(value: &mut serde_json::Value, factor: f64) {
+    use serde_json::Value;
+    fn scale(v: &mut Value, k: f64) {
+        if let Some(n) = v.as_f64() {
+            *v = Value::from(n * k);
+        } else if let Some(a) = v.as_array_mut() {
+            for n in a {
+                scale(n, k);
+            }
+        }
+    }
+    match value {
+        Value::Object(map) => {
+            let camera = map.contains_key("fov");
+            if let Some(diameter) = map
+                .get("size")
+                .and_then(|v| v.get(0))
+                .and_then(Value::as_f64)
+                && let Some(width) = map.get_mut("ring_width")
+            {
+                if factor > 1. {
+                    scale(width, diameter * factor * 0.5);
+                } else if diameter > 0. {
+                    scale(width, 2. / diameter);
+                }
+            }
+            if let Some(width) = map.get_mut("caustic_size")
+                && let Some(n) = width.as_f64()
+            {
+                let size = n * factor;
+                if factor > 1. {
+                    *width = Value::from(size);
+                } else if (size - size.round()).abs() < 1e-6 && size > 0. {
+                    *width = Value::from(size.round() as u64);
+                } else {
+                    *width = Value::Null;
+                }
+            }
+            for (key, v) in map {
+                match key.as_str() {
+                    "position" | "target" | "radius" | "center" | "size" | "floor_size"
+                    | "figure_position" | "translation" | "scatter_depth" | "fly_speed"
+                    | "orbit_point" => scale(v, factor),
+                    "height" if camera => scale(v, factor),
+                    _ => scale_lengths(v, factor),
+                }
+            }
+        }
+        Value::Array(a) => {
+            for v in a {
+                scale_lengths(v, factor);
+            }
+        }
+        _ => {}
+    }
+}
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const BODY_CREDITS: &str = "BodyChan - BodyKun Posable Drawing Figures, supplied as CC0 1.0 https://creativecommons.org/publicdomain/zero/1.0/ . Converted to a T-pose and mapped to Light Study pose controls.";
 
@@ -131,6 +189,7 @@ impl Project {
         let mut names = std::collections::HashSet::new();
         if !(0.1..=15.).contains(&self.fly_speed)
             || !self.scene.camera.is_valid()
+            || !self.scene.display.is_valid()
             || self
                 .views
                 .iter()
@@ -168,7 +227,9 @@ impl Project {
         }
         let l = &self.scene.lighting;
         let valid = |s: crate::lighting::Source| {
-            (0.0..=5.).contains(&s.intensity)
+            (0.0..=1e8).contains(&s.intensity)
+                && (0.0..=1.).contains(&s.gel_strength)
+                && s.gel.into_iter().flatten().all(|v| (0.0..=1.).contains(&v))
                 && (2000.0..=12000.).contains(&s.kelvin)
                 && s.colour
                     .into_iter()
@@ -176,6 +237,7 @@ impl Project {
                     .all(|v| (0.0..=1.).contains(&v))
         };
         if !l.environment.is_valid()
+            || !(-32.0..=32.).contains(&l.sky_stops)
             || !(0.0..=4.).contains(&l.ao_intensity)
             || !(0.25..=3.).contains(&l.backdrop_scale)
             || self.scene.depth > 8
@@ -206,7 +268,7 @@ impl Project {
                         && size.max_element() <= 5.
                         && (-180.0..=180.).contains(roll)
                         && (0.0..=1.).contains(falloff)
-                        && (0.02..=0.98).contains(ring_width)
+                        && (0.02..=1.).contains(ring_width)
                 }
                 Emitter::Spot { spread, stencil } => {
                     (5.0..=150.).contains(spread)
@@ -246,15 +308,40 @@ impl Project {
         if bytes.len() as u64 > MAX_BYTES {
             return Err("Project exceeds 64 MiB.".into());
         }
-        let project: Self =
+        let mut data: serde_json::Value =
             serde_json::from_slice(&bytes).map_err(|e| format!("Invalid project: {e}"))?;
+        let version = data["version"].as_u64().ok_or("Invalid project version")?;
+        if !(1..=VERSION as u64).contains(&version) || !data["scene"].is_object() {
+            return Err("Invalid project structure or version".into());
+        }
+        if version < VERSION as u64 {
+            data["scene"]["lighting"] = serde_json::json!(crate::lighting::Lighting::default());
+            data["scene"]["camera"] = serde_json::json!(Camera::default());
+            data["scene"]["is_greyscale"] = false.into();
+            data["scene"]["display"] = serde_json::json!(crate::display::Display::default());
+            data["views"] = serde_json::json!([]);
+            data["fly_speed"] = crate::camera::default_speed().into();
+            data["is_locked"] = false.into();
+            data["is_clean"] = false.into();
+            data["version"] = VERSION.into();
+        } else {
+            if data["length_unit"] != "cm" {
+                return Err("Expected centimetres".into());
+            }
+            scale_lengths(&mut data, 1. / crate::scene::CM_PER_UNIT);
+        }
+        let project: Self =
+            serde_json::from_value(data).map_err(|e| format!("Invalid project: {e}"))?;
         project.validate()?;
         Ok(project)
     }
 
     pub fn write(&self, path: &Path) -> Result<(), String> {
         self.validate()?;
-        let bytes = serde_json::to_vec(self).map_err(|e| e.to_string())?;
+        let mut data = serde_json::to_value(self).map_err(|e| e.to_string())?;
+        data["length_unit"] = "cm".into();
+        scale_lengths(&mut data, crate::scene::CM_PER_UNIT);
+        let bytes = serde_json::to_vec(&data).map_err(|e| e.to_string())?;
         if bytes.len() as u64 > MAX_BYTES {
             return Err("Project exceeds 64 MiB.".into());
         }
@@ -410,6 +497,15 @@ mod tests {
         project.stages[1][0].material.reflectivity = 0.6;
         project.stages[1][0].material.scatter_intensity = 0.3;
         project.stages[1][0].material.coat = 0.8;
+        project.scene.display.stops = 1.3;
+        project.scene.display.kelvin = 5300.;
+        project.scene.display.tint = -0.25;
+        project.scene.display.curve = crate::display::ToneCurve::Filmic;
+        project.scene.lighting.sun.gel = Some([0.05, 0.4, 1.]);
+        project.scene.lighting.sun.gel_strength = 0.6;
+        project.scene.lighting.sky_stops = -1.2;
+        project.stages[1][0].material.luminance = 200.;
+        project.stages[1][0].material.emission_colour = [0.3, 0.05, 1.];
         project.scene.lighting.sun.colour = Some([0.8, 0.03, 1.]);
         project.stages[1][0].material.scatter_depth = 0.05;
         project.stages[1][0].material.light_absorption = 0.00003;
@@ -477,7 +573,8 @@ mod tests {
             restored.stages[1][0].material,
             Material::new([0.5, 0.2, 0.1])
         );
-        assert!(restored.scene.lighting.environment.current().is_none());
+        assert!(restored.scene.lighting == Default::default());
+        assert!(restored.views.is_empty());
         assert_eq!(restored.scene.lighting.ao_intensity, 0.);
         assert_eq!(restored.scene.lighting.backdrop_scale, 1.);
         assert!(!restored.scene.is_floor_finite);
@@ -518,10 +615,32 @@ mod tests {
     }
 
     #[test]
+    fn centimetres_round_trip_without_rescaling() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cm.lightstudy");
+        let mut project = example();
+        for scale in [1., 0.5] {
+            project.scene.figure_position = vec3(0., 2.12 * scale, 0.);
+            project.write(&path).unwrap();
+            let data: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(data["length_unit"], "cm");
+            assert!(
+                (data["scene"]["figure_position"][1].as_f64().unwrap() - 190. * scale as f64).abs()
+                    < 0.00001
+            );
+            project = Project::read(&path).unwrap();
+            assert_eq!(project.scene.figure_position.y, 2.12 * scale);
+        }
+    }
+
+    #[test]
     fn invalid_files_are_rejected_before_rendering() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("damaged.lightstudy");
-        let mut value = serde_json::to_value(example()).unwrap();
+        example().write(&path).unwrap();
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         for (key, bad) in [
             ("/version", serde_json::json!(VERSION + 1)),
             (
