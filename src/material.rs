@@ -9,6 +9,7 @@ pub struct Material {
     pub luminance: f32,
     pub is_two_sided: bool,
     pub roughness: f32,
+    pub diffuse_roughness: Option<f32>,
     pub reflectivity: f32,
     pub translucency: f32,
     pub tint_strength: f32,
@@ -44,6 +45,7 @@ struct StoredMaterial {
     tint: Option<[f32; 3]>,
     optical_roughness: Option<f32>,
     roughness: Option<f32>,
+    diffuse_roughness: Option<f32>,
     reflectivity: Option<f32>,
     translucency: Option<f32>,
     tint_strength: Option<f32>,
@@ -65,6 +67,7 @@ impl From<StoredMaterial> for Material {
         m.emission_colour = old.emission_colour.unwrap_or([1.; 3]);
         m.luminance = old.luminance.unwrap_or(0.);
         m.is_two_sided = old.is_two_sided.unwrap_or(false);
+        m.diffuse_roughness = old.diffuse_roughness;
         m.roughness = old.roughness.unwrap_or(m.roughness);
         m.ior = old.ior.unwrap_or(m.ior);
         m.tint_strength = old.tint_strength.unwrap_or(1.);
@@ -159,6 +162,7 @@ impl Material {
             light_absorption: 0.,
             under_colour: None,
             roughness: 1.,
+            diffuse_roughness: None,
             reflectivity: 0.,
             translucency: 0.,
             tint_strength: 1.,
@@ -189,6 +193,7 @@ impl Material {
                 .chain(self.under_colour.into_iter().flatten())
                 .chain(self.emission_colour)
                 .chain(self.coat_colour)
+                .chain(self.diffuse_roughness)
                 .chain([
                     self.roughness,
                     self.reflectivity,
@@ -211,7 +216,7 @@ impl Material {
             glam::Vec3::ZERO
         }
     }
-    pub fn layers(self) -> [[f32; 4]; 5] {
+    pub fn layers(self) -> [[f32; 4]; 6] {
         let [r, g, b] = self.under_colour.unwrap_or(self.color);
         [
             [r, g, b, self.light_absorption],
@@ -231,6 +236,7 @@ impl Material {
             glam::Vec3::from_array(self.coat_colour)
                 .extend(self.coat_ior)
                 .to_array(),
+            [self.diffuse_roughness.unwrap_or(self.roughness), 0., 0., 0.],
         ]
     }
 
@@ -403,15 +409,16 @@ fn showing_material_controls_preserves_precise_values() {
 }
 
 #[test]
-fn coat_optics_round_trip_and_validate_independently() {
-    let src = serde_json::json!({"color":[0.5,0.6,0.7],"ior":1.2,"coat":0.8,"coat_ior":1.75,"coat_colour":[0.125,0.5,1.]});
+fn layer_optics_round_trip_and_validate_independently() {
+    let src = serde_json::json!({"color":[0.5,0.6,0.7],"ior":1.2,"diffuse_roughness":0.25,"coat":0.8,"coat_ior":1.75,"coat_colour":[0.125,0.5,1.]});
     let m: Material = serde_json::from_value(src.clone()).unwrap();
     let stored = serde_json::to_value(m).unwrap();
-    for key in ["coat_ior", "coat_colour"] {
+    for key in ["coat_ior", "coat_colour", "diffuse_roughness"] {
         assert_eq!(stored[key], src[key]);
     }
     assert!(m.is_valid());
     for (key, bad) in [
+        ("diffuse_roughness", serde_json::json!(1.01)),
         ("coat_ior", serde_json::json!(0.9)),
         ("coat_colour", serde_json::json!([0., -0.1, 1.])),
     ] {

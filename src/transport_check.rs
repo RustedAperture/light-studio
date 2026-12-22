@@ -885,12 +885,31 @@ fn check_caustics(r: &mut Renderer, dir: &std::path::Path) -> Result<()> {
         );
         valid &= direct > 0. && (transmitted / direct - 1.).abs() < 0.025;
     }
+    let mut split = scene.clone();
+    split.floor.roughness = 0.;
+    split.floor.diffuse_roughness = Some(1.);
+    let expected = measure(r, &scene, &[])?;
+    let actual = measure(r, &split, &[])?;
+    let focused = measure(r, &split, std::slice::from_ref(&sphere))?;
+    println!(
+        "Independent diffuse roughness direct={} photons={}",
+        actual / expected,
+        focused / expected
+    );
+    if (actual / expected - 1.).abs() > 1e-5 || (focused / expected - 1.).abs() > 0.025 {
+        return Err("Diffuse response follows specular roughness".into());
+    }
     let mut glossy_scene = scene.clone();
     glossy_scene.floor.reflectivity = 1.;
     glossy_scene.floor.specular = 1.;
     glossy_scene.floor.roughness = 0.58;
     glossy_scene.lighting.sun.intensity = 2.;
     let direct = measure(r, &glossy_scene, &[])?;
+    glossy_scene.floor.diffuse_roughness = Some(0.);
+    let independent = measure(r, &glossy_scene, &[])?;
+    if (independent / direct - 1.).abs() > 1e-5 {
+        return Err("Glossy response follows diffuse roughness".into());
+    }
     let through = measure(r, &glossy_scene, std::slice::from_ref(&sphere))?;
     println!("Glossy index-matched ratio={}", through / direct);
     if brighter < 10 || direct <= 0. || (through / direct - 1.).abs() > 0.03 {

@@ -1,10 +1,10 @@
 use crate::lighting::{LAMP_FLOATS, MASK_PIXELS, MAX_LAMPS};
 const FIGURE_START: usize = 44 + MAX_LAMPS * LAMP_FLOATS;
 const LAYER_START: usize = FIGURE_START + 12 * crate::scene::MAX_FIGURES;
-const LAYER_FLOATS: usize = 20;
+const LAYER_FLOATS: usize = 24;
 const FLOOR_BOUNDS: usize = LAYER_START + LAYER_FLOATS * (crate::scene::MAX_FIGURES + 1);
 const UNIFORM_FLOATS: usize = FLOOR_BOUNDS + 4;
-const SHAPE_BYTES: u64 = std::mem::size_of::<[[f32; 4]; 10]>() as u64;
+const SHAPE_BYTES: u64 = std::mem::size_of::<[[f32; 4]; 11]>() as u64;
 use crate::scene::{Figure, Scene};
 use crate::shapes::Shape;
 use eframe::{egui, egui_wgpu::RenderState, wgpu::*};

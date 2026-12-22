@@ -7,7 +7,7 @@ struct Figure { placement:vec4f, surface:vec4f, finish:f32, ior:f32, root:f32, o
 struct Layers {
     under:vec3f, absorption:f32,
     reflectivity:f32, translucency:f32, specular:f32, scattering:f32,
-    depth:f32, coat:f32, coat_roughness:f32, tint_strength:f32, emission:vec4f, coat_optics:vec4f,
+    depth:f32, coat:f32, coat_roughness:f32, tint_strength:f32, emission:vec4f, coat_optics:vec4f, diffuse_roughness:f32,
 }
 struct Settings {
     lamp_count:f32, depth: f32, sample_id: f32, hide_sky: f32,
@@ -480,7 +480,7 @@ fn layers(id:u32,h:Hit)->Layers{
     if id>=figure_id(0u){return cfg.figure_layers[id-figure_id(0u)];}
     if id>=2u && id<2u+u32(cfg.count){return shapes[id-2u].layer;}
     // The built-in studio wall and demonstration props have no material records.
-    return Layers(h.surface.rgb,0.,select(0.,1.,h.kind==1u),select(0.,1.,h.kind==2u),1.,0.,0.,0.,0.,1.,vec4f(0.),vec4f(1.));
+    return Layers(h.surface.rgb,0.,select(0.,1.,h.kind==1u),select(0.,1.,h.kind==2u),1.,0.,0.,0.,0.,1.,vec4f(0.),vec4f(1.),h.surface.w);
 }
 
 // OpenPBR (2025), eq. 86. The reflected path crosses the coat twice.
@@ -618,7 +618,6 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
             if previous_pdf>0.{balance=mis(previous_pdf,surface_pdf(emission,h.t,abs(dot(face,ray))));}
             light+=weight*coated_emission(layer,dot(face,ray))*balance;
         }
-        let diffuse_roughness=h.surface.w;
         h.surface.w=coated_roughness(layer,h.surface.w,layer.coat_optics.w);
         let strength=layer.specular;
         let is_exit=h.kind==2u && !entering;
@@ -650,7 +649,7 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
                     }else{
                         weight*=1.+shine;
                         h.kind=0u;
-                        h.surface.w=diffuse_roughness;
+                        h.surface.w=layer.diffuse_roughness;
                         scatter=layer.depth>0. && random()<layer.scattering;
                         if !scatter {weight*=1.-layer.absorption;}
                     }
