@@ -54,7 +54,7 @@ fn averages(ticks: &[[u64; 6]], has_photons: bool, period: f32) -> Option<[f64; 
         return None;
     }
     for row in ticks {
-        for (i, pair) in row.chunks_exact(2).enumerate() {
+        for (i, pair) in row.as_chunks::<2>().0.iter().enumerate() {
             if i > 0 || has_photons {
                 ms[i] += pair[1].checked_sub(pair[0])? as f64 * f64::from(period)
                     / 1e6
@@ -160,7 +160,7 @@ impl Renderer {
             "STILL {}",
             serde_json::json!({
                 "gpu":info.name,"driver":info.driver,"driver_info":info.driver_info,"api":format!("{:?}",info.backend),
-                "hardware":self.is_hardware_enabled(),"threads":threads,"size":size,"warmup":WARMUP,"samples":SAMPLES,
+                "hardware":self.is_hardware_enabled(),"queued":self.walk_groups.is_some(),"threads":threads,"size":size,"warmup":WARMUP,"samples":SAMPLES,
                 "depth":scene.depth,"figures":scene.figures.len(),"lamps":scene.lighting.lamps.len(),"shapes":self.uploaded.len(),
                 "seconds":seconds,"spp_per_second":f64::from(SAMPLES)/seconds,"photon_ms":photon,"camera_ms":camera,"display_ms":display,
                 "other_ms":seconds*1000./f64::from(SAMPLES)-photon-camera-display,"raw_fingerprint":format!("{:016x}",hash.finish())

@@ -1011,7 +1011,7 @@ impl Renderer {
         let is_queued = (moving || s.samples > 1)
             && (!self.is_hardware_enabled()
                 || (is_direct_studio && limits.max_storage_buffers_per_shader_stage >= 9))
-            && u64::from(limits.max_storage_buffer_binding_size) >= WALK_BYTES
+            && limits.max_storage_buffer_binding_size >= WALK_BYTES
             && limits.max_buffer_size >= WALK_BYTES
             && self.reuse == Reuse::Off
             && ((s.is_figure_visible
