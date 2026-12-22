@@ -10,15 +10,105 @@ const AXES: [(&str, Color32); 3] = [
 ];
 
 #[derive(Default, Clone)]
-struct Objects {
-    items: Vec<Shape>,
-    selected: Option<usize>,
+pub(crate) struct Objects {
+    pub(crate) items: Vec<Shape>,
+    pub(crate) selected: Option<usize>,
 }
 
 #[derive(Default, Clone)]
 pub struct Editor {
-    is_floor_selected: bool,
-    objects: Objects,
+    pub(crate) is_floor_selected: bool,
+    pub(crate) objects: Objects,
+}
+
+pub(crate) enum SceneIcon {
+    Figure,
+    Shape(Kind),
+}
+
+pub(crate) fn scene_row(
+    ui: &mut Ui,
+    icon: SceneIcon,
+    name: &str,
+    selected: bool,
+    material: Option<Material>,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 31.), Sense::click());
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, name));
+    let p = ui.painter();
+    if selected || response.hovered() || response.has_focus() {
+        p.rect_filled(
+            rect,
+            6.,
+            if selected {
+                crate::controls::SELECTED
+            } else {
+                Color32::from_white_alpha(18)
+            },
+        );
+    }
+    let ink = if selected {
+        Color32::from_rgb(255, 204, 137)
+    } else {
+        crate::controls::TEXT
+    };
+    let c = rect.left_center() + vec2(16., 0.);
+    let stroke = egui::Stroke::new(1.35_f32, ink);
+    let line = |points: &[(f32, f32)]| {
+        p.add(egui::Shape::line(
+            points.iter().map(|&(x, y)| c + vec2(x, y)).collect(),
+            stroke,
+        ));
+    };
+    match icon {
+        SceneIcon::Figure => {
+            p.circle_stroke(c - vec2(0., 4.), 3., stroke);
+            line(&[(-6., 7.), (-5., 3.), (0., 1.), (5., 3.), (6., 7.)]);
+        }
+        SceneIcon::Shape(Kind::Plane) => {
+            line(&[(-8., 4.), (-3., -4.), (8., -4.), (3., 4.), (-8., 4.)])
+        }
+        SceneIcon::Shape(Kind::Sphere) => {
+            p.circle_stroke(c, 6.5, stroke);
+            line(&[(-4., 0.), (-3., -2.), (-1., -3.)]);
+        }
+        SceneIcon::Shape(Kind::Cylinder) => {
+            p.add(egui::epaint::EllipseShape::stroke(
+                c - vec2(0., 4.),
+                vec2(6., 2.5),
+                stroke,
+            ));
+            line(&[
+                (-6., -4.),
+                (-6., 4.),
+                (-3., 6.),
+                (3., 6.),
+                (6., 4.),
+                (6., -4.),
+            ]);
+        }
+        SceneIcon::Shape(Kind::Block) => {
+            crate::workspace::glyph(p, c, crate::Tab::Stage, ink, 0.72)
+        }
+    }
+    p.text(
+        c + vec2(16., 0.),
+        egui::Align2::LEFT_CENTER,
+        name,
+        egui::FontId::proportional(13.),
+        ink,
+    );
+    if let Some(mat) = material {
+        let [r, g, b, _] = mat.record();
+        p.circle(
+            rect.right_center() - vec2(15., 0.),
+            5.5,
+            Color32::from(egui::Rgba::from_rgb(r, g, b)),
+            (1., Color32::from_white_alpha(45)),
+        );
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 impl Editor {
@@ -60,23 +150,25 @@ impl Editor {
         self.objects.items.push(shape);
         self.objects.selected = Some(i);
     }
-    pub fn materials(&mut self, ui: &mut Ui, floor: &mut Material, figure: Option<&mut Material>) {
-        ui.spacing_mut().item_spacing = vec2(6., 8.);
-        ui.strong("Surfaces");
-        let mut row = |name: &str, mat: Material, selected: bool| {
-            let [r, g, b, _] = mat.record();
-            ui.horizontal(|ui| {
-                let (rect, _) = ui.allocate_exact_size(vec2(16., 16.), Sense::hover());
-                ui.painter()
-                    .rect_filled(rect, 4., Color32::from(egui::Rgba::from_rgb(r, g, b)));
-                let response = ui.add_sized([100., 23.], egui::Button::selectable(selected, name));
-
-                response.clicked()
-            })
-            .inner
+    pub fn surfaces(
+        &mut self,
+        ui: &mut Ui,
+        floor: &Material,
+        figure: Option<&Material>,
+        pane: &mut Option<crate::room::PaneId>,
+    ) {
+        ui.spacing_mut().item_spacing.y = 2.;
+        let mut row = |icon, name: &str, mat, selected| {
+            let clicked =
+                scene_row(ui, icon, name, selected && pane.is_none(), Some(mat)).clicked();
+            if clicked {
+                *pane = None;
+            }
+            clicked
         };
-        if let Some(mat) = figure.as_deref() {
+        if let Some(mat) = figure {
             if row(
+                SceneIcon::Figure,
                 "Mannequin",
                 *mat,
                 self.objects.selected.is_none() && !self.is_floor_selected,
@@ -88,6 +180,7 @@ impl Editor {
             self.is_floor_selected = true;
         }
         if row(
+            SceneIcon::Shape(Kind::Plane),
             "Floor",
             *floor,
             self.objects.selected.is_none() && self.is_floor_selected,
@@ -97,6 +190,7 @@ impl Editor {
         }
         for (i, obj) in self.objects.items.iter().enumerate() {
             if row(
+                SceneIcon::Shape(obj.kind),
                 &format!("{:?} {}", obj.kind, i + 1),
                 obj.material,
                 self.objects.selected == Some(i),
@@ -104,7 +198,16 @@ impl Editor {
                 self.objects.selected = Some(i);
             }
         }
-        ui.separator();
+    }
+    pub fn surface_name(&self) -> String {
+        match self.objects.selected {
+            Some(i) => format!("{:?} {}", self.objects.items[i].kind, i + 1),
+            None if self.is_floor_selected => "Floor".into(),
+            None => "Mannequin".into(),
+        }
+    }
+
+    pub fn materials(&mut self, ui: &mut Ui, floor: &mut Material, figure: Option<&mut Material>) {
         if let Some(i) = self.objects.selected {
             self.objects.items[i]
                 .material
@@ -113,7 +216,6 @@ impl Editor {
             && let Some(mat) = figure
         {
             mat.controls(ui, Material::FIGURE);
-            ui.small("One material covers the whole figure.");
         } else {
             floor.controls(ui, Material::FLOOR);
         }
@@ -128,8 +230,7 @@ impl Editor {
         }
     }
 
-    pub fn controls(&mut self, ui: &mut Ui) -> Option<usize> {
-        let mut deleted = None;
+    pub fn object_list(&mut self, ui: &mut Ui) {
         ui.separator();
         ui.strong("Objects");
         ui.horizontal_wrapped(|ui| {
@@ -139,81 +240,15 @@ impl Editor {
                 }
             }
         });
-        if !self.objects.items.is_empty() {
-            let label = |i: usize| format!("{:?} {}", self.objects.items[i].kind, i + 1);
-            egui::ComboBox::from_id_salt("object")
-                .width(203.)
-                .selected_text(
-                    self.objects
-                        .selected
-                        .map(label)
-                        .unwrap_or("Select an object".into()),
-                )
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.objects.selected, None, "Clear selection");
-                    for i in 0..self.objects.items.len() {
-                        ui.selectable_value(&mut self.objects.selected, Some(i), label(i));
-                    }
-                });
-        }
+    }
+    pub fn controls(&mut self, ui: &mut Ui) -> Option<usize> {
+        let mut deleted = None;
         if let Some(i) = self.objects.selected {
             let s = &mut self.objects.items[i];
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing = vec2(4., 6.);
-                ui.checkbox(&mut s.is_ground_ignored, "Ignore ground collision");
-                ui.small("Position");
-                ui.horizontal(|ui| {
-                    for (axis, (name, color)) in AXES.into_iter().enumerate() {
-                        ui.colored_label(color, name);
-                        ui.add(
-                            DragValue::new(&mut s.center[axis])
-                                .speed(0.01)
-                                .fixed_decimals(2),
-                        );
-                    }
-                });
-                let old_height = 2. * s.half_height();
-                ui.small(match s.kind {
-                    Kind::Block => "Width  /  Height  /  Depth",
-                    Kind::Sphere => "Diameter",
-                    Kind::Cylinder => "Diameter  /  Height",
-                    Kind::Plane => "Width  /  Height",
-                });
-                ui.horizontal(|ui| {
-                    let dimensions: &[&[usize]] = match s.kind {
-                        Kind::Block => &[&[0], &[1], &[2]],
-                        Kind::Sphere => &[&[0, 1, 2]],
-                        Kind::Cylinder => &[&[0, 2], &[1]],
-                        Kind::Plane => &[&[0], &[1]],
-                    };
-                    for &axes in dimensions {
-                        for &axis in axes {
-                            let (name, color) = AXES[axis];
-                            ui.colored_label(color, name);
-                        }
-                        let axis = axes[0];
-                        ui.add(
-                            DragValue::new(&mut s.size[axis])
-                                .speed(0.01)
-                                .fixed_decimals(2)
-                                .range(0.02..=5.),
-                        );
-                    }
-                });
-                if s.kind == Kind::Plane {
-                    ui.small("Rotation · X / Y / Z");
-                    ui.horizontal(|ui| {
-                        for i in 0..3 {
-                            ui.add(
-                                DragValue::new(&mut s.rotation[i])
-                                    .speed(1.)
-                                    .range(-180.0..=180.)
-                                    .suffix("°"),
-                            );
-                        }
-                    });
-                }
-                s.resize_from_base(old_height);
+                crate::controls::switch(ui, &mut s.is_ground_ignored, "Ignore ground collision");
+                crate::builder::dimensions(ui, s);
                 ui.horizontal(|ui| {
                     s.material.colour_control(ui);
                     if ui.button("Floor").clicked() {
@@ -369,7 +404,13 @@ pub fn figure_controls(ui: &mut Ui, p: &mut glam::Vec3, bottom: f32) {
         ui.horizontal(|ui| {
             for (i, (label, color)) in AXES.into_iter().enumerate() {
                 ui.colored_label(color, label);
-                ui.add(DragValue::new(&mut p[i]).speed(0.01).fixed_decimals(2));
+                ui.add(
+                    DragValue::new(&mut p[i])
+                        .speed(0.01)
+                        .custom_formatter(crate::inspector::metres)
+                        .custom_parser(crate::inspector::parse_metres)
+                        .suffix(" m"),
+                );
             }
         });
         ui.horizontal(|ui| {

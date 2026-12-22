@@ -1,11 +1,14 @@
 mod albedo;
 mod benchmark;
+mod builder;
 mod camera;
+mod controls;
 mod display;
 mod editor;
 mod emitters;
 mod figures;
 mod history;
+mod inspector;
 mod light_ui;
 mod lighting;
 mod mask;
@@ -18,10 +21,12 @@ mod project_ui;
 mod ray_query;
 mod renderer;
 mod rig;
+mod room;
 mod scene;
 mod shapes;
 mod transport_check;
-use eframe::egui::{self, Color32, RichText, vec2};
+mod workspace;
+use eframe::egui::{self, Color32, vec2};
 use renderer::Renderer;
 use scene::{Mannequin, Scene};
 const GOLD: Color32 = Color32::from_rgb(255, 191, 104);
@@ -30,6 +35,7 @@ enum Tab {
     Stage,
     Lighting,
     Materials,
+    Camera,
 }
 
 #[derive(Default)]
@@ -71,11 +77,15 @@ fn frame_rate_excludes_idle_time_and_extra_ui_passes() {
 
 struct App {
     is_fps_visible: bool,
+    transport: renderer::Reuse,
+    saved_bounces: u32,
     frame_rate: FrameRate,
     selected: usize,
     history: history::History,
     is_placing: bool,
     tab: Tab,
+    windows: workspace::Windows,
+    builder: builder::Builder,
     files: project_ui::Files,
     r: Renderer,
     s: Scene,
@@ -104,6 +114,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             cc.egui_ctx.set_theme(egui::Theme::Dark);
+            cc.egui_ctx.global_style_mut(controls::theme);
             cc.egui_ctx.set_zoom_factor(1.18);
             let gpu = cc.wgpu_render_state.clone().unwrap();
             let mut r = Renderer::new(gpu, is_hardware_preferred);
@@ -173,11 +184,15 @@ fn main() -> eframe::Result {
             s.figures.push(figure);
             let mut app = App {
                 is_fps_visible: false,
+                transport: r.reuse(),
+                saved_bounces: Scene::default().depth,
                 frame_rate: Default::default(),
                 selected: 0,
                 history: Default::default(),
                 is_placing: false,
                 tab: Tab::Stage,
+                windows: Default::default(),
+                builder: Default::default(),
                 files: Default::default(),
                 nav: Default::default(),
                 export_message: String::new(),
@@ -196,27 +211,33 @@ fn main() -> eframe::Result {
                 app.tab = Tab::Lighting;
                 app.lights.load(&mut app.s.lighting, pair[1].as_ref());
             }
+            if let Some(arg) = args.windows(2).find(|a| a[0] == "--workspace") {
+                match arg[1].as_str() {
+                    "build" => app.builder.is_open = true,
+                    "project" => app.windows.is_project_open = true,
+                    "camera" => app.tab = Tab::Camera,
+                    "lighting" => app.tab = Tab::Lighting,
+                    "materials" => app.tab = Tab::Materials,
+                    _ => {}
+                }
+            }
             Ok(Box::new(app))
         }),
     )
 }
 impl App {
-    fn controls(&mut self, ui: &mut egui::Ui) {
-        ui.spacing_mut().item_spacing = vec2(9., 12.);
-        ui.spacing_mut().slider_width = 130.;
-        ui.add_space(8.);
-        ui.label(RichText::new("LIGHT  STUDY").size(21.).strong().color(GOLD));
-        self.project_controls(ui);
-        self.history_buttons(ui);
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 5.;
-            ui.selectable_value(&mut self.tab, Tab::Stage, "Stage");
-            ui.selectable_value(&mut self.tab, Tab::Lighting, "Lighting");
-            ui.selectable_value(&mut self.tab, Tab::Materials, "Materials");
-        });
-        ui.separator();
+    fn adjustments(&mut self, ui: &mut egui::Ui) {
         match self.tab {
+            Tab::Camera => {
+                let selection = self.orbit_selection();
+                self.nav.controls(ui, &mut self.s.camera, selection);
+                inspector::exposure(ui, &mut self.s.display);
+                ui.separator();
+                crate::controls::switch(ui, &mut self.s.is_greyscale, "Greyscale");
+                crate::controls::switch(ui, &mut self.nav.is_clean, "Hide guides");
+                inspector::inventory(ui, inspector::CAMERA);
+                return;
+            }
             Tab::Stage => self.stage(ui),
             Tab::Lighting => self.lights.controls(
                 ui,
@@ -224,9 +245,6 @@ impl App {
                 self.editors.each_ref().map(editor::Editor::shapes),
             ),
             Tab::Materials => {
-                if self.s.is_figure_visible {
-                    self.select_figure(ui);
-                }
                 let f = &mut self.s.figures[self.selected];
                 self.editors[self.s.is_study as usize].materials(
                     ui,
@@ -236,6 +254,7 @@ impl App {
                 );
             }
         }
+
         if self.tab == Tab::Lighting && self.lights.is_sky_selected() {
             self.sky_controls(ui);
         } else if self.tab != Tab::Lighting
@@ -245,11 +264,14 @@ impl App {
         {
             self.plane_image_controls(ui);
         }
+        if self.tab == Tab::Lighting {
+            inspector::inventory(ui, inspector::LIGHT);
+        }
+    }
+    fn project_window(&mut self, ui: &mut egui::Ui) {
+        self.project_controls(ui);
+
         ui.separator();
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut self.s.is_greyscale, "Greyscale");
-            ui.checkbox(&mut self.nav.is_clean, "Hide guides");
-        });
         if ui
             .add_enabled(
                 self.r.samples == self.s.samples,
@@ -269,10 +291,9 @@ impl App {
         ui.separator();
         ui.horizontal(|ui| {
             ui.strong("Rendering");
-            ui.checkbox(&mut self.is_fps_visible, "Show FPS")
-                .on_hover_text(
-                    "Viewport FPS beside the samples. Keeps the last reading when rendering stops.",
-                );
+            crate::controls::switch(ui, &mut self.is_fps_visible, "Show FPS").on_hover_text(
+                "Viewport FPS beside the samples. Keeps the last reading when rendering stops.",
+            );
         });
         let mut is_hardware = self.r.is_hardware_enabled();
         if ui
@@ -290,10 +311,17 @@ impl App {
         if !self.r.is_hardware_available() {
             ui.small("Vulkan ray queries unavailable. Using compute.");
         }
+        path_controls(
+            ui,
+            &mut self.s.depth,
+            &mut self.saved_bounces,
+            &mut self.transport,
+        );
         ui.label("Floor caustics area");
         let area_label = |size| {
             let mib = renderer::caustic_bytes(size) as f64 / 1_048_576.;
-            format!("{size} × {size} units   ·   {mib:.1} MiB")
+            let metres = size as f32 * scene::METRES_PER_UNIT;
+            format!("{metres:.2} × {metres:.2} m   ·   {mib:.1} MiB")
         };
         egui::ComboBox::from_id_salt("caustic_size")
             .selected_text(area_label(self.s.caustic_size))
@@ -321,9 +349,6 @@ impl App {
         {
             self.s.samples = 1 << power;
         }
-        ui.label("Diffuse bounces");
-        ui.add(egui::Slider::new(&mut self.s.depth, 0..=8));
-        ui.small("0 keeps reflections and glass");
     }
     fn orbit_selection(&self) -> glam::Vec3 {
         if let Some(center) = self.editors[self.s.is_study as usize].selected_center() {
@@ -336,16 +361,17 @@ impl App {
         glam::Vec3::Y
     }
 
-    fn stage(&mut self, ui: &mut egui::Ui) {
-        let selection = self.orbit_selection();
-        self.nav.controls(ui, &mut self.s.camera, selection);
-        ui.separator();
-        ui.strong("Scene");
+    fn scene_list(&mut self, ui: &mut egui::Ui) {
+        self.build_controls(ui);
+        if self.building() {
+            self.selection_rows(ui);
+            return;
+        }
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.s.is_study, false, " Studio ");
             ui.selectable_value(&mut self.s.is_study, true, " Colour study ");
         });
-        ui.checkbox(&mut self.s.is_floor_finite, "Limit floor size");
+        crate::controls::switch(ui, &mut self.s.is_floor_finite, "Limit floor size");
         if self.s.is_floor_finite {
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing = vec2(6., 6.);
@@ -353,24 +379,36 @@ impl App {
                 for (i, label) in ["Width X", "Depth Z"].into_iter().enumerate() {
                     ui.horizontal(|ui| {
                         ui.label(label);
-                        ui.add(
+                        crate::controls::slider(
+                            ui,
                             egui::Slider::new(&mut self.s.floor_size[i], scene::FLOOR_RANGE)
                                 .logarithmic(true)
-                                .fixed_decimals(2),
+                                .custom_formatter(inspector::metres)
+                                .custom_parser(inspector::parse_metres)
+                                .suffix(" m"),
                         );
                     });
                 }
                 ui.small("Centred at the origin. Ground collision stays at Y = 0.");
             });
         }
-        self.figure_controls(ui);
+        self.editors[self.s.is_study as usize].object_list(ui);
+        self.selection_rows(ui);
+    }
+    fn stage(&mut self, ui: &mut egui::Ui) {
+        if self.editors[self.s.is_study as usize]
+            .selected_center()
+            .is_none()
+        {
+            self.figure_controls(ui);
+        }
         if let Some(index) = self.editors[self.s.is_study as usize].controls(ui) {
             self.s.lighting.target_removed(lighting::AimTarget::Shape {
                 is_study: self.s.is_study,
                 index,
             });
         }
-        ui.checkbox(&mut self.s.is_optical, "Reflective + glass");
+        crate::controls::switch(ui, &mut self.s.is_optical, "Reflective + glass");
         if self.s.is_optical {
             material::index_control(ui, &mut self.s.demo_ior);
         }
@@ -406,30 +444,26 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
-        egui::Panel::left("tools")
-            .exact_size(254.)
-            .resizable(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(Color32::from_rgb(26, 29, 35))
-                    .inner_margin(egui::Margin {
-                        right: 6,
-                        ..egui::Margin::same(20)
-                    }),
-            )
-            .show_inside(ui, |ui| {
-                // Reserve the floating scrollbar's hit area outside the slider tracks.
-                egui::ScrollArea::vertical()
-                    .content_margin(egui::Margin {
-                        right: 14,
-                        ..Default::default()
-                    })
-                    .show(ui, |ui| self.controls(ui));
-            });
+        self.workspace(&ctx);
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show_inside(ui, |ui| {
                 let rect = ui.max_rect();
+                if self.building() {
+                    let mut builder = std::mem::take(&mut self.builder);
+                    builder.show(ui, self);
+                    self.builder = builder;
+                    if self.capture.is_some() {
+                        ctx.request_repaint();
+                    }
+                    if self.capture.is_some() && ctx.cumulative_frame_nr() > 12 {
+                        ctx.send_viewport_cmd(
+                            egui::ViewportCommand::Screenshot(Default::default()),
+                        );
+                        ctx.request_repaint();
+                    }
+                    return;
+                }
                 let h = rect.height().min(rect.width() / 1.49);
                 let view =
                     egui::Rect::from_center_size(rect.center(), vec2(rect.width().min(2.4 * h), h));
@@ -446,17 +480,15 @@ impl eframe::App for App {
                 let editor = &mut self.editors[self.s.is_study as usize];
                 let is_editable =
                     !self.files.is_busy() && !ctx.input(|i| i.pointer.secondary_down());
-                if is_editable && self.tab == Tab::Materials {
-                    editor.pick_material(&surface, view, camera);
-                } else if is_editable && !self.nav.is_clean {
+                if is_editable && self.tab != Tab::Materials && !self.nav.is_clean {
                     let f = &mut self.s.figures[self.selected];
                     let is_visible =
                         self.s.is_figure_visible && f.is_visible && self.tab == Tab::Stage;
                     let rig = self.r.rig_for(&f.model);
-                    if is_visible && self.is_placing {
-                        let (anchor, bottom) = rig.map_or((glam::Vec3::Y, 0.), |r| {
-                            let bottom = r.posed_records(f.pose())[0][1];
-                            (r.position(0), bottom)
+                    if is_visible && self.is_placing && editor.selected_center().is_none() {
+                        let anchor = rig.map_or(glam::Vec3::Y, |r| {
+                            r.restore(f.pose());
+                            r.position(0)
                         });
                         moving |= editor::move_figure(
                             ui,
@@ -465,9 +497,6 @@ impl eframe::App for App {
                             &mut f.position,
                             anchor * f.scale,
                         );
-                        if !f.is_ground_ignored {
-                            f.position.y = f.position.y.max(-bottom * f.scale);
-                        }
                     } else if self.tab == Tab::Stage {
                         moving |= editor.overlay(ui, view, camera, &surface);
                         if is_visible && let Some(rig) = rig {
@@ -477,9 +506,18 @@ impl eframe::App for App {
                             *f.pose_mut() = rig.pose();
                         }
                     }
-                    moving |=
-                        self.lights
-                            .overlay(ui, view, camera, &mut self.s.lighting, &mut self.tab);
+                    moving |= self.lights.overlay(
+                        ui,
+                        view,
+                        camera,
+                        &mut self.s.lighting,
+                        &mut self.tab,
+                        &mut self.windows.pane,
+                    );
+                }
+                if self.tab == Tab::Stage {
+                    let f = &mut self.s.figures[self.selected];
+                    f.constrain_ground(self.r.rig_for(&f.model));
                 }
                 if is_editable && !self.files.blocks_flight() {
                     if !self.nav.is_clean {
@@ -492,14 +530,34 @@ impl eframe::App for App {
                 moving |= ctx.dragged_id().is_some() && ctx.input(|i| i.pointer.primary_down());
                 let size = view.size() * ctx.pixels_per_point();
                 let size = size / (size.x / 3840.).max(size.y / 2160.).max(1.);
+                if is_editable
+                    && matches!(self.tab, Tab::Materials | Tab::Lighting)
+                    && surface.clicked()
+                    && let Some(pos) = surface.interact_pointer_pos()
+                {
+                    let geometry = self
+                        .s
+                        .room
+                        .geometry(self.editors[self.s.is_study as usize].shapes());
+                    if let Some(id) = self.s.room.pick_pane(&geometry, camera.ray(view, pos)) {
+                        self.windows.select_pane(id);
+                    } else if self.tab == Tab::Materials {
+                        self.windows.pane = None;
+                        self.editors[self.s.is_study as usize]
+                            .pick_material(&surface, view, camera);
+                    }
+                }
                 let stages = self.editors.each_ref().map(editor::Editor::shapes);
                 self.s.lighting.follow_targets(&self.s.figures, stages);
-                let id = self.r.render(
-                    &self.s,
-                    stages[self.s.is_study as usize],
-                    [size.x as u32, size.y as u32],
-                    moving,
-                );
+                let geometry = self.s.room.geometry(stages[self.s.is_study as usize]);
+                self.r.set_reuse(if self.s.depth == 0 {
+                    renderer::Reuse::Off
+                } else {
+                    self.transport
+                });
+                let id = self
+                    .r
+                    .render(&self.s, &geometry, [size.x as u32, size.y as u32], moving);
                 let p = ui.painter();
                 p.set(
                     image_slot,
@@ -533,10 +591,10 @@ impl eframe::App for App {
                     let mut text = layout(format!(
                         "Hold right-click to look · WASD to fly    /    {label}"
                     ));
-                    if text.size().x + 60. > view.width() {
+                    if text.size().x + 108. > view.width() {
                         text = layout(label);
                     }
-                    let foot = view.left_bottom() + vec2(18., -46.);
+                    let foot = view.left_bottom() + vec2(66., -46.);
                     p.rect_filled(
                         egui::Rect::from_min_size(foot, vec2(text.size().x + 24., 30.)),
                         6.,
@@ -556,5 +614,92 @@ impl eframe::App for App {
                 }
             });
         self.end_edit(&ctx);
+    }
+}
+
+fn path_controls(
+    ui: &mut egui::Ui,
+    depth: &mut u32,
+    saved: &mut u32,
+    method: &mut renderer::Reuse,
+) {
+    use renderer::Reuse;
+    let mut enabled = *depth > 0;
+    ui.horizontal(|ui| {
+        if controls::switch(ui, &mut enabled, "Path tracing").changed() {
+            if enabled {
+                *depth = *saved;
+            } else {
+                *saved = *depth;
+                *depth = 0;
+            }
+        }
+        inspector::popup(
+            ui,
+            "Path tracing",
+            "Switch off for direct light, reflections and glass. Switch on to restore diffuse bounces. ReSTIR PT reuses nearby paths. ReSTIR BDPT also traces light through glass onto visible surfaces.",
+        );
+    });
+    if !enabled {
+        ui.small("Direct light, reflections and glass");
+        return;
+    }
+    let methods = [
+        (Reuse::Off, "Standard"),
+        (Reuse::Path, "ReSTIR PT"),
+        (Reuse::Bidirectional, "ReSTIR BDPT"),
+    ];
+    egui::ComboBox::from_id_salt("transport")
+        .selected_text(methods[*method as usize].1)
+        .width(ui.available_width())
+        .show_ui(ui, |ui| {
+            for (mode, name) in methods {
+                ui.selectable_value(method, mode, name);
+            }
+        });
+    if *method != Reuse::Off {
+        ui.small(match method {
+            Reuse::Path => "Experimental · Reuses nearby paths",
+            _ => "Experimental · Traces glass caustics",
+        })
+        .on_hover_text("Uses more GPU memory and may take longer to render.");
+    }
+    ui.label("Diffuse bounces");
+    controls::slider(ui, egui::Slider::new(depth, 1..=8));
+}
+
+#[test]
+fn path_tracing_switch_restores_bounces_and_reuse() {
+    use egui::{Context, Event, PointerButton, RawInput};
+    let ctx = Context::default();
+    ctx.global_style_mut(controls::theme);
+    let mut depth = 5;
+    let mut saved = 2;
+    let mut method = renderer::Reuse::Bidirectional;
+    let mut frame = |events| {
+        let mut pos = egui::Pos2::ZERO;
+        let _ = ctx.run_ui(
+            RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                pos = ui.cursor().min + egui::vec2(10., 10.);
+                path_controls(ui, &mut depth, &mut saved, &mut method);
+            },
+        );
+        assert!(method == renderer::Reuse::Bidirectional);
+        (pos, depth)
+    };
+    let (pos, _) = frame(vec![]);
+    for expected in [0, 5] {
+        let click = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(vec![Event::PointerMoved(pos), click(true)]);
+        assert_eq!(frame(vec![click(false)]).1, expected);
     }
 }

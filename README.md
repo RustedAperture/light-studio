@@ -7,6 +7,13 @@ A desktop lighting reference for 2D artists. Pose a mannequin and study how the 
 - [ ] Open **Lighting** to aim a light, soften its shadows or add a stencil.
 - [ ] Open **Materials** to edit colour, roughness, reflective finishes and glass.
 
+## Floating workspaces
+
+- Use the upper-left icons to switch between **Environment**, **Lighting**, **Materials** and **Camera**.
+- Select on the left and adjust on the right. Drag either title bar to move its window.
+- Click the active workspace icon to reopen closed windows. Use **↺** to reset their positions.
+- Open **File** for project actions, undo, rendering settings and PNG export.
+
 ## Save and reopen projects
 
 - **Save** (Ctrl+S) writes a single `.lightstudy` file. Use **Save as** (Ctrl+Shift+S) to keep a separate version.
@@ -17,24 +24,34 @@ Projects preserve both stages, surface materials, mannequin poses and limits, li
 
 BodyChan and BodyKun travel with the project, including both meshes and their credits. Version 5 projects also embed plane images, imported panoramas and the sample target. Projects have a 64 MiB limit. A failed load keeps the current scene intact.
 
-## Stage objects
+## Build a room
+
+- Open **Environment → Build room** to work in Isometric or Plan. **Return to scene** restores the camera.
+- Use **Floor** to click a polygon outline. Close it on the first corner. Drag a corner or an edge midpoint to reshape it. Right-click a corner to remove it.
+- Drag each **Wall** separately. Right-click it to edit, add windows or doors, or remove it. In Wall detail, drag across the wall to cut an opening, then drag its corners to resize it.
+- **Outdoor** hides walls and the ceiling. Switching back to Indoor restores them.
+- In **Object**, right-click the grid to add an item. Drag arrows to move, rings to rotate and right-click a selection for size controls.
+- **Snap** shares grid spacing across floor, wall and placement tools. Choose a separate rotation increment in the same menu.
+
+## Environment objects
 
 - Use **+ Block**, **+ Sphere**, **+ Cylinder** or **+ Plane**. Clear **Mannequins** for a still life.
 - Click a shape or use the object list. Drag its surface to move across the view. Drag the red X, green Y or blue Z arrowhead for one axis. The blue arrow controls world depth.
 - Drag or type the position and size values. The coloured axis labels show which dimensions change together. A sphere shares one diameter across X, Y and Z. A cylinder shares X and Z, with Y for height. Resizing keeps the base at its current height. **Floor** places the object on the ground. Check **Ignore ground collision** to lower a shape through the floor. This is also available under **Move mannequin**. The floor stays visible.
 - Use the swatch to edit colour or tint. **Deselect** hides the arrows.
 - **Undo** (Ctrl+Z) and **Redo** (Ctrl+Shift+Z or Ctrl+Y) cover objects, figures, poses, materials, lights, masks, bounce settings and saved view edits. Each drag takes one step. History keeps the last 100 edits. Flying and recalling views stay out of history.
-- Check **Stage → Limit floor size** to adjust **Width X** and **Depth Z** from 0.1 to 100 scene units. The floor stays centred at the origin. Rays outside the rectangle see the backdrop. Ground collision still uses Y = 0. Uncheck the box to restore the infinite floor without losing its dimensions.
+- Check **Scene → Limit floor size** to adjust **Width X** and **Depth Z** from 0.1 to 100 scene units. The floor stays centred at the origin. Rays outside the rectangle see the backdrop. Ground collision still uses Y = 0. Uncheck the box to restore the infinite floor without losing its dimensions.
 - Studio and Colour study have separate objects. They share the figures, lights, floor and history.
 - Planes are two-sided rectangles with no thickness. Set width and height, then drag or type the X, Y and Z rotations in degrees. The other shapes stay aligned with the world axes.
-- Select a plane and choose **Import PNG / JPEG / HDR / EXR** or drop an image on the window in Stage or Materials. Import fits the aspect ratio and sets the base colour to white. The picture receives light and casts shadows, including PNG cutouts. Adjust its colour using the swatch. Use **Remove image** to clear it. HDR and EXR planes can use any aspect ratio. Their linear RGB values are stored in RGBE, without normalising exposure. The image acts as a surface texture with no emission. EXR alpha is ignored.
+- Select a plane and choose **Import PNG / JPEG / HDR / EXR** or drop an image on the window in Environment or Materials. Import fits the aspect ratio and sets the base colour to white. The picture receives light and casts shadows, including PNG cutouts. Adjust its colour using the swatch. Use **Remove image** to clear it. HDR and EXR planes can use any aspect ratio. Their linear RGB values are stored in RGBE, without normalising exposure. The image acts as a surface texture with no emission. EXR alpha is ignored.
 - Plane images keep up to 2,048 pixels on the longest side, with a combined 32 MiB budget for decoded RGBA pixels across both stages.
 
 ## Materials
 
 - Choose the floor, mannequin or an object in **Materials**. Click a primitive in the viewport to select it without moving it.
 - Every surface has the same controls. Pick its **Base colour** and lower **Roughness** for sharper reflections. Drag a number for fine adjustments or click to type. **Reset material** restores a matte surface.
-- **Reflectivity** mixes in a tinted mirror. For a mirror, use white, reflectivity and specular strength at 1, roughness at 0. At roughness 1 the reflection spreads broadly and remains visible.
+- **Advanced → Separate diffuse roughness** lets matte scattering vary independently of the reflection and glass roughness. Turn it off to link them again.
+- **Metalness** mixes in a tinted mirror. For a mirror, use white, reflectivity and specular strength at 1, roughness at 0. At roughness 1 the reflection spreads broadly and remains visible.
 - **Specular strength** controls surface highlights, mirror reflections, clear coat and glass reflections. Zero turns them off. Light trapped inside glass can still reflect internally.
 - **Translucency** sends the remaining light through the surface. For clear glass, set white, translucency 1, reflectivity 0, roughness 0 and **Index of refraction** 1.5. Increase roughness to frost it. Use 1.333 for water.
 - **Transmission tint** controls how strongly the base colour filters light in glass, shadows and caustics. Use 0 for clear transmission, 1 for the original strength, or up to 16 for a stronger tint. Longer paths through a solid pick up more colour.
@@ -43,15 +60,15 @@ BodyChan and BodyKun travel with the project, including both meshes and their cr
 - **Subsurface scattering** has independent **Intensity** and **Depth**. Intensity sets the fraction of diffuse light that scatters beneath the surface. Reflections and transmitted light keep their share. Depth sets the mean path length in scene units. Either at zero turns scattering off. Try depth 0.05, intensity 0.5 and a contrasting **Underlayer**. **Match base** links the colours again.
 - A bright local source behind a scattering material can show through as a soft, tinted glow. This approximation uses the distance to the back face and fades with thickness. Use a nonzero source radius and increase scattering depth for stronger backlighting.
 - Backlight a plane for thin translucent fabric. Light spreads sideways and reaches the camera from either face. The floor spreads light on its top face only.
-- **Clear coat** adds a neutral glossy layer. Raising **Coat roughness** softens its highlights and blurs both reflections and transmitted light underneath. With coat strength at zero, only base roughness applies. For polished latex, start with a dark saturated base, roughness 0.88, specular strength 1, coat strength 1, coat roughness 0.12 and reflectivity and translucency 0. Try large softboxes. This approximation follows the layered dielectric approach in [OpenPBR](https://help.maxon.net/r3d/houdini/en-us/Content/html/Material%2BOpenPBR.html).
-- **Reflective + glass** on Stage adds the demo props. Reflections and refraction work at zero diffuse bounces.
+- **Clear coat** adds a glossy layer. Its **Colour** filters the underlying material and emission. Its **IOR** controls the surface reflection and refraction through the coating. Raising **Coat roughness** softens its highlights and blurs both reflections and transmitted light underneath. With coat strength at zero, only base roughness applies. For polished latex, start with a dark saturated base, roughness 0.88, specular strength 1, coat strength 1, coat roughness 0.12 and reflectivity and translucency 0. Try large softboxes. This approximation follows the layered dielectric approach in [OpenPBR](https://help.maxon.net/r3d/houdini/en-us/Content/html/Material%2BOpenPBR.html).
+- **Reflective + glass** in Environment adds the demo props. Reflections and refraction work at zero diffuse bounces.
 
 Older projects load with their active base colour or optical tint and roughness. Mirror and Reflective migrate to full reflectivity, Glass to full translucency. Projects using the retired Female and Male rigs are unsupported.
 
 ## Lighting
 
 - Start with **Sun**, **Sky** and **Spot 1**. Click a light’s name to edit intensity and colour temperature (2,000–12,000 K). The checkbox switches it off and keeps its settings. Pick **RGB** or click the swatch to use a custom light colour. **Temperature** returns to the Kelvin setting.
-- Under **Sky**, choose **Desert** for the included panorama, **Studio** for the plain backdrop or **Import HDR / EXR** for a 2∶1 equirectangular image. Drop an HDR or EXR on the Lighting tab to change the sky. In Stage or Materials a selected plane gets the image instead. Rotate the environment to align landmarks and reflections.
+- Under **Sky**, choose **Desert** for the included panorama, **Studio** for the plain backdrop or **Import HDR / EXR** for a 2∶1 equirectangular image. Drop an HDR or EXR on the Lighting tab to change the sky. In Environment or Materials a selected plane gets the image instead. Rotate the environment to align landmarks and reflections.
 - **Sky → Backdrop scale** changes the apparent size of the panorama from 0.25× to 3×. Try 0.6× when a room looks too large. The camera, scene, illumination and reflection directions stay fixed. This changes the framing of the background image, so reflected features may no longer line up with it.
 - **AO intensity** adds contact shading where nearby surfaces block ambient and bounced light. Zero preserves normal ray-traced occlusion. Try 1–2 around feet or folds. For a stronger gradient on an isolated curved surface, lower Sky intensity and add a light to one side.
 - The skybox provides background, reflections and directional fill. The engine preserves the panorama’s relative brightness by default and stores up to 2,048 × 1,024 pixels in RGBE. Use Sky intensity to adjust brightness. The direct Sun is independent.
@@ -72,8 +89,8 @@ Output uses the source-specific units in [Engine validation](#engine-validation)
 
 ## Frame a reference
 
-- Left-drag empty space to orbit the selected object. With no primitive selected, the camera orbits the active visible mannequin or a default point one unit above the origin. Dragging a primitive in Stage still moves it.
-- Choose **Stage → Orbit → Point** to place a pivot. Drag its gold crosshair or edit X, Y and Z. **Aim** centres the target. Orbit preserves the framing and distance in both projections. Saved views and projects remember custom points.
+- Left-drag empty space to orbit the selected object. With no primitive selected, the camera orbits the active visible mannequin or a default point one unit above the origin. Dragging a primitive in Environment still moves it.
+- Choose **Camera → Orbit → Point** to place a pivot. Drag its gold crosshair or edit X, Y and Z. **Aim** centres the target. Orbit preserves the framing and distance in both projections. Saved views and projects remember custom points.
 - Point inside the viewport. Hold right-click to look and release it to edit. **WASD** follows your horizontal heading. **Space** rises and **Ctrl** descends. You can fly through objects.
 - Adjust **Fly speed** for fine positioning or faster travel. Scroll over the viewport to change perspective field of view or orthographic height.
 - **Home** restores the initial view. **Lock** prevents flight and reframing while you edit the scene.
@@ -97,13 +114,17 @@ cargo run --release -- --benchmark --ray-query
 
 On Windows, install stable Rust with the Visual Studio C++ build tools and a current GPU driver, then run `cargo build --locked --release`. Launch `target\release\light-study.exe` from the project root.
 
-Scroll down to **Rendering** in any tab and toggle **Hardware ray tracing**. Switching restarts sample accumulation and keeps the scene and camera intact. The choice stays active across projects until you quit. Hardware ray tracing starts on when the adapter supports it. Otherwise Light Study uses compute. Pass `--compute` to start with it off or `--ray-query` to require Vulkan ray queries.
+Open the folder icon and choose **Project → Rendering**. Turn **Path tracing** off for direct light with reflections and glass. Turn it on to restore the last diffuse bounce count. The project stores zero bounces when off. **Standard** is the default. The renderer choice and the previous nonzero bounce count last for the session.
+
+**ReSTIR PT** reuses paths from neighbouring pixels. **ReSTIR BDPT** also traces caustics onto visible surfaces. Both are experimental and can use more time and GPU memory. Launch with `--restir-pt` or `--restir-bdpt` to select one. Use `--workspace project` to open the rendering controls.
+
+**Hardware ray tracing** selects the mannequin intersection backend independently. Switching restarts sample accumulation and keeps the scene and camera intact. The choice stays active across projects until you quit. Hardware ray tracing starts on when the adapter supports it. Otherwise Light Study uses compute. Pass `--compute` to start with it off or `--ray-query` to require Vulkan ray queries.
 
 **Show FPS** displays the viewport frame rate beside the sample count or Preview label. It starts off each launch. At the sample target the renderer stops and the counter keeps the last active reading. Hide guides hides both counters.
 
 Hardware ray tracing uses experimental Vulkan ray queries for mannequin triangles. The other shapes use the same analytic intersections in both modes. The toggle is disabled if the current GPU or driver lacks support. The full-screen benchmark exits automatically.
 
-New scenes start with BodyChan in a T-pose. Choose BodyKun in **Stage** or launch with `--model bodykun`. Add `--t-pose` to the capture command for the initial pose.
+New scenes start with BodyChan in a T-pose. Choose BodyKun in **Environment** or launch with `--model bodykun`. Add `--t-pose` to the capture command for the initial pose.
 
 Capture mode opens the posed study with optics enabled, saves the window at the selected sample count and exits. Add `--mask path.png` to include a mask. Black blocks light and white transmits it. Masks are resampled to 256 × 256 using luminance.
 
@@ -111,18 +132,18 @@ Capture mode opens the posed study with optics enabled, saves the window at the 
 
 On an opaque floor, glass mannequins, spheres, cylinders and blocks can focus sunlight and local lights into bright patterns called caustics. Light can pass through multiple solids, even with diffuse bounces off. Each crossing uses the refractive indices on both sides. In overlapping volumes, the last solid entered takes priority until the ray leaves it.
 
-Choose **Rendering → Floor caustics area** to change the square centred on the floor origin. Projects save this size. New and older projects default to 12 × 12 units. Outside the square, glass shadows use a straight-line approximation.
+Choose **Rendering → Floor caustics area** to change the square centred on the floor origin. Projects save this size. The default is 10.75 × 10.75 m. Outside the square, glass shadows use a straight-line approximation.
 
-Each size preserves 128 grid cells per unit. Doubling the side length from 12 to 24 increases grid memory from about 27 to 108 MiB. The grid is allocated only for solid glass over an opaque floor. Smaller areas reduce memory use and the work of clearing the grid each frame. The renderer traces up to 18 steps per path and uses fewer rays during motion. Very thin gaps, coincident faces and open meshes can give inaccurate results.
+Each size preserves 64 grid cells per scene unit. Doubling the side length from 10.75 to 21.51 m increases grid and photon storage from about 6.3 to 13 MiB. The grid is allocated only for solid glass over an opaque floor. Smaller areas reduce memory use and the work of clearing the grid each frame. The renderer traces up to 18 steps per path and uses fewer rays during motion. Very thin gaps, coincident faces and open meshes can give inaccurate results.
 
 ## Mannequins
 
 BodyChan and BodyKun are built into the app. Each figure keeps its own pose, joint limits and material. The benchmark uses BodyKun in its default T-pose.
 
-- In **Stage**, click **+ Add** beside **Mannequins**. Up to eight figures can share a scene, depending on GPU storage. You can use the same model more than once.
+- In **Environment**, click **+ Add** beside **Mannequins**. Up to eight figures can share a scene, depending on GPU storage. You can use the same model more than once.
 - Use the numbered list to select a figure. **Visible** hides one figure and **Remove** deletes it. Clear **Mannequins** to hide the whole group.
 - Drag **Scale** or enter **Standing height** in scene units. The height refers to the standing model, so sitting down keeps its proportions.
-- Enable **Move mannequin** in Stage to drag the white centre or an axis tip. You can also enter X, Y and Z offsets, drop the figure to the floor or reset its position. The placement stays the same when switching models or poses.
+- Enable **Move mannequin** in Environment to drag the white centre or an axis tip. You can also enter X, Y and Z offsets, drop the figure to the floor or reset its position. The placement stays the same when switching models or poses.
 
 ### Optional CGTrader mannequins
 
@@ -164,9 +185,11 @@ Both renderers use the [bundled BodyKun model](#rebuild-the-bundled-models). Run
 
 ### Engine validation
 
+- Run `cargo run --release --locked -- --reuse-check --compute` or use `--ray-query` to compare standard and experimental rendering, including pose and lighting edits, room geometry and caustics.
+
 - Run `cargo run --release --locked -- --transport-check --compute` or use `--ray-query`. The process exits after the checks and writes PNGs and linear RGBA32F samples under `references/<backend>/`. Alpha holds the sample count.
 - Add `--benchmark` to that command to run three render-only passes instead. Matte, optics and frosted glass use the same pose and moving light. Timings include CPU submission and waiting for completion.
-- Project version 11 stores lengths in cm. The internal mesh coordinate basis maps the 2.12-unit reference figure to 190 cm. Older projects retain geometry, poses and materials and reset lighting, camera and saved views. Keep a copy for older builds.
+- Project version 11 stores lengths in cm. The internal mesh coordinate basis maps the 2.12-unit reference figure to 190 cm. Version 10 retains the lighting rig, camera and saved views. Relative light intensities reset to calibrated defaults. Earlier versions reset lighting and framing. Keep a copy for older builds.
 - Linear RGB uses sRGB primaries and luminance weights 0.2126, 0.7152 and 0.0722. Custom colours and gels accept linear triples or sRGB hex strings. Only the source is luminance-normalised. A gel absorbs light.
 - The sun uses direct normal lux and full angular diameter. Points use lumens, spots use on-axis candela and panels use lumens or luminance in cd/m². Surface emission uses cd/m². An uncalibrated HDR sky retains its relative scale. Avoid adding a second sun to an HDR panorama that already contains one.
 - The floor photon pass targets solid glass under the sun and analytic lamps. Sky and glowing surfaces contribute through camera paths. Straight transparent shadows, thin sheets and the floor reconstruction remain approximations.

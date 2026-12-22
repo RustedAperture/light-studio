@@ -165,10 +165,14 @@ impl Navigation {
         use egui::{PointerButton, ViewportCommand, viewport::CursorGrab};
         let enabled =
             !self.is_locked && !ctx.egui_wants_keyboard_input() && !egui::Popup::is_any_open(ctx);
+        let is_over_window = ctx
+            .pointer_hover_pos()
+            .and_then(|pos| ctx.layer_id_at(pos))
+            .is_some_and(|layer| layer.order != egui::Order::Background);
         let was_looking = self.is_looking;
         let old = *camera;
         ctx.input(|i| {
-            let inside = i.pointer.hover_pos().is_some_and(|p| view.contains(p));
+            let inside = !is_over_window && i.pointer.hover_pos().is_some_and(|p| view.contains(p));
             let active = enabled && i.focused && !i.pointer.primary_down();
             self.is_looking = active
                 && i.pointer.secondary_down()
@@ -266,8 +270,8 @@ impl Navigation {
 
     pub fn controls(&mut self, ui: &mut Ui, camera: &mut Camera, selection: Vec3) {
         ui.horizontal(|ui| {
-            ui.strong("Camera");
-            ui.checkbox(&mut self.is_locked, "Lock");
+            crate::controls::switch(ui, &mut self.is_locked, "Lock");
+            crate::inspector::help(ui, crate::inspector::CAMERA, "Lock");
             if ui
                 .add_enabled(!self.is_locked, egui::Button::new("Home"))
                 .clicked()
@@ -308,89 +312,104 @@ impl Navigation {
                     for (axis, label) in ["X ", "Y ", "Z "].into_iter().enumerate() {
                         ui.add(
                             egui::DragValue::new(&mut p[axis])
+                                .custom_formatter(crate::inspector::cm)
+                                .custom_parser(crate::inspector::parse_cm)
                                 .prefix(label)
                                 .speed(0.01)
                                 .fixed_decimals(2),
                         );
                     }
                 });
-                ui.small("Drag the gold crosshair to move the point.");
+                ui.small("Pivot · cm");
             }
-            ui.small("Left-drag empty space to orbit.");
         });
-        ui.small("Hold right-click to look · WASD to fly");
-        ui.small("Space up · Ctrl down · Wheel to zoom");
+        ui.collapsing("Navigation shortcuts", |ui| {
+            ui.label("Left-drag empty space to orbit.");
+            ui.label("Hold right-click to look · WASD to fly");
+            ui.label("Space up · Ctrl down · Wheel to zoom");
+        });
+        ui.separator();
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 6.;
-            ui.spacing_mut().slider_width = 105.;
-            ui.add(
+
+            crate::controls::slider_row(
+                ui,
+                |ui| {
+                    ui.label("Fly speed · cm/s");
+                },
                 egui::Slider::new(&mut self.speed, 0.1..=15.)
                     .logarithmic(true)
-                    .text("Fly speed"),
+                    .custom_formatter(crate::inspector::cm)
+                    .custom_parser(crate::inspector::parse_cm),
             );
             ui.add_enabled_ui(!self.is_locked, |ui| {
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut camera.is_ortho, false, "Perspective");
                     ui.selectable_value(&mut camera.is_ortho, true, "Orthographic");
+                    crate::inspector::help(ui, crate::inspector::CAMERA, "Projection");
                 });
                 if camera.is_ortho {
-                    ui.add(
+                    crate::controls::slider_row(
+                        ui,
+                        |ui| {
+                            ui.label("Height");
+                        },
                         egui::Slider::new(&mut camera.height, 0.25..=16.)
                             .logarithmic(true)
-                            .text("Height"),
+                            .custom_formatter(crate::inspector::cm)
+                            .custom_parser(crate::inspector::parse_cm)
+                            .suffix(" cm"),
                     );
                 } else {
-                    ui.add(
+                    crate::controls::slider_row(
+                        ui,
+                        |ui| {
+                            ui.label("Field of view");
+                        },
                         egui::Slider::new(&mut camera.fov, 10.0..=110.)
                             .clamping(egui::SliderClamping::Edits)
                             .fixed_decimals(1)
-                            .suffix("°")
-                            .text("FOV"),
+                            .suffix("°"),
                     );
                 }
             });
-            ui.collapsing("Saved views", |ui| {
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.name)
-                            .desired_width(132.)
-                            .hint_text("View name"),
-                    );
-                    let name = self.name.trim();
-                    let unique = !name.is_empty() && !self.views.iter().any(|(n, _)| n == name);
+        });
+    }
+    pub fn saved_views(&mut self, ui: &mut Ui, camera: &mut Camera) {
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.name)
+                    .desired_width(132.)
+                    .hint_text("View name"),
+            );
+            let name = self.name.trim();
+            let unique = !name.is_empty() && !self.views.iter().any(|(n, _)| n == name);
+            if ui
+                .add_enabled(unique, egui::Button::new("Save"))
+                .on_disabled_hover_text("Enter a new name")
+                .clicked()
+            {
+                self.views.push((name.to_owned(), *camera));
+                self.name.clear();
+            }
+        });
+        self.views.retain_mut(|(name, view)| {
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(!self.is_locked, |ui| {
                     if ui
-                        .add_enabled(unique, egui::Button::new("Save"))
-                        .on_disabled_hover_text("Enter a new name")
+                        .add_sized([102., 20.], egui::Button::new(name.as_str()).truncate())
+                        .on_hover_text(name.as_str())
                         .clicked()
                     {
-                        self.views.push((name.to_owned(), *camera));
-                        self.name.clear();
+                        *camera = *view;
                     }
                 });
-                self.views.retain_mut(|(name, view)| {
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::Slider::new(&mut self.speed, 0.1..=15.)
-                                .logarithmic(true)
-                                .text("Fly speed"),
-                        );
-                        ui.add_enabled_ui(!self.is_locked, |ui| {
-                            if ui
-                                .add_sized([102., 20.], egui::Button::new(name.as_str()).truncate())
-                                .on_hover_text(name.as_str())
-                                .clicked()
-                            {
-                                *camera = *view;
-                            }
-                        });
-                        if ui.button("Update").clicked() {
-                            *view = *camera;
-                        }
-                        !ui.button("×").on_hover_text("Remove view").clicked()
-                    })
-                    .inner
-                });
-            });
+                if ui.button("Update").clicked() {
+                    *view = *camera;
+                }
+                !ui.button("×").on_hover_text("Remove view").clicked()
+            })
+            .inner
         });
     }
 }
@@ -490,13 +509,23 @@ mod tests {
     #[test]
     fn wheel_reframes_only_over_an_unlocked_view() {
         let view = Rect::from_min_size(pos2(180., 0.), vec2(720., 540.));
-        for (inside, locked, ortho) in [
-            (true, false, false),
-            (true, false, true),
-            (false, false, false),
-            (true, true, false),
+        for (inside, locked, ortho, covered) in [
+            (true, false, false, false),
+            (true, false, true, false),
+            (false, false, false, false),
+            (true, true, false, false),
+            (true, false, false, true),
         ] {
             let ctx = Context::default();
+            if covered {
+                let _ = ctx.run_ui(RawInput::default(), |ui| {
+                    egui::Window::new("Inspector")
+                        .fixed_pos(view.center() - vec2(20., 20.))
+                        .show(ui.ctx(), |ui| {
+                            ui.set_min_size(vec2(100., 100.));
+                        });
+                });
+            }
             let mut nav = Navigation {
                 is_locked: locked,
                 ..Default::default()
@@ -529,8 +558,14 @@ mod tests {
                 },
             );
             assert_eq!(camera.position, initial.position);
-            assert_eq!(camera.height < initial.height, inside && !locked && ortho);
-            assert_eq!(camera.fov < initial.fov, inside && !locked && !ortho);
+            assert_eq!(
+                camera.height < initial.height,
+                inside && !covered && !locked && ortho
+            );
+            assert_eq!(
+                camera.fov < initial.fov,
+                inside && !covered && !locked && !ortho
+            );
         }
     }
     #[test]

@@ -1,0 +1,51 @@
+Light Study — proposed material tooltips
+
+[Base]
+Base colour — Sets the body colour of non-metals and the reflection colour of metals.
+Metalness — Use 0 for non-metals and 1 for bare metal. Values in between blend the two finishes.
+Diffuse roughness — Changes how matte surfaces scatter light. Higher values give a powdery look, especially with the light behind the viewer.
+
+[Surface]
+Surface roughness (specular) — Lower values sharpen reflections. Higher values blur reflections and frost the view through glass.
+Index of refraction — Controls how light bends at the surface. A larger difference from the surrounding material also gives stronger reflections.
+Anisotropy — Stretches highlights along one direction. Increase it for a brushed metal finish.
+Rotation — Turns the direction of stretched highlights across the surface. It has no effect when anisotropy is zero.
+Specular weight — Leave at 1 for the material’s natural reflection strength. Lower it to soften the brightness of highlights.
+Metallic edge tint — Tints metal reflections at shallow viewing angles. Look near the outline of a curved object to see the effect.
+
+[Transmission]
+Transmission weight — Sets how much light passes into the material for transmission after surface reflection. Raise it for glass-like materials.
+Transmission colour — Sets the colour of white light after it travels the reference depth. White leaves the light untinted.
+Transmission depth — Sets how far light travels to reach the chosen transmission colour. A shorter distance gives the same object a stronger tint.
+Volume scattering — Redirects light inside the material. Increase it to make the interior look cloudy.
+Scattering anisotropy — Positive values favour forward scattering, negative values favour backward scattering, and zero scatters evenly in all directions.
+Dispersion — Separates refracted light into colours, like a prism. Enable it to reveal rainbow fringes.
+Abbe number — Controls colour separation when dispersion is on. Lower values spread the colours farther apart.
+
+[Subsurface]
+Weight — Sets how much diffuse light travels beneath the surface before reappearing. Raise it for skin or wax.
+Colour — Tints light that reappears after scattering beneath the surface. Link it to the base colour or choose a separate tint.
+Radius — Sets how far light typically spreads beneath the surface. A larger radius softens shadow edges over a wider area.
+RGB radius scale — Multiplies the radius separately for red, green and blue light. Raise red to let warmth spread farther through skin.
+Anisotropy — Controls which way light tends to scatter beneath the surface. Positive values favour forward travel, negative values favour a return toward the source.
+
+[Clear coat]
+Weight — Controls the contribution of a glossy outer layer. Raise it for a varnished or glazed finish.
+Colour — Tints light passing through the coating to and from the base. White keeps the coating clear.
+Roughness — Controls the sharpness of reflections on the outer coating. A rougher coat can also blur the finish underneath.
+IOR — Sets the coating’s index of refraction. A higher value in air makes the outer reflection stronger.
+Anisotropy — Stretches the coating’s highlights in one direction independently of the base finish.
+
+[Fuzz]
+Weight — Adds a soft sheen from fine surface fibres, especially near the silhouette. Raise it for velvet or suede.
+Colour — Sets the tint of the fine fibres. Choose a lighter colour to make the sheen stand out against the base.
+Roughness — Controls how broadly the fibre sheen spreads. Higher values make it visible over a wider range of angles.
+
+[Geometry]
+Thin-walled — Treats the surface as a thin sheet. Use it for a single plane representing fabric or a pane of glass.
+Opacity — Sets surface coverage. Zero reveals what is behind the surface, while 1 gives full coverage. Use transmission for glass.
+Sheet thickness — Sets the distance light travels through a thin sheet at normal incidence. Increase it to deepen the tint without changing the shape.
+
+[Emission]
+Colour — Sets the colour of light the surface gives off. Raise intensity above zero to see it.
+Intensity — Controls how much light the surface emits. Zero turns emission off.

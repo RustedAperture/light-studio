@@ -587,6 +587,19 @@ fn check_boundaries(r: &mut Renderer, mut s: Scene, dir: &std::path::Path) -> Re
         light_absorption: 0.5,
         ..Material::new([1.; 3])
     };
+    let mut rotated = shell.clone();
+    rotated.kind = Kind::Block;
+    rotated.rotation.z = 90.;
+    rotated.size = vec3(0.4, 2., 1.);
+    rotated.center.x = 0.6;
+    let center = render(r, &s, &[rotated], [128, 64])?[32 * 128 + 64][0];
+    println!(
+        "Rotated glass interior measured={center} expected={}",
+        (-0.5_f32).exp()
+    );
+    if (center - (-0.5_f32).exp()).abs() > 0.001 {
+        return Err("Incorrect initial medium inside rotated glass".into());
+    }
     let mut interior = s.clone();
     interior.is_figure_visible = true;
     let mut figure = crate::scene::Mannequin::new("BodyChan");
@@ -1478,6 +1491,13 @@ fn check_connections(r: &mut Renderer) -> Result<()> {
         caustic_size: 2,
         ..Default::default()
     };
+    // Exercise room bounds alongside the grid, projection and vertex connection uniforms.
+    s.room.outline = vec![
+        glam::vec2(-4., -4.),
+        glam::vec2(4., -4.),
+        glam::vec2(4., 4.),
+        glam::vec2(-4., 4.),
+    ];
     s.camera = s.camera.relative_to(vec3(0., 0.69, 2.5), 1.);
     s.floor = Material {
         specular: 0.,
@@ -1547,6 +1567,19 @@ fn check_connections(r: &mut Renderer) -> Result<()> {
             }
         }
     }
+    s.room.has_ceiling = true;
+    s.room.wall_height = 1.2;
+    s.samples = 8;
+    let covered = render(r, &s, std::slice::from_ref(&lens), [128, 96])?;
+    if covered[75 * 128 + 64][1] > 1e-5 {
+        return Err("Room ceiling leaked sunlight".into());
+    }
+    s.room.is_outside = true;
+    let open = render(r, &s, std::slice::from_ref(&lens), [128, 96])?;
+    if open[75 * 128 + 64][1] <= 1e-5 {
+        return Err("Outside view retained room ceiling".into());
+    }
+    println!("Room outline, ceiling and outside lighting verified");
     if !valid {
         return Err("Bidirectional energy disagreement".into());
     }

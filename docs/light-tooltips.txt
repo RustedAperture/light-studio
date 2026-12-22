@@ -1,0 +1,96 @@
+Light Study — Lighting inspector and help text
+
+[ ] Pick a source and show its output, colour and placement first.
+[ ] Show shape, beam and stencil controls only where they apply.
+[ ] Keep advanced settings and help beside their owning control.
+
+UI design reference. See light-controls.md for calibration and renderer requirements.
+Each line pairs a UI label with its tooltip. Section notes describe when to display it.
+Planned units use cm, degrees and calibrated photometry. Today output is relative.
+New features include gels, calibrated output, discs, two-sided panels and emissive meshes.
+
+[Lights list]
+Name — Give the light a memorable name, such as Key or Rim.
+Enabled — Switch this light off or on without losing its settings.
+Add light — Add a point light, spotlight or area light to the scene.
+Remove light — Delete the selected local light from the scene.
+
+[Colour | Sun and local lights. Also available for a uniform sky and emission.]
+Colour mode — Choose Temperature for a white light source or Custom for a colour you pick.
+Temperature (K) — Lower values look warmer and more orange. Higher values look cooler and bluer.
+Custom colour — Pick the source colour from a swatch or enter an sRGB hex value. Use the output control for brightness.
+Gel — Place a coloured filter over the source. Turn it off to compare with the unfiltered light.
+Gel colour — Choose which colours pass through. White passes all colours. Black blocks the light.
+Gel strength (%) — At 0% the filter has no effect. At 100% the full filter colour applies.
+Resulting colour — Preview the source colour after filtering, before camera adjustments.
+Reset gel — Remove the filter’s effect without changing the source colour or output.
+
+[Placement | Point, spot and area lights]
+Position X / Y / Z (cm) — Move the light along the scene axes. Y controls height.
+Show source — Show the emitting surface to the camera. Hiding it keeps its lighting and reflections.
+
+[Aiming | Spot and area lights]
+Aim target — Follow an object or figure, or choose Manual to aim at a fixed point.
+Target X / Y / Z (cm) — Set the point the light faces when aiming manually.
+Show aim handle — Show a draggable target in the viewport without changing the beam.
+Reset aim — Point the light back toward the figure’s starting centre.
+Orbit around target — Move the light around its target while keeping it aimed there.
+Distance (cm) — Move closer to or farther from the target along the same line.
+Altitude (°) — Raise the light above the target or lower it below the target.
+Azimuth (°) — Swing the light around the target horizontally.
+
+[Sun | Distant light]
+Illuminance (lux) — Set the light reaching a surface facing the sun directly. Distance has no effect.
+Azimuth (°) — Choose which compass direction the sunlight comes from.
+Elevation (°) — Raise the sun above the horizon. Lower angles give longer shadows on flat ground.
+Angular diameter (°) — A wider sun softens shadow edges. About 0.53° resembles daylight. Zero gives sharp shadows.
+
+[Sky | Uniform sky or HDR panorama]
+Environment — Choose a plain sky, a built-in panorama or an imported HDR or EXR image.
+Sky luminance (cd/m²) — Set the brightness of a uniform sky in every direction.
+Import panorama — Load a 2:1 image to light the scene and appear in reflections.
+Rotation (°) — Turn the panorama and its lighting around the scene.
+Environment exposure (stops) — Increase by one stop to double the light from the panorama alone.
+Preserve source brightness — Keep the file’s original brightness ratios and scale. Turn off to match average brightness across skies.
+Backdrop visibility — Hide the panorama from the camera while keeping its lighting and reflections.
+Backdrop scale (×) — Resize the visible background without moving the light or reflections.
+Sky tint — Filter the panorama’s original colours. White leaves them unchanged.
+
+[Point / sphere]
+Luminous flux (lm) — Set the total light emitted in all directions.
+Source radius (cm) — Zero gives a point source. Increase the radius for a larger glowing sphere and softer shadows.
+Surface directionality — Concentrate emission toward each part of the sphere’s outward normal. Available only for a nonzero radius.
+
+[Spot]
+Centre intensity (cd) — Set the strength at the centre of the beam before filters and stencils.
+Beam angle (°) — Set the full width of the cone from one outer edge to the other.
+Edge softness (%) — Fade the beam toward its edge. At zero the beam has a hard cutoff.
+Source radius (cm) — Enlarge the emitting disc to soften shadows cast by objects without changing the beam angle.
+Stencil — Project a pattern through the beam. White passes light, black blocks it and grey dims it.
+Import stencil — Choose a PNG to use as the projected pattern.
+Horizontal offset — Shift the pattern left or right within the beam.
+Vertical offset — Shift the pattern up or down within the beam.
+Stencil scale (×) — Enlarge or shrink the pattern without changing the beam.
+Stencil rotation (°) — Turn the pattern around the beam axis.
+Remove stencil — Clear the pattern and restore the unobstructed beam.
+
+[Area | Rectangle, disc or ring]
+Shape — Choose a rectangle for a softbox, a filled disc for a round source or a ring for a hollow centre.
+Output mode — Choose whether resizing keeps the total light output or the brightness of the emitting surface fixed.
+Luminous flux (lm) — Keep total output fixed. Spreading it over a larger area dims the emitting surface.
+Luminance (cd/m²) — Keep surface brightness fixed. A larger emitting area produces more light.
+Width (cm) — Set the horizontal size of a rectangular panel.
+Height (cm) — Set the vertical size of a rectangular panel.
+Diameter (cm) — Set the outside width of a disc or ring.
+Ring width (cm) — Set the distance from the inner edge to the outer edge. A wider band leaves a smaller opening.
+Roll (°) — Rotate the panel around its aiming direction.
+Beam spread (°) — Narrow the range of directions in which the panel emits light.
+Edge falloff (%) — Dim the edges of the emitting surface to create a softer luminous border.
+Two-sided emission — Emit from the back as well as the front. In fixed-flux mode both sides share the total output.
+
+[Emissive surface | Edit in Materials and link from Lights]
+Emission colour — Choose the colour of the light the surface produces.
+Emission luminance (cd/m²) — Set how brightly the surface glows. Zero turns emission off. A larger glowing area gives off more light.
+
+[Artistic override | Outside physical source settings]
+AO intensity — Add extra darkening where surfaces meet. Use zero when checking physical lighting.

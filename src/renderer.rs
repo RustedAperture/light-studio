@@ -3,7 +3,8 @@ const FIGURE_START: usize = 44 + MAX_LAMPS * LAMP_FLOATS;
 const LAYER_START: usize = FIGURE_START + 12 * crate::scene::MAX_FIGURES;
 const LAYER_FLOATS: usize = 24;
 const FLOOR_BOUNDS: usize = LAYER_START + LAYER_FLOATS * (crate::scene::MAX_FIGURES + 1);
-const UNIFORM_FLOATS: usize = FLOOR_BOUNDS + 8;
+const OUTLINE_START: usize = FLOOR_BOUNDS + 8;
+const UNIFORM_FLOATS: usize = OUTLINE_START + 4 * crate::room::MAX_CORNERS;
 const SHAPE_BYTES: u64 = std::mem::size_of::<[[f32; 4]; 11]>() as u64;
 use crate::scene::{Figure, Scene};
 use crate::shapes::Shape;
@@ -249,6 +250,9 @@ impl Renderer {
             .get_or_insert_with(|| Pipelines::new(&self.gpu.device, is_enabled, self.reuse));
         std::mem::swap(&mut self.pipelines, other);
         self.reset_rendering();
+    }
+    pub fn reuse(&self) -> Reuse {
+        self.reuse
     }
     pub fn set_reuse(&mut self, mode: Reuse) {
         if mode != self.reuse {
@@ -702,6 +706,7 @@ impl Renderer {
             || self.last.as_ref().is_none_or(|(old, _)| {
                 old.figures != s.figures
                     || old.is_figure_visible != s.is_figure_visible
+                    || old.room.outline != s.room.outline
                     || old.floor != s.floor
                     || old.floor_size != s.floor_size
                     || old.is_floor_finite != s.is_floor_finite
@@ -882,8 +887,18 @@ impl Renderer {
         data[41] = s.floor.ior;
         data[FLOOR_BOUNDS - LAYER_FLOATS..FLOOR_BOUNDS]
             .copy_from_slice(s.floor.layers().as_flattened());
-        if s.is_floor_finite {
+        let room = &s.room;
+        if !room.outline.is_empty() {
+            data[FLOOR_BOUNDS + 6] = room.outline.len() as f32;
+            for (i, p) in room.outline.iter().enumerate() {
+                let j = OUTLINE_START + i * 4;
+                data[j..j + 2].copy_from_slice(&p.to_array());
+            }
+        } else if s.is_floor_finite {
             data[FLOOR_BOUNDS..FLOOR_BOUNDS + 2].copy_from_slice(&(s.floor_size * 0.5).to_array());
+        }
+        if room.has_ceiling && !room.is_outside {
+            data[FLOOR_BOUNDS + 7] = room.wall_height;
         }
         let rays = if moving {
             PHOTON_COUNT / 4

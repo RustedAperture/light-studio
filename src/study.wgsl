@@ -17,6 +17,7 @@ struct Settings {
     floor_surface:vec4f, finishes:vec4f,
     lamps:array<Lamp,8>, figures:array<Figure,8>,
     figure_layers:array<Layers,8>, floor_layer:Layers, floor_half:vec2f, photon_radius:f32, connection_id:f32, sensor:vec2f,
+    corners:f32, ceiling:f32, outline:array<vec4f,128>,
 }
 @group(0) @binding(0) var<uniform> cfg: Settings;
 @group(0) @binding(1) var output: texture_storage_2d<rgba8unorm,write>;
@@ -159,9 +160,12 @@ fn primitive(shape:Primitive){
         return;
     }
     if shape.kind==1.{ball(shape.center,r.x,shape.color,u32(shape.finish),shape.u.w);return;}
-    let inv=1./select(d,vec3f(1e-12),abs(d)<vec3f(1e-12));
-    let a=(-r-p)*inv;
-    let b=( r-p)*inv;
+    let basis=mat3x3f(shape.u.xyz,shape.v.xyz,cross(shape.u.xyz,shape.v.xyz));
+    let local=transpose(basis)*p;
+    let ray=transpose(basis)*d;
+    let inv=1./select(ray,vec3f(1e-12),abs(ray)<vec3f(1e-12));
+    let a=(-r-local)*inv;
+    let b=( r-local)*inv;
     let lo=min(a,b);
     let hi=max(a,b);
     let near=max(lo.x,max(lo.y,lo.z));
@@ -171,15 +175,15 @@ fn primitive(shape:Primitive){
         let entering=near>.0001;
         let t=select(far,near,entering);
         if t<hit.t {
-            let n=select(sign(d)*step(hi,vec3f(t)),-sign(d)*step(vec3f(t),lo),entering);
-            hit=Hit(t,normalize(n),shape.color,u32(shape.finish),shape.u.w,0.);
+            let n=select(sign(ray)*step(hi,vec3f(t)),-sign(ray)*step(vec3f(t),lo),entering);
+            hit=Hit(t,basis*normalize(n),shape.color,u32(shape.finish),shape.u.w,0.);
         }
         return;
     }
     // Intersect the infinite cylinder's interval with the two cap planes.
-    let v=dot(d.xz,d.xz);
-    let q=dot(p.xz,d.xz);
-    let c=dot(p.xz,p.xz)-r.x*r.x;
+    let v=dot(ray.xz,ray.xz);
+    let q=dot(local.xz,ray.xz);
+    let c=dot(local.xz,local.xz)-r.x*r.x;
     let det=q*q-v*c;
     if det<0. || (v==0. && c>0.){return;}
     let side0=select(-1e12,(-q-sqrt(det))/v,v>0.);
@@ -188,23 +192,40 @@ fn primitive(shape:Primitive){
     let end=min(side1,hi.y);
     let t=select(end,start,start>.0001);
     if start<=end && t>.0001 && t<hit.t{
-        let pt=p+t*d;
+        let pt=local+t*ray;
         var n=vec3f(0,sign(pt.y),0);
         if t!=lo.y && t!=hi.y{n=normalize(vec3f(pt.x,0,pt.z));}
-        hit=Hit(t,n,shape.color,u32(shape.finish),shape.u.w,0.);
+        hit=Hit(t,basis*n,shape.color,u32(shape.finish),shape.u.w,0.);
     }
+}
+fn in_floor(q:vec2f)->bool{
+    if cfg.corners==0.{return cfg.floor_half.x==0. || all(abs(q)<=cfg.floor_half);}
+    var inside=false;
+    var a=cfg.outline[u32(cfg.corners)-1u].xy;
+    for(var i=0u;i<u32(cfg.corners);i++){
+        let b=cfg.outline[i].xy;
+        if (a.y>q.y)!=(b.y>q.y) && q.x < a.x+(b.x-a.x)*(q.y-a.y)/(b.y-a.y){inside=!inside;}
+        a=b;
+    }
+    return inside;
 }
 fn trace(origin:vec3f,dir:vec3f)->Hit{
     o=origin;d=dir;object_id=0u;
     hit=Hit(1000.,vec3f(0),vec4f(0),0u,1.,0.);
     if d.y<0. && o.y>0.{
         let t=-o.y/d.y;
-        if cfg.floor_half.x==0. || all(abs(o.xz+t*d.xz)<=cfg.floor_half){
+        if in_floor(o.xz+t*d.xz){
             object_id=1u;
             hit=Hit(t,vec3f(0,1,0),cfg.floor_surface,select(u32(cfg.finishes.x),3u,cfg.finishes.x==2.),cfg.finishes.y,0.);
         }
     }
-    if pictures[0]==0u && d.z<0. && o.z> -1.7{
+    if cfg.ceiling>0. && abs(d.y)>1e-7{
+        let t=(cfg.ceiling-o.y)/d.y;
+        if t>0.0001 && t<hit.t && in_floor(o.xz+t*d.xz){
+            object_id=0u;hit=Hit(t,vec3f(0,-1,0),vec4f(.75,.75,.75,1),0u,1.,0.);
+        }
+    }
+    if cfg.corners==0. && pictures[0]==0u && d.z<0. && o.z> -1.7{
         let t=(-1.7-o.z)/d.z;
         if t<hit.t{object_id=0u;hit=Hit(t,vec3f(0,0,1),vec4f(.32,.36,.42,1),0u,1.,0.);}
     }
@@ -298,7 +319,7 @@ fn initialize_media(media:ptr<function,Media>,start:vec3f,ray:vec3f){
             normal=hit.n;
         }else{
             let shape=shapes[id-2u];
-            if shape.finish!=2. || shape.kind==3. || any(abs(start-shape.center)>shape.half_size){continue;}
+            if shape.finish!=2. || shape.kind==3.{continue;}
             primitive(shape);
             normal=hit.n;
         }
@@ -631,7 +652,7 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
         let geometric=select(-face,face,entering);
         var outward=shading_normal(h.n,geometric,ray);
         let id=object_id;
-        if id==1u && cfg.hide_sky==0. && i==0u && pictures[0]!=0u && cfg.floor_half.x==0. {
+        if id==1u && cfg.hide_sky==0. && i==0u && pictures[0]!=0u && cfg.floor_half.x==0. && cfg.corners==0. {
             // Blend the distant floor into the panorama beyond all caustic grids.
             let horizon=smoothstep(18.,60.,length(p.xz));
             if horizon>0.{
@@ -641,7 +662,7 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
         }
         let layer=layers(id,h);
         let emission=layer.emission;
-        if (id!=1u || cfg.floor_half.x>0.) && any(emission.rgb>vec3f(0.)) && (entering || emission.w>0.){
+        if (id!=1u || cfg.floor_half.x>0. || cfg.corners>0.) && any(emission.rgb>vec3f(0.)) && (entering || emission.w>0.){
             var balance=1.;
             if previous_pdf>0.{balance=mis(previous_pdf,surface_pdf(emission,h.t,abs(dot(face,ray))));}
             light+=weight*coated_emission(layer,dot(face,ray))*balance;
@@ -694,7 +715,7 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
                 let profile=dipole_sample(depth,-coefficient,max(1.,h.ior),vec2f(random(),random()));
                 let phi=6.283185307*random();
                 p+=profile.radius*vec3f(cos(phi),0,sin(phi));
-                if cfg.floor_half.x>0. && any(abs(p.xz)>cfg.floor_half){break;}
+                if !in_floor(p.xz){break;}
                 weight*=profile.weight;
             }else if !sheet {
                 var q=p;

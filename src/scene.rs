@@ -1,4 +1,6 @@
+pub const STANDING_METRES: f32 = 1.90;
 pub const CM_PER_UNIT: f64 = 190. / 2.12_f32 as f64;
+pub const METRES_PER_UNIT: f32 = CM_PER_UNIT as f32 / 100.;
 use crate::material::Material;
 #[cfg(test)]
 mod tests {
@@ -61,6 +63,24 @@ impl Mannequin {
             poses: std::collections::BTreeMap::from([(model.to_owned(), Default::default())]),
         }
     }
+    pub fn constrain_ground(&mut self, rig: Option<&mut crate::rig::Rig>) {
+        if self.is_ground_ignored {
+            return;
+        }
+        let bottom = rig.map_or(0., |r| r.posed_records(self.pose())[0][1]);
+        self.position.y = self.position.y.max(-bottom * self.scale);
+    }
+    pub fn resize(&mut self, scale: f32, rig: Option<&mut crate::rig::Rig>) {
+        let scale = scale.clamp(0.1, 3.);
+        if self.scale == scale {
+            return;
+        }
+        if !self.is_ground_ignored {
+            let bottom = rig.map_or(0., |r| r.posed_records(self.pose())[0][1]);
+            self.position.y = (self.position.y + bottom * self.scale).max(0.) - bottom * scale;
+        }
+        self.scale = scale;
+    }
     pub fn center(&self) -> glam::Vec3 {
         self.position + (glam::Vec3::Y + self.pose().translation) * self.scale
     }
@@ -77,6 +97,8 @@ impl Mannequin {
 }
 #[derive(PartialEq, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Scene {
+    #[serde(default)]
+    pub room: crate::room::Room,
     #[serde(default)]
     pub figures: Vec<Mannequin>,
     #[serde(default)]
@@ -115,6 +137,7 @@ fn static_materials() -> [Material; 2] {
 impl Default for Scene {
     fn default() -> Self {
         Self {
+            room: Default::default(),
             floor: Material::FLOOR,
             is_floor_finite: false,
             floor_size: default_floor_size(),
@@ -142,5 +165,34 @@ impl Scene {
         } else {
             (size.map(|x| x.max(1)), self.depth)
         }
+    }
+}
+
+#[test]
+fn posed_mesh_stays_above_ground_when_placed_and_resized() {
+    for mut rig in crate::models::test_rigs() {
+        let mut figure = Mannequin::new("model");
+        figure.pose_mut().translation.y = -0.45;
+        let bounds = |f: &Mannequin, rig: &mut crate::rig::Rig| {
+            let mesh = rig.posed_records(f.pose());
+            (
+                f.position.y + mesh[0][1] * f.scale,
+                (mesh[1][1] - mesh[0][1]) * f.scale * METRES_PER_UNIT,
+            )
+        };
+        figure.constrain_ground(Some(&mut rig));
+        for scale in [1., 0.75, 1.5] {
+            figure.resize(scale, Some(&mut rig));
+            let (bottom, height) = bounds(&figure, &mut rig);
+            assert!(bottom.abs() < 1e-5);
+            assert!((height - 1.90 * scale).abs() < 1e-4, "{height}");
+        }
+        figure.position.y += 0.25;
+        figure.constrain_ground(Some(&mut rig));
+        assert!((bounds(&figure, &mut rig).0 - 0.25).abs() < 1e-5);
+        figure.is_ground_ignored = true;
+        figure.position.y = 0.;
+        figure.constrain_ground(Some(&mut rig));
+        assert!(bounds(&figure, &mut rig).0 < 0.);
     }
 }

@@ -100,15 +100,27 @@ impl App {
             }
         });
         if environment.sky != Sky::Studio {
+            crate::controls::slider(
+                ui,
+                egui::Slider::new(&mut lighting.sky_stops, -16.0..=16.)
+                    .text("Exposure")
+                    .clamping(egui::SliderClamping::Edits),
+            );
+            crate::controls::switch(ui, &mut lighting.is_sky_normalized, "Normalise brightness");
+            crate::controls::switch(ui, &mut lighting.is_backdrop_hidden, "Hide backdrop");
             ui.label("Rotation");
-            ui.add(egui::Slider::new(&mut environment.rotation, -180.0..=180.).suffix("°"));
+            crate::controls::slider(
+                ui,
+                egui::Slider::new(&mut environment.rotation, -180.0..=180.).suffix("°"),
+            );
             ui.horizontal(|ui| {
                 ui.label("Backdrop scale");
                 if ui.button("Reset").clicked() {
                     lighting.backdrop_scale = 1.;
                 }
             });
-            ui.add(
+            crate::controls::slider(
+                ui,
                 egui::Slider::new(&mut lighting.backdrop_scale, 0.25..=3.)
                     .logarithmic(true)
                     .fixed_decimals(2)
@@ -232,6 +244,7 @@ impl App {
                 self.editors = [Editor::default(), Editor::study()];
                 self.nav = Default::default();
                 self.is_placing = false;
+                self.builder = Default::default();
                 self.tab = crate::Tab::Stage;
                 self.lights = Default::default();
                 self.export_message.clear();
