@@ -58,6 +58,7 @@ pub fn run(r: &mut Renderer) -> Result<()> {
             return Err(format!("linear sky: {px:?}").into());
         }
     }
+    check_caustics(r, &dir)?;
     check_sequence(r)?;
     let coats = [
         [0., 1.5, 0., -4.],
@@ -795,6 +796,80 @@ fn check_sequence(r: &Renderer) -> Result<()> {
     }
     if worst != 0 {
         return Err(format!("3D sample strata overfilled by {worst}").into());
+    }
+    Ok(())
+}
+
+fn check_caustics(r: &mut Renderer, dir: &std::path::Path) -> Result<()> {
+    let mut scene = Scene {
+        samples: 64,
+        depth: 0,
+        is_figure_visible: false,
+        caustic_size: 2,
+        ..Default::default()
+    };
+    scene.camera = scene.camera.relative_to(vec3(0., 0.69, 2.5), 1.);
+    scene.floor = Material {
+        specular: 0.,
+        roughness: 1.,
+        ..Material::new([0.6; 3])
+    };
+    scene.lighting.lamps.clear();
+    scene.lighting.sky.is_enabled = false;
+    scene.lighting.elevation = 30.;
+    scene.lighting.azimuth = 0.;
+    scene.lighting.softness = 0.;
+    scene.lighting.sun.colour = Some([1.; 3]);
+    let mut sphere = Shape::new(Kind::Sphere, 0);
+    sphere.center = scene.lighting.sun_direction() * 0.7;
+    sphere.size = Vec3::splat(0.38);
+    sphere.material = Material {
+        ior: 1.5,
+        translucency: 1.,
+        roughness: 0.,
+        ..Material::new([1.; 3])
+    };
+    let mut focus = scene.clone();
+    focus.lighting.azimuth = -70.;
+    focus.lighting.elevation = 52.;
+    focus.lighting.softness = 0.53;
+    focus.lighting.sky.is_enabled = true;
+    focus.lighting.sky.intensity = 0.10;
+    focus.lighting.sun.intensity = 2.;
+    focus.floor.color = [0.36, 0.23, 0.15];
+    focus.camera = focus.camera.relative_to(vec3(0., 0.04, 0.78), 1.);
+    let mut lens = sphere.clone();
+    lens.size = Vec3::splat(0.53);
+    lens.center = vec3(-0.17, 0.285, 0.05);
+    lens.material.color = [0.13, 0.65, 0.9];
+    lens.material.tint_strength = 2.5;
+    render(r, &focus, &[lens], [480, 300])?;
+    std::fs::rename(r.export()?, dir.join("floor-focus.png"))?;
+    sphere.material.ior = 1.;
+    let measure = |r: &mut Renderer, s: &Scene, shapes: &[Shape]| -> Result<f64> {
+        let pixels = render(r, s, shapes, [96, 64])?;
+        let mut total = 0.;
+        for y in 49..51 {
+            for x in 44..52 {
+                total += f64::from(pixels[y * 96 + x][0]);
+            }
+        }
+        Ok(total / 16.)
+    };
+    let mut valid = true;
+    for (rough, intensity) in [(0., 2.), (1., 2.), (1., 1_000_000.)] {
+        scene.floor.roughness = rough;
+        scene.lighting.sun.intensity = intensity;
+        let direct = measure(r, &scene, &[])?;
+        let transmitted = measure(r, &scene, std::slice::from_ref(&sphere))?;
+        println!(
+            "Floor roughness={rough} lux={intensity} direct={direct} photons={transmitted} ratio={}",
+            transmitted / direct
+        );
+        valid &= direct > 0. && (transmitted / direct - 1.).abs() < 0.025;
+    }
+    if !valid {
+        return Err("Index-matched floor caustic changed illumination".into());
     }
     Ok(())
 }

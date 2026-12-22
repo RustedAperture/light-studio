@@ -397,7 +397,7 @@ var<private> receiver:bool;
 fn lighting(p:vec3f,n:vec3f,view:vec3f,h:Hit,eta:f32,strength:f32)->vec3f{
     var l=vec3f(0.);
     receiver=h.kind==0u && object_id==1u && cfg.finishes.z>0. && all(abs(p.xz)*CELLS_PER_UNIT<vec2f(cfg.grid_width*.5-1.));
-    if receiver {l+=INV_PI*floor_flux(p.xz)*h.surface.rgb;}
+    if receiver {l+=floor_radiance(p.xz,n,view,h.surface);}
     if any(cfg.sun.rgb>vec3f(0.)){
         if h.kind!=0u && h.surface.w==0.{
             // A perfectly smooth surface sees the solar disc directly.

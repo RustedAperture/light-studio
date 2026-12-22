@@ -1,25 +1,64 @@
-// Offset both passes together to prevent a fixed grid in close-up views.
-fn floor_grid(p:vec2f)->vec2f{
-    let jitter=fract(cfg.sample_id*vec2f(.75487767,.56984029))-.5;
-    return p*CELLS_PER_UNIT+cfg.grid_width*.5+jitter;
-}
+// Cell heads and path records share one binding. Zero terminates a list.
+// The camera pass reads records only after all photon invocations finish.
 @group(0) @binding(8) var<storage,read_write> flux:array<atomic<u32>>;
-fn cell(p:vec2u)->vec3f{
-    let i=3u*(p.y*u32(cfg.grid_width)+p.x);
-    return vec3f(f32(atomicLoad(&flux[i])),f32(atomicLoad(&flux[i+1u])),f32(atomicLoad(&flux[i+2u])))/65536.;
+fn floor_grid(p:vec2f)->vec2f{
+    return p*CELLS_PER_UNIT+cfg.grid_width*.5;
 }
-fn floor_flux(p:vec2f)->vec3f{
-    let xy=floor_grid(p)-.5;
-    let a=vec2u(xy);
-    let t=fract(xy);
-    return mix(mix(cell(a),cell(a+vec2u(1,0)),t.x),
-               mix(cell(a+vec2u(0,1)),cell(a+vec2u(1)),t.x),t.y);
+fn photon_record(path:u32)->u32{
+    let width=u32(cfg.grid_width);
+    return width*width+PHOTON_WORDS*path;
+}
+fn deposit(path:u32,p:vec2f,wi:vec3f,power:vec3f){
+    let grid=floor_grid(p);
+    if any(grid<vec2f(0.)) || any(grid>=vec2f(cfg.grid_width)){return;}
+    let cell=vec2u(grid);
+    let base=photon_record(path);
+    let prev=atomicExchange(&flux[cell.y*u32(cfg.grid_width)+cell.x],path+1u);
+    atomicStore(&flux[base],prev);
+    atomicStore(&flux[base+1u],bitcast<u32>(p.x));
+    atomicStore(&flux[base+2u],bitcast<u32>(p.y));
+    atomicStore(&flux[base+3u],bitcast<u32>(wi.x));
+    atomicStore(&flux[base+4u],bitcast<u32>(wi.z));
+    atomicStore(&flux[base+5u],bitcast<u32>(power.x));
+    atomicStore(&flux[base+6u],bitcast<u32>(power.y));
+    atomicStore(&flux[base+7u],bitcast<u32>(power.z));
+}
+fn photon_word(i:u32)->f32{return bitcast<f32>(atomicLoad(&flux[i]));}
+
+fn floor_radiance(p:vec2f,n:vec3f,view:vec3f,surface:vec4f)->vec3f{
+    // Progressive density estimation with radius proportional to N^(-1/6).
+    // The disk kernel 2(1-r²/R²)/(pi R²) integrates to one.
+    let radius=pow(cfg.sample_id+1.,-1./6.);
+    let inv_area=CELLS_PER_UNIT*CELLS_PER_UNIT/(radius*radius);
+    let width=u32(cfg.grid_width);
+    let grid=floor_grid(p);
+    let lo=vec2u(max(grid-radius,vec2f(0.)));
+    let hi=min(vec2u(grid+radius),vec2u(width-1u));
+    var result=vec3f(0.);
+    for(var y=lo.y;y<=hi.y;y++){
+        for(var x=lo.x;x<=hi.x;x++){
+            var link=atomicLoad(&flux[y*width+x]);
+            while link!=0u{
+                let base=photon_record(link-1u);
+                link=atomicLoad(&flux[base]);
+                let delta=vec2f(photon_word(base+1u),photon_word(base+2u))-p;
+                let kernel=1.-dot(delta,delta)*inv_area;
+                if kernel<=0.{continue;}
+                let t=vec2f(photon_word(base+3u),photon_word(base+4u));
+                let wi=vec3f(t.x,sqrt(max(0.,1.-dot(t,t))),t.y);
+                let power=vec3f(photon_word(base+5u),photon_word(base+6u),photon_word(base+7u));
+                result+=kernel*power*diffuse_response(surface,n,view,wi);
+            }
+        }
+    }
+    return result*(2.*INV_PI*INV_PI*inv_area);
 }
 
 @compute @workgroup_size(64)
 fn photons(@builtin(global_invocation_id) id:vec3u){
     seed=id.x+7919u+u32(cfg.sample_id)*1000003u;
-    var slot=id.x%u32(cfg.finishes.w);
+    let targets=u32(cfg.finishes.w);
+    var slot=id.x%targets;
     var target_id=2u+u32(cfg.count);
     var center=vec3f(.85,.365,.51);
     var radius=.365;
@@ -96,7 +135,9 @@ fn photons(@builtin(global_invocation_id) id:vec3u){
         power=lamp.power.rgb*(factor*6.283185*spread);
     }
     if all(power==vec3f(0.)){return;}
-    power*=f32(lights)*cfg.finishes.w*(CELLS_PER_UNIT*CELLS_PER_UNIT)/cfg.finishes.z;
+    // Round-robin targets can receive different path counts.
+    let paths=(u32(cfg.finishes.z)+targets-1u-id.x%targets)/targets;
+    power*=f32(lights)/f32(paths);
     var media:Media;
     initialize_media(&media,origin,ray);
     var first=true;
@@ -114,14 +155,7 @@ fn photons(@builtin(global_invocation_id) id:vec3u){
             first=false;
         }
         if object_id==1u && h.kind!=3u{
-            let grid=floor_grid(p.xz);
-            if any(grid<vec2f(0.)) || any(grid>=vec2f(cfg.grid_width)){return;}
-            let xy=vec2u(grid);
-            let j=3u*(xy.y*u32(cfg.grid_width)+xy.x);
-            let value=vec3u(min(power*65536.,vec3f(16777216.)));
-            atomicAdd(&flux[j],value.r);
-            atomicAdd(&flux[j+1u],value.g);
-            atomicAdd(&flux[j+2u],value.b);
+            deposit(id.x,p.xz,-ray,power);
             return;
         }
         if h.kind<2u{return;}

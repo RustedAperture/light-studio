@@ -8,15 +8,23 @@ use crate::scene::{Figure, Scene};
 use crate::shapes::Shape;
 use eframe::{egui, egui_wgpu::RenderState, wgpu::*};
 
-const CELLS_PER_UNIT: u32 = 128;
+const CELLS_PER_UNIT: u32 = 64;
+const PHOTON_COUNT: u32 = 131072;
+const PHOTON_WORDS: u64 = 8;
 
 fn grid_width(size: u32) -> u32 {
-    // One guard cell per edge for jittered bilinear reads.
+    // The kernel can reach one cell past the requested floor area.
     size * CELLS_PER_UNIT + 2
 }
 
 pub fn caustic_bytes(size: u32) -> u64 {
-    u64::from(grid_width(size)).pow(2) * 12
+    let heads = u64::from(grid_width(size)).pow(2);
+    let records = if size == 0 {
+        0
+    } else {
+        u64::from(PHOTON_COUNT) * PHOTON_WORDS
+    };
+    (heads + records) * 4
 }
 
 struct Pipelines {
@@ -32,7 +40,7 @@ impl Pipelines {
             include_str!("mesh.wgsl")
         };
         format!(
-            "{}\nconst CELLS_PER_UNIT:f32={CELLS_PER_UNIT}.;\n{}\n{}\n{}",
+            "{}\nconst CELLS_PER_UNIT:f32={CELLS_PER_UNIT}.;\nconst PHOTON_WORDS:u32={PHOTON_WORDS}u;\n{}\n{}\n{}",
             mesh,
             concat!(
                 include_str!("triangle_traversal.wgsl"),
@@ -768,7 +776,11 @@ impl Renderer {
         if s.is_floor_finite {
             data[FLOOR_BOUNDS..FLOOR_BOUNDS + 2].copy_from_slice(&(s.floor_size * 0.5).to_array());
         }
-        let rays = if moving { 32768u32 } else { 131072 };
+        let rays = if moving {
+            PHOTON_COUNT / 4
+        } else {
+            PHOTON_COUNT
+        };
         if size_units > 0 {
             data[35] = grid_width(size_units) as f32;
             data[42] = rays as f32;
@@ -787,7 +799,12 @@ impl Renderer {
             .write_buffer(&self.params, 0, bytemuck::cast_slice(&data));
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
         if data[42] > 0. {
-            enc.clear_buffer(&self.flux, 0, None);
+            // Each path writes its own record. Clearing the heads makes old records unreachable.
+            enc.clear_buffer(
+                &self.flux,
+                0,
+                Some(u64::from(grid_width(size_units)).pow(2) * 4),
+            );
             let mut pass = enc.begin_compute_pass(&Default::default());
             pass.set_pipeline(&self.pipelines.caustics);
             pass.set_bind_group(0, self.photon_group.as_ref().unwrap(), &[]);
