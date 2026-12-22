@@ -16,7 +16,7 @@ struct Settings {
     sun:vec4f, sun_direction:vec3f, sky_turn:f32, sky:vec3f, grid_width:f32,
     floor_surface:vec4f, finishes:vec4f,
     lamps:array<Lamp,8>, figures:array<Figure,8>,
-    figure_layers:array<Layers,8>, floor_layer:Layers, floor_half:vec2f, photon_radius:f32,
+    figure_layers:array<Layers,8>, floor_layer:Layers, floor_half:vec2f, photon_radius:f32, reuse:f32,
 }
 @group(0) @binding(0) var<uniform> cfg: Settings;
 @group(0) @binding(1) var output: texture_storage_2d<rgba8unorm,write>;
@@ -834,7 +834,41 @@ fn main(@builtin(global_invocation_id) id:vec3u){
     let shift=uv.x*cfg.right.xyz-uv.y*cfg.up.xyz;
     let ray=normalize(cfg.forward.xyz+(1.-cfg.camera.w)*shift);
     let backdrop=normalize(cfg.forward.xyz+shift/cfg.backdrop_scale);
-    var c=radiance(cfg.camera.xyz+cfg.camera.w*shift,ray,backdrop);
+    let origin=cfg.camera.xyz+cfg.camera.w*shift;
+    var c=vec3f(0.);
+    let pass_id=u32(cfg.sample_id);
+    let candidates=select(1u,3u,cfg.reuse>0. && pass_id%8u!=0u);
+    var reservoir=PathReservoir(0u,0.,0.);
+    var choice=path_hash(index^path_hash(pass_id+8427u));
+    for(var k=0u;k<candidates;k++){
+        var key=path_hash(index+pass_id*size.x*size.y);
+        var correction=1.;
+        if k>0u{
+            // Sample both neighbours from the completed pass. Replaying the
+            // same pixel every pass correlates successive history estimates.
+            let offset=1u+(path_hash(index^pass_id)%3u);
+            let axis=select(vec2u(offset,0),vec2u(0,offset),k==2u);
+            let source=select(id.xy,id.xy^axis,(id.xy^axis)<size);
+            let old=textureLoad(old_paths,source,0);
+            key=old.x;
+            correction=bitcast<f32>(old.y);
+        }
+        if cfg.reuse>0.{
+            seed=key;
+            first_dimension=primary.z;
+            is_sky_sampled=false;
+            receiver=false;
+        }
+        let contribution=radiance(origin,ray,backdrop);
+        if cfg.reuse==0.{c=contribution;break;}
+        let share=1./f32(candidates);
+        c+=contribution*(correction*share);
+        choice=path_hash(choice+1u);
+        update_path(&reservoir,key,contribution,correction*share,f32(choice>>8u)/16777216.);
+    }
+    if cfg.reuse>0.{
+        textureStore(new_paths,id.xy,vec4u(reservoir.key,bitcast<u32>(reservoir.total/reservoir.score),0u,0u));
+    }
     // A single non-finite path must never contaminate later samples.
     var previous=vec4f(0.);
     if cfg.sample_id>0.{previous=history[index];}

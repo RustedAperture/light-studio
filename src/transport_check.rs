@@ -1261,3 +1261,94 @@ fn check_lamp_occlusion(r: &mut Renderer, mut s: Scene) -> Result<()> {
     }
     Ok(())
 }
+
+pub fn reuse(r: &mut Renderer) -> Result<()> {
+    use crate::renderer::Reuse;
+    let dir = std::path::Path::new("references").join(if r.is_hardware_enabled() {
+        "ray-query"
+    } else {
+        "compute"
+    });
+    std::fs::create_dir_all(&dir)?;
+    let mut s = Scene {
+        is_figure_visible: false,
+        depth: 2,
+        samples: 8,
+        caustic_size: 0,
+        ..Default::default()
+    };
+    s.lighting.sky.is_enabled = false;
+    s.lighting.sun.is_enabled = false;
+    s.lighting.lamps = vec![Lamp::area()];
+    s.lighting.lamps[0].source.intensity = 24.;
+    s.lighting.lamps[0].position = vec3(-1.4, 2.6, 2.1);
+    s.lighting.lamps[0].target = vec3(0., 0.6, 1.);
+    let mut wall = Shape::new(Kind::Plane, 0);
+    wall.size = vec3(8., 6., 0.);
+    wall.center = vec3(0., 1.14, 0.);
+    wall.material = Material {
+        roughness: 0.,
+        specular: 0.,
+        ..Material::new([0.68; 3])
+    };
+    let mut ball = Shape::new(Kind::Sphere, 1);
+    ball.size = Vec3::splat(1.4);
+    ball.center = vec3(-0.58, 0.7, 1.);
+    ball.material = Material {
+        roughness: 0.42,
+        ..Material::new([0.65, 0.10, 0.025])
+    };
+    let mut small = ball.clone();
+    small.center = vec3(0.6, 0.48, 1.45);
+    small.size = Vec3::splat(0.96);
+    small.material.color = [0.09, 0.36, 0.65];
+    for name in ["bounce", "caustic"] {
+        let mut shapes = vec![wall.clone(), ball.clone(), small.clone()];
+        if name == "caustic" {
+            shapes.pop();
+            shapes[1].center = vec3(-0.42, 1.14, 0.76);
+            shapes[1].size = Vec3::splat(0.94);
+            shapes[1].material = Material {
+                roughness: 0.42,
+                translucency: 1.,
+                ior: 1.5,
+                ..Material::new([0.2, 0.78, 1.])
+            };
+            s.lighting.lamps.clear();
+            s.lighting.sun.is_enabled = true;
+            s.lighting.sun.intensity = 3.;
+            s.lighting.azimuth = -40.;
+            s.lighting.elevation = 12.;
+            s.lighting.softness = 0.53;
+            s.depth = 0;
+        }
+        for (mode, label) in [(Reuse::Off, "base"), (Reuse::Path, "pt")] {
+            r.set_reuse(mode);
+            let mut frames = Vec::new();
+            for samples in [1, 8, 128] {
+                s.samples = samples;
+                let t = std::time::Instant::now();
+                let pixels = render(r, &s, &shapes, [320, 192])?;
+                let elapsed = t.elapsed();
+                let mean =
+                    pixels.iter().map(|p| f64::from(p[1])).sum::<f64>() / pixels.len() as f64;
+                println!("{label} {name} {samples} spp green={mean:.6} elapsed={elapsed:?}");
+                if samples != 1 {
+                    std::fs::rename(
+                        r.export()?,
+                        dir.join(format!("{label}-{name}-{samples}.png")),
+                    )?;
+                    frames.push(pixels);
+                }
+            }
+            let mse = frames[0]
+                .iter()
+                .zip(&frames[1])
+                .map(|(a, b)| f64::from(a[1] - b[1]).powi(2))
+                .sum::<f64>()
+                / frames[0].len() as f64;
+            println!("{label} {name} 8 spp green RMSE {:.6}", mse.sqrt());
+        }
+    }
+    Ok(())
+}

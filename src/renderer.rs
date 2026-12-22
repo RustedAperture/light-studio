@@ -65,7 +65,9 @@ impl Pipelines {
                 include_str!("triangle_traversal.wgsl"),
                 include_str!("transport.wgsl"),
                 "\n",
-                include_str!("emission.wgsl")
+                include_str!("emission.wgsl"),
+                "\n",
+                include_str!("reuse.wgsl")
             ),
             include_str!("study.wgsl"),
             include_str!("photons.wgsl")
@@ -94,7 +96,14 @@ impl Pipelines {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Reuse {
+    Off,
+    Path,
+    Bidirectional,
+}
 pub struct Renderer {
+    reuse: Reuse,
     pub gpu: RenderState,
     albedo: crate::albedo::Albedo,
     mapping: crate::display::Mapping,
@@ -120,7 +129,7 @@ pub struct Renderer {
     uploaded: Vec<Shape>,
     pub rigs: std::collections::HashMap<Figure, crate::rig::Rig>,
     pub models: Vec<(String, Figure)>,
-    output: Option<(BindGroup, egui::TextureId, [u32; 2], Texture)>,
+    output: Option<([BindGroup; 2], egui::TextureId, [u32; 2], Texture)>,
     last: Option<(Scene, bool)>,
     pub samples: u32,
 }
@@ -154,6 +163,7 @@ impl Renderer {
         );
         Self {
             shapes,
+            reuse: Reuse::Off,
             uploaded: Vec::new(),
             albedo: crate::albedo::Albedo::new(d, &gpu.queue, Pipelines::source(false)),
             mapping: crate::display::Mapping::new(d),
@@ -238,6 +248,12 @@ impl Renderer {
             .get_or_insert_with(|| Pipelines::new(&self.gpu.device, is_enabled));
         std::mem::swap(&mut self.pipelines, other);
         self.reset_rendering();
+    }
+    pub fn set_reuse(&mut self, mode: Reuse) {
+        if mode != self.reuse {
+            self.reuse = mode;
+            self.reset_rendering();
+        }
     }
     fn reset_rendering(&mut self) {
         // Both passes change their bindings. Poses may also have changed
@@ -345,10 +361,43 @@ impl Renderer {
             resource: self.emitters.as_entire_binding(),
         });
         entries.extend(self.albedo.bindings());
-        let group = d.create_bind_group(&BindGroupDescriptor {
-            label: None,
-            layout: &self.pipelines.main.get_bind_group_layout(0),
-            entries: &entries,
+        let [rw, rh] = if self.reuse == Reuse::Off {
+            [1, 1]
+        } else {
+            [width, height]
+        };
+        let slots = [0, 1].map(|_| {
+            d.create_texture(&TextureDescriptor {
+                label: Some("Path seed and inverse selection weight"),
+                size: Extent3d {
+                    width: rw,
+                    height: rh,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::Rg32Uint,
+                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default())
+        });
+        let group = [0, 1].map(|i| {
+            let mut bindings = entries.clone();
+            bindings.push(BindGroupEntry {
+                binding: 14,
+                resource: BindingResource::TextureView(&slots[i]),
+            });
+            bindings.push(BindGroupEntry {
+                binding: 15,
+                resource: BindingResource::TextureView(&slots[1 - i]),
+            });
+            d.create_bind_group(&BindGroupDescriptor {
+                label: None,
+                layout: &self.pipelines.main.get_bind_group_layout(0),
+                entries: &bindings,
+            })
         });
         entries.retain(|e| e.binding != 1 && e.binding != 2 && e.binding != 10);
         self.photon_group = Some(d.create_bind_group(&BindGroupDescriptor {
@@ -794,6 +843,7 @@ impl Renderer {
         data[32..35]
             .copy_from_slice(&(lights.sky.emission() * lights.sky_stops.exp2() / scale).to_array());
         data[3] = f32::from(lights.is_backdrop_hidden);
+        data[FLOOR_BOUNDS + 3] = self.reuse as u32 as f32;
         data[36..40].copy_from_slice(&s.floor.record());
         data[40] = s.floor.kind();
         data[41] = s.floor.ior;
@@ -841,7 +891,7 @@ impl Renderer {
         {
             let mut pass = enc.begin_compute_pass(&Default::default());
             pass.set_pipeline(&self.pipelines.main);
-            pass.set_bind_group(0, group, &[]);
+            pass.set_bind_group(0, &group[self.samples as usize % 2], &[]);
             pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
         }
         self.mapping

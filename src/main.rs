@@ -112,6 +112,13 @@ fn main() -> eframe::Result {
                     "Vulkan ray queries unavailable. Start without --ray-query for compute.".into(),
                 );
             }
+            if args.iter().any(|a| a == "--restir-pt") {
+                r.set_reuse(renderer::Reuse::Path);
+            }
+            if args.iter().any(|a| a == "--reuse-check") {
+                transport_check::reuse(&mut r).map_err(|e| e.to_string())?;
+                std::process::exit(0);
+            }
             if args.iter().any(|a| a == "--transport-check") {
                 if is_benchmark {
                     for _ in 0..3 {
