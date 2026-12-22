@@ -1077,17 +1077,49 @@ fn check_tinted_coat(r: &mut Renderer, mut s: Scene, dir: &std::path::Path) -> R
         specular: 0.,
         ..Material::new([1.; 3])
     };
-    for degrees in [0_f32, 60.] {
+    let mut valid = true;
+    for (ior, degrees) in [
+        (1.5_f32, 0_f32),
+        (1., 60.),
+        (1.5, 60.),
+        (1.5, 85.),
+        (2., 85.),
+    ] {
+        wall.material.coat_ior = ior;
         s.lighting.azimuth = degrees;
         let p = render(r, &s, std::slice::from_ref(&wall), [128, 128])?[64 * 128 + 64];
-        let exponent = 0.5 * (1. + 1. / degrees.to_radians().cos());
-        println!("Coat {degrees} degrees {p:?}");
+        let internal = (degrees.to_radians().sin() / ior).asin();
+        let exponent = 0.5 * (1. + 1. / internal.cos());
+        println!("Coat {degrees} degrees IOR={ior} red/blue={}", p[0] / p[2]);
         if p[2] <= 0.
             || (p[0] / p[2] - 0.25_f32.powf(exponent)).abs() > 1e-4
             || (p[1] / p[2] - 0.5_f32.powf(exponent)).abs() > 1e-4
         {
-            return Err("Coat optical path mismatch".into());
+            valid = false;
         }
+    }
+    wall.material.coat_ior = 1.5;
+    let mut dark = s.clone();
+    dark.lighting.sun.is_enabled = false;
+    let mut panel = wall.clone();
+    panel.material.luminance = 1.;
+    panel.material.coat_colour = [0.25, 0., 1.];
+    let visible = render(r, &dark, std::slice::from_ref(&panel), [128, 128])?[64 * 128 + 64];
+    panel.center += vec3(0.2, 0., 1.);
+    panel.rotation.y = 180.;
+    panel.size = vec3(0.04, 0.04, 0.);
+    let mut receiver = wall.clone();
+    receiver.material.coat = 0.;
+    let reflected = render(r, &dark, &[receiver, panel], [128, 128])?[64 * 128 + 64];
+    println!("Coated emission visible={visible:?} reflected={reflected:?}");
+    valid &= (visible[0] - 0.5).abs() < 1e-5
+        && visible[1] == 0.
+        && (visible[2] - 1.).abs() < 1e-5
+        && reflected[2] > 0.
+        && reflected[1] == 0.
+        && (0.494..0.499).contains(&(reflected[0] / reflected[2]));
+    if !valid {
+        return Err("Coat optical path mismatch".into());
     }
     let mut black = wall.clone();
     black.material = Material {

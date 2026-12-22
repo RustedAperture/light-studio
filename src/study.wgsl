@@ -494,17 +494,28 @@ fn coated_roughness(m:Layers,rough:f32,ior:f32)->f32{
 
 // OpenPBR section 5.2. The tint is specified for a normal-incidence
 // round trip. Only the exterior side of a solid carries a coat.
-struct CoatPath {colour:vec3f, coverage:f32, length:f32, side:f32}
+struct CoatPath {optics:vec4f, coverage:f32, length:f32, side:f32}
+fn coat_crossing(mu:f32,ior:f32)->f32{
+    // OpenPBR eq. 85. Use the angle inside the coating for Beer attenuation.
+    let c=min(1.,abs(mu));
+    return .5*inverseSqrt(max(1e-10,1.-(1.-c*c)/(ior*ior)));
+}
+fn coated_emission(m:Layers,mu:f32)->vec3f{
+    // Emitter selection uses the unfiltered power. Only radiance traverses the coat.
+    if m.coat==0.{return m.emission.rgb;}
+    let tint=pow(m.coat_optics.rgb,vec3f(coat_crossing(mu,m.coat_optics.w)));
+    return m.emission.rgb*mix(vec3f(1.),tint,m.coat);
+}
 fn coat_path(m:Layers,mu:f32,is_exit:bool,is_sheet:bool)->CoatPath{
     let side=select(select(1.,-1.,is_exit),0.,is_sheet);
-    return CoatPath(m.coat_optics.rgb,m.coat,select(.5/max(abs(mu),1e-5),0.,is_exit),side);
+    return CoatPath(m.coat_optics,m.coat,select(coat_crossing(mu,m.coat_optics.w),0.,is_exit),side);
 }
 fn coat_filter(path:CoatPath,mu:f32)->vec3f{
-    if path.coverage==0. || all(path.colour==vec3f(1.)){return vec3f(1.);}
+    if path.coverage==0. || all(path.optics.rgb==vec3f(1.)){return vec3f(1.);}
     var distance=path.length;
-    if path.side*mu>=0.{distance+=.5/max(abs(mu),1e-5);}
+    if path.side*mu>=0.{distance+=coat_crossing(mu,path.optics.w);}
     if distance==0.{return vec3f(1.);}
-    return mix(vec3f(1.),pow(path.colour,vec3f(distance)),path.coverage);
+    return mix(vec3f(1.),pow(path.optics.rgb,vec3f(distance)),path.coverage);
 }
 
 fn coat_fraction(m:Layers,cosine:f32,ior:f32)->f32{
@@ -603,7 +614,7 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
         if (id!=1u || cfg.floor_half.x>0.) && any(emission.rgb>vec3f(0.)) && (entering || emission.w>0.){
             var balance=1.;
             if previous_pdf>0.{balance=mis(previous_pdf,surface_pdf(emission,h.t,abs(dot(face,ray))));}
-            light+=weight*emission.rgb*balance;
+            light+=weight*coated_emission(layer,dot(face,ray))*balance;
         }
         let diffuse_roughness=h.surface.w;
         h.surface.w=coated_roughness(layer,h.surface.w,layer.coat_optics.w);
