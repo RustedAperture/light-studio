@@ -17,7 +17,8 @@ mod renderer;
 mod rig;
 mod scene;
 mod shapes;
-use eframe::egui::{self, Color32, RichText, vec2};
+mod workspace;
+use eframe::egui::{self, Color32, vec2};
 use renderer::Renderer;
 use scene::{Mannequin, Scene};
 const GOLD: Color32 = Color32::from_rgb(255, 191, 104);
@@ -26,6 +27,7 @@ enum Tab {
     Stage,
     Lighting,
     Materials,
+    Camera,
 }
 
 #[derive(Default)]
@@ -72,6 +74,7 @@ struct App {
     history: history::History,
     is_placing: bool,
     tab: Tab,
+    windows: workspace::Windows,
     files: project_ui::Files,
     r: Renderer,
     s: Scene,
@@ -100,6 +103,12 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             cc.egui_ctx.set_theme(egui::Theme::Dark);
+            cc.egui_ctx.global_style_mut(|style| {
+                style.visuals.selection.bg_fill = Color32::from_rgb(96, 71, 45);
+                style.visuals.selection.stroke.color = GOLD;
+                style.visuals.widgets.noninteractive.fg_stroke.color =
+                    Color32::from_rgb(211, 208, 207);
+            });
             cc.egui_ctx.set_zoom_factor(1.18);
             let gpu = cc.wgpu_render_state.clone().unwrap();
             let mut r = Renderer::new(gpu, is_hardware_preferred);
@@ -154,6 +163,7 @@ fn main() -> eframe::Result {
                 history: Default::default(),
                 is_placing: false,
                 tab: Tab::Stage,
+                windows: Default::default(),
                 files: Default::default(),
                 nav: Default::default(),
                 export_message: String::new(),
@@ -177,22 +187,16 @@ fn main() -> eframe::Result {
     )
 }
 impl App {
-    fn controls(&mut self, ui: &mut egui::Ui) {
-        ui.spacing_mut().item_spacing = vec2(9., 12.);
-        ui.spacing_mut().slider_width = 130.;
-        ui.add_space(8.);
-        ui.label(RichText::new("LIGHT  STUDY").size(21.).strong().color(GOLD));
-        self.project_controls(ui);
-        self.history_buttons(ui);
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 5.;
-            ui.selectable_value(&mut self.tab, Tab::Stage, "Stage");
-            ui.selectable_value(&mut self.tab, Tab::Lighting, "Lighting");
-            ui.selectable_value(&mut self.tab, Tab::Materials, "Materials");
-        });
-        ui.separator();
+    fn adjustments(&mut self, ui: &mut egui::Ui) {
         match self.tab {
+            Tab::Camera => {
+                let selection = self.orbit_selection();
+                self.nav.controls(ui, &mut self.s.camera, selection);
+                ui.separator();
+                ui.checkbox(&mut self.s.is_greyscale, "Greyscale");
+                ui.checkbox(&mut self.nav.is_clean, "Hide guides");
+                return;
+            }
             Tab::Stage => self.stage(ui),
             Tab::Lighting => self.lights.controls(
                 ui,
@@ -200,9 +204,6 @@ impl App {
                 self.editors.each_ref().map(editor::Editor::shapes),
             ),
             Tab::Materials => {
-                if self.s.is_figure_visible {
-                    self.select_figure(ui);
-                }
                 let f = &mut self.s.figures[self.selected];
                 self.editors[self.s.is_study as usize].materials(
                     ui,
@@ -221,11 +222,11 @@ impl App {
         {
             self.plane_image_controls(ui);
         }
+    }
+    fn project_window(&mut self, ui: &mut egui::Ui) {
+        self.project_controls(ui);
+        self.history_buttons(ui);
         ui.separator();
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut self.s.is_greyscale, "Greyscale");
-            ui.checkbox(&mut self.nav.is_clean, "Hide guides");
-        });
         if ui
             .add_enabled(
                 self.r.samples == self.s.samples,
@@ -312,11 +313,7 @@ impl App {
         glam::Vec3::Y
     }
 
-    fn stage(&mut self, ui: &mut egui::Ui) {
-        let selection = self.orbit_selection();
-        self.nav.controls(ui, &mut self.s.camera, selection);
-        ui.separator();
-        ui.strong("Scene");
+    fn scene_list(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.s.is_study, false, " Studio ");
             ui.selectable_value(&mut self.s.is_study, true, " Colour study ");
@@ -339,7 +336,15 @@ impl App {
                 ui.small("Centred at the origin. Ground collision stays at Y = 0.");
             });
         }
-        self.figure_controls(ui);
+        self.editors[self.s.is_study as usize].object_list(ui);
+    }
+    fn stage(&mut self, ui: &mut egui::Ui) {
+        if self.editors[self.s.is_study as usize]
+            .selected_center()
+            .is_none()
+        {
+            self.figure_controls(ui);
+        }
         if let Some(index) = self.editors[self.s.is_study as usize].controls(ui) {
             self.s.lighting.target_removed(lighting::AimTarget::Shape {
                 is_study: self.s.is_study,
@@ -382,26 +387,7 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
-        egui::Panel::left("tools")
-            .exact_size(254.)
-            .resizable(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(Color32::from_rgb(26, 29, 35))
-                    .inner_margin(egui::Margin {
-                        right: 6,
-                        ..egui::Margin::same(20)
-                    }),
-            )
-            .show_inside(ui, |ui| {
-                // Reserve the floating scrollbar's hit area outside the slider tracks.
-                egui::ScrollArea::vertical()
-                    .content_margin(egui::Margin {
-                        right: 14,
-                        ..Default::default()
-                    })
-                    .show(ui, |ui| self.controls(ui));
-            });
+        self.workspace(&ctx);
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show_inside(ui, |ui| {
@@ -429,7 +415,7 @@ impl eframe::App for App {
                     let is_visible =
                         self.s.is_figure_visible && f.is_visible && self.tab == Tab::Stage;
                     let rig = self.r.rig_for(&f.model);
-                    if is_visible && self.is_placing {
+                    if is_visible && self.is_placing && editor.selected_center().is_none() {
                         let (anchor, bottom) = rig.map_or((glam::Vec3::Y, 0.), |r| {
                             let bottom = r.posed_records(f.pose())[0][1];
                             (r.position(0), bottom)

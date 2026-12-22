@@ -175,19 +175,7 @@ impl LightEditor {
         self.orbit = Some(orbit);
     }
 
-    pub fn controls(
-        &mut self,
-        ui: &mut Ui,
-        scene: &mut crate::scene::Scene,
-        stages: [&[crate::shapes::Shape]; 2],
-    ) {
-        let lights = &mut scene.lighting;
-        ui.spacing_mut().item_spacing = vec2(6., 7.);
-        ui.spacing_mut().slider_width = 79.;
-        slider(ui, "AO intensity", &mut lights.ao_intensity, 0.0..=4.0, "");
-        ui.small("Adds contact shading to ambient light.");
-        ui.separator();
-        ui.strong("Lights");
+    pub fn list(&mut self, ui: &mut Ui, lights: &mut Lighting) {
         ui.horizontal(|ui| {
             ui.add_enabled_ui(lights.lamps.len() < MAX_LAMPS, |ui| {
                 if ui.button("+ Spot").clicked() {
@@ -222,7 +210,20 @@ impl LightEditor {
             );
         }
         self.select(selected);
+    }
+    pub fn controls(
+        &mut self,
+        ui: &mut Ui,
+        scene: &mut crate::scene::Scene,
+        stages: [&[crate::shapes::Shape]; 2],
+    ) {
+        let lights = &mut scene.lighting;
+        ui.spacing_mut().item_spacing = vec2(6., 7.);
+        ui.spacing_mut().slider_width = 79.;
+        slider(ui, "AO intensity", &mut lights.ao_intensity, 0.0..=4.0, "");
+        ui.small("Adds contact shading to ambient light.");
         ui.separator();
+
         if !self.error.is_empty() {
             ui.colored_label(GOLD, &self.error);
         }

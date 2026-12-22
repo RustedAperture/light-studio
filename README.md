@@ -7,6 +7,13 @@ A desktop lighting reference for 2D artists. Pose a mannequin and study how the 
 - [ ] Open **Lighting** to aim a light, soften its shadows or add a stencil.
 - [ ] Open **Materials** to edit colour, roughness, reflective finishes and glass.
 
+## Floating workspaces
+
+- Use the upper-left icons to switch between **Environment**, **Lighting**, **Materials** and **Camera**.
+- Select on the left and adjust on the right. Drag either title bar to move its window.
+- Click the active workspace icon to reopen closed windows. Use **↺** to reset their positions.
+- Open **File** for project actions, undo, rendering settings and PNG export.
+
 ## Save and reopen projects
 
 - **Save** (Ctrl+S) writes a single `.lightstudy` file. Use **Save as** (Ctrl+Shift+S) to keep a separate version.
@@ -17,17 +24,17 @@ Projects preserve both stages, surface materials, mannequin poses and limits, li
 
 BodyChan and BodyKun travel with the project, including both meshes and their credits. Version 5 projects also embed plane images, imported panoramas and the sample target. Projects have a 64 MiB limit. A failed load keeps the current scene intact.
 
-## Stage objects
+## Environment objects
 
 - Use **+ Block**, **+ Sphere**, **+ Cylinder** or **+ Plane**. Clear **Mannequins** for a still life.
 - Click a shape or use the object list. Drag its surface to move across the view. Drag the red X, green Y or blue Z arrowhead for one axis. The blue arrow controls world depth.
 - Drag or type the position and size values. The coloured axis labels show which dimensions change together. A sphere shares one diameter across X, Y and Z. A cylinder shares X and Z, with Y for height. Resizing keeps the base at its current height. **Floor** places the object on the ground. Check **Ignore ground collision** to lower a shape through the floor. This is also available under **Move mannequin**. The floor stays visible.
 - Use the swatch to edit colour or tint. **Deselect** hides the arrows.
 - **Undo** (Ctrl+Z) and **Redo** (Ctrl+Shift+Z or Ctrl+Y) cover objects, figures, poses, materials, lights, masks, bounce settings and saved view edits. Each drag takes one step. History keeps the last 100 edits. Flying and recalling views stay out of history.
-- Check **Stage → Limit floor size** to adjust **Width X** and **Depth Z** from 0.1 to 100 scene units. The floor stays centred at the origin. Rays outside the rectangle see the backdrop. Ground collision still uses Y = 0. Uncheck the box to restore the infinite floor without losing its dimensions.
+- Check **Scene → Limit floor size** to adjust **Width X** and **Depth Z** from 0.1 to 100 scene units. The floor stays centred at the origin. Rays outside the rectangle see the backdrop. Ground collision still uses Y = 0. Uncheck the box to restore the infinite floor without losing its dimensions.
 - Studio and Colour study have separate objects. They share the figures, lights, floor and history.
 - Planes are two-sided rectangles with no thickness. Set width and height, then drag or type the X, Y and Z rotations in degrees. The other shapes stay aligned with the world axes.
-- Select a plane and choose **Import PNG / JPEG / HDR / EXR** or drop an image on the window in Stage or Materials. Import fits the aspect ratio and sets the base colour to white. The picture receives light and casts shadows, including PNG cutouts. Adjust its colour using the swatch. Use **Remove image** to clear it. HDR and EXR planes can use any aspect ratio. Their linear RGB values are stored in RGBE, without normalising exposure. The image acts as a surface texture with no emission. EXR alpha is ignored.
+- Select a plane and choose **Import PNG / JPEG / HDR / EXR** or drop an image on the window in Environment or Materials. Import fits the aspect ratio and sets the base colour to white. The picture receives light and casts shadows, including PNG cutouts. Adjust its colour using the swatch. Use **Remove image** to clear it. HDR and EXR planes can use any aspect ratio. Their linear RGB values are stored in RGBE, without normalising exposure. The image acts as a surface texture with no emission. EXR alpha is ignored.
 - Plane images keep up to 2,048 pixels on the longest side, with a combined 32 MiB budget for decoded RGBA pixels across both stages.
 
 ## Materials
@@ -44,14 +51,14 @@ BodyChan and BodyKun travel with the project, including both meshes and their cr
 - A bright local source behind a scattering material can show through as a soft, tinted glow. This approximation uses the distance to the back face and fades with thickness. Use a nonzero source radius and increase scattering depth for stronger backlighting.
 - Backlight a plane for thin translucent fabric. Light spreads sideways and reaches the camera from either face. The floor spreads light on its top face only.
 - **Clear coat** adds a neutral glossy layer. Raising **Coat roughness** softens its highlights and blurs both reflections and transmitted light underneath. With coat strength at zero, only base roughness applies. For polished latex, start with a dark saturated base, roughness 0.88, specular strength 1, coat strength 1, coat roughness 0.12 and reflectivity and translucency 0. Try large softboxes. This approximation follows the layered dielectric approach in [OpenPBR](https://help.maxon.net/r3d/houdini/en-us/Content/html/Material%2BOpenPBR.html).
-- **Reflective + glass** on Stage adds the demo props. Reflections and refraction work at zero diffuse bounces.
+- **Reflective + glass** in Environment adds the demo props. Reflections and refraction work at zero diffuse bounces.
 
 Older projects load with their active base colour or optical tint and roughness. Mirror and Reflective migrate to full reflectivity, Glass to full translucency. Projects using the retired Female and Male rigs are unsupported.
 
 ## Lighting
 
 - Start with **Sun**, **Sky** and **Spot 1**. Click a light’s name to edit intensity and colour temperature (2,000–12,000 K). The checkbox switches it off and keeps its settings. Pick **RGB** or click the swatch to use a custom light colour. **Temperature** returns to the Kelvin setting.
-- Under **Sky**, choose **Desert** for the included panorama, **Studio** for the plain backdrop or **Import HDR / EXR** for a 2∶1 equirectangular image. Drop an HDR or EXR on the Lighting tab to change the sky. In Stage or Materials a selected plane gets the image instead. Rotate the environment to align landmarks and reflections.
+- Under **Sky**, choose **Desert** for the included panorama, **Studio** for the plain backdrop or **Import HDR / EXR** for a 2∶1 equirectangular image. Drop an HDR or EXR on the Lighting tab to change the sky. In Environment or Materials a selected plane gets the image instead. Rotate the environment to align landmarks and reflections.
 - **Sky → Backdrop scale** changes the apparent size of the panorama from 0.25× to 3×. Try 0.6× when a room looks too large. The camera, scene, illumination and reflection directions stay fixed. This changes the framing of the background image, so reflected features may no longer line up with it.
 - **AO intensity** adds contact shading where nearby surfaces block ambient and bounced light. Zero preserves normal ray-traced occlusion. Try 1–2 around feet or folds. For a stronger gradient on an isolated curved surface, lower Sky intensity and add a light to one side.
 - The skybox provides background, reflections and directional fill. The app normalises the panorama’s average brightness and stores up to 2,048 × 1,024 pixels in RGBE. Use Sky intensity to adjust brightness. The direct Sun is independent.
@@ -72,8 +79,8 @@ Intensity uses relative units. Colour temperature approximates blackbody colour.
 
 ## Frame a reference
 
-- Left-drag empty space to orbit the selected object. With no primitive selected, the camera orbits the active visible mannequin or a default point one unit above the origin. Dragging a primitive in Stage still moves it.
-- Choose **Stage → Orbit → Point** to place a pivot. Drag its gold crosshair or edit X, Y and Z. **Aim** centres the target. Orbit preserves the framing and distance in both projections. Saved views and projects remember custom points.
+- Left-drag empty space to orbit the selected object. With no primitive selected, the camera orbits the active visible mannequin or a default point one unit above the origin. Dragging a primitive in Environment still moves it.
+- Choose **Camera → Orbit → Point** to place a pivot. Drag its gold crosshair or edit X, Y and Z. **Aim** centres the target. Orbit preserves the framing and distance in both projections. Saved views and projects remember custom points.
 - Point inside the viewport. Hold right-click to look and release it to edit. **WASD** follows your horizontal heading. **Space** rises and **Ctrl** descends. You can fly through objects.
 - Adjust **Fly speed** for fine positioning or faster travel. Scroll over the viewport to change perspective field of view or orthographic height.
 - **Home** restores the initial view. **Lock** prevents flight and reframing while you edit the scene.
@@ -103,7 +110,7 @@ Scroll down to **Rendering** in any tab and toggle **Hardware ray tracing**. Swi
 
 Hardware ray tracing uses experimental Vulkan ray queries for mannequin triangles. The other shapes use the same analytic intersections in both modes. The toggle is disabled if the current GPU or driver lacks support. The full-screen benchmark exits automatically.
 
-New scenes start with BodyChan in a T-pose. Choose BodyKun in **Stage** or launch with `--model bodykun`. Add `--t-pose` to the capture command for the initial pose.
+New scenes start with BodyChan in a T-pose. Choose BodyKun in **Environment** or launch with `--model bodykun`. Add `--t-pose` to the capture command for the initial pose.
 
 Capture mode opens the posed study with optics enabled, saves the window at the selected sample count and exits. Add `--mask path.png` to include a mask. Black blocks light and white transmits it. Masks are resampled to 256 × 256 using luminance.
 
@@ -119,10 +126,10 @@ Each size preserves 128 grid cells per unit. Doubling the side length from 12 to
 
 BodyChan and BodyKun are built into the app. Each figure keeps its own pose, joint limits and material. The benchmark uses BodyKun in its default T-pose.
 
-- In **Stage**, click **+ Add** beside **Mannequins**. Up to eight figures can share a scene, depending on GPU storage. You can use the same model more than once.
+- In **Environment**, click **+ Add** beside **Mannequins**. Up to eight figures can share a scene, depending on GPU storage. You can use the same model more than once.
 - Use the numbered list to select a figure. **Visible** hides one figure and **Remove** deletes it. Clear **Mannequins** to hide the whole group.
 - Drag **Scale** or enter **Standing height** in scene units. The height refers to the standing model, so sitting down keeps its proportions.
-- Enable **Move mannequin** in Stage to drag the white centre or an axis tip. You can also enter X, Y and Z offsets, drop the figure to the floor or reset its position. The placement stays the same when switching models or poses.
+- Enable **Move mannequin** in Environment to drag the white centre or an axis tip. You can also enter X, Y and Z offsets, drop the figure to the floor or reset its position. The placement stays the same when switching models or poses.
 
 ### Optional CGTrader mannequins
 

@@ -60,9 +60,9 @@ impl Editor {
         self.objects.items.push(shape);
         self.objects.selected = Some(i);
     }
-    pub fn materials(&mut self, ui: &mut Ui, floor: &mut Material, figure: Option<&mut Material>) {
+    pub fn surfaces(&mut self, ui: &mut Ui, floor: &Material, figure: Option<&Material>) {
         ui.spacing_mut().item_spacing = vec2(6., 8.);
-        ui.strong("Surfaces");
+
         let mut row = |name: &str, mat: Material, selected: bool| {
             let [r, g, b, _] = mat.record();
             ui.horizontal(|ui| {
@@ -75,7 +75,7 @@ impl Editor {
             })
             .inner
         };
-        if let Some(mat) = figure.as_deref() {
+        if let Some(mat) = figure {
             if row(
                 "Mannequin",
                 *mat,
@@ -104,7 +104,8 @@ impl Editor {
                 self.objects.selected = Some(i);
             }
         }
-        ui.separator();
+    }
+    pub fn materials(&mut self, ui: &mut Ui, floor: &mut Material, figure: Option<&mut Material>) {
         if let Some(i) = self.objects.selected {
             self.objects.items[i]
                 .material
@@ -128,8 +129,7 @@ impl Editor {
         }
     }
 
-    pub fn controls(&mut self, ui: &mut Ui) -> Option<usize> {
-        let mut deleted = None;
+    pub fn object_list(&mut self, ui: &mut Ui) {
         ui.separator();
         ui.strong("Objects");
         ui.horizontal_wrapped(|ui| {
@@ -139,23 +139,17 @@ impl Editor {
                 }
             }
         });
-        if !self.objects.items.is_empty() {
-            let label = |i: usize| format!("{:?} {}", self.objects.items[i].kind, i + 1);
-            egui::ComboBox::from_id_salt("object")
-                .width(203.)
-                .selected_text(
-                    self.objects
-                        .selected
-                        .map(label)
-                        .unwrap_or("Select an object".into()),
-                )
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.objects.selected, None, "Clear selection");
-                    for i in 0..self.objects.items.len() {
-                        ui.selectable_value(&mut self.objects.selected, Some(i), label(i));
-                    }
-                });
+        ui.selectable_value(&mut self.objects.selected, None, "Mannequins");
+        for (i, item) in self.objects.items.iter().enumerate() {
+            ui.selectable_value(
+                &mut self.objects.selected,
+                Some(i),
+                format!("{:?} {}", item.kind, i + 1),
+            );
         }
+    }
+    pub fn controls(&mut self, ui: &mut Ui) -> Option<usize> {
+        let mut deleted = None;
         if let Some(i) = self.objects.selected {
             let s = &mut self.objects.items[i];
             ui.scope(|ui| {
