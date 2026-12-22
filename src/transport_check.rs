@@ -1067,6 +1067,15 @@ fn check_subsurface(r: &mut Renderer, mut s: Scene, dir: &std::path::Path) -> Re
         tile.size = vec3(1.1, 1.65, [0.01, 0.1, 0.4][i]);
         objects.push(tile);
     }
+    // A dense scattering view exercises both the queue and its inline overflow path.
+    let mut preview = s.clone();
+    preview.samples = 1;
+    let size = [517, 323];
+    let reference = render(r, &preview, &objects, size)?;
+    r.render(&preview, &objects, size.map(|v| 2 * v), true);
+    if r.read_linear()? != reference {
+        return Err("Moving and stationary subsurface samples differ".into());
+    }
     render(r, &s, &objects, [384, 216])?;
     std::fs::rename(r.export()?, dir.join("scattering.png"))?;
     let mut previous = 1.;

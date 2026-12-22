@@ -666,6 +666,22 @@ fn ambient_shading(p:vec3f,n:vec3f)->f32{
     return exp(-cfg.ao*opacity*(1.-smoothstep(0.,.4,blocker.t)));
 }
 
+// Resume at the hit, before lobe selection. Replaying that choice requires
+// the random state after intersection, including any alpha-tested planes.
+struct Walk {
+    pixel:u32, rng:u32, dimension:f32, id:u32,
+    surface:Hit, normal:vec3f, step:u32,
+    origin:vec3f, diffuse:f32, ray:vec3f, previous_pdf:f32,
+    light:vec3f, sky_pdf:f32, weight:vec3f, lamp_pdf:f32,
+    flags:u32, count:u32, ids:array<u32,MAX_STEPS>, current:vec4f,
+}
+var<private> walk:Walk;
+var<private> is_resuming:bool;
+var<private> is_pending:bool;
+var<private> primary_id:u32;
+var<private> path_step:u32;
+var<private> scatter_steps:u32;
+
 fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
     var origin=start;var ray=dir;
     var light=vec3f(0);var weight=vec3f(1);
@@ -676,9 +692,31 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
     var is_floor_path=false;
     var is_photon_path=false;
     var media:Media;
-    initialize_media(&media,start,dir);
-    for(var i=0u;i<MAX_STEPS;i++){
-        var h=trace(origin,ray);
+    var first=0u;
+    if QUEUED && is_resuming{
+        first=walk.step;
+        origin=walk.origin;ray=walk.ray;
+        light=walk.light;weight=walk.weight;
+        diffuse=walk.diffuse;previous_pdf=walk.previous_pdf;
+        sky_path_pdf=walk.sky_pdf;lamp_path_pdf=walk.lamp_pdf;
+        seed=walk.rng;first_dimension=walk.dimension;
+        is_floor_path=(walk.flags&1u)!=0u;
+        is_photon_path=(walk.flags&2u)!=0u;
+        is_sky_sampled=(walk.flags&4u)!=0u;
+        media.current=walk.current;media.count=walk.count;
+        for(var k=0u;k<media.count;k++){medium_ids[k][media_lane]=walk.ids[k];}
+    }else{initialize_media(&media,start,dir);}
+    for(var i=first;i<MAX_STEPS;i++){
+        var h:Hit;
+        if QUEUED && is_resuming && i==first{
+            h=walk.surface;face=walk.normal;object_id=walk.id;
+        }else{h=trace(origin,ray);}
+        if QUEUED {
+            if i==0u{primary_id=object_id;}
+            path_step=i;
+        }
+        let surface=h;let rng=seed;let dimension=first_dimension;
+        let incoming=weight;let accumulated=light;
         if diffuse==0. {
             let emitter=source_hit(origin,ray,h.t,i==0u,lamp_path_pdf);
             if emitter.w<h.t{
@@ -766,6 +804,19 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
                 if !in_floor(p.xz){break;}
                 weight*=profile.weight;
             }else if !sheet {
+                if QUEUED && !is_resuming {
+                    walk.pixel=sky_pixel;walk.step=i;walk.id=id;
+                    walk.surface=surface;walk.normal=face;
+                    walk.origin=origin;walk.ray=ray;
+                    walk.weight=incoming;walk.light=accumulated;
+                    walk.diffuse=diffuse;walk.previous_pdf=previous_pdf;
+                    walk.sky_pdf=sky_path_pdf;walk.lamp_pdf=lamp_path_pdf;
+                    walk.rng=rng;walk.dimension=dimension;
+                    walk.flags=select(0u,1u,is_floor_path)|select(0u,2u,is_photon_path)|select(0u,4u,is_sky_sampled);
+                    walk.current=media.current;walk.count=media.count;
+                    for(var k=0u;k<media.count;k++){walk.ids[k]=medium_ids[k][media_lane];}
+                    if enqueue(){is_pending=true;return vec3f(0.);}
+                }
                 var q=p;
                 let eta=media.current.w/max(1.,h.ior);
                 var inside=refract(ray,outward,eta);
@@ -773,6 +824,7 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
                 var collided=false;
                 var escaped=false;
                 for(var j=0;j<32;j++){
+                    if QUEUED{scatter_steps++;}
                     let distance=-log(1.-random())*depth;
                     let exit_distance=scatter_exit_distance(q,inside,distance);
                     if exit_distance<=distance {
@@ -904,9 +956,12 @@ var<workgroup> bins:array<atomic<u32>,64>;
 @compute @workgroup_size(ORDER_TILE,ORDER_TILE)
 fn order_pixels(@builtin(global_invocation_id) pos:vec3u,@builtin(workgroup_id) group:vec3u){
     let size=textureDimensions(order_out);
-    let base=group.xy*ORDER_TILE;
     let index=pos.y*size.x+pos.x;
-    let bucket=u32(primary_sample(index,0u).z*64.);
+    place_pixel(pos.xy,group.xy,size,u32(primary_sample(index,0u).z*64.));
+}
+fn place_pixel(pos:vec2u,group:vec2u,size:vec2u,bucket:u32){
+    let base=group*ORDER_TILE;
+    let index=pos.y*size.x+pos.x;
     var rank=atomicAdd(&bins[bucket],1u);
     workgroupBarrier();
     for(var i=0u;i<bucket;i++){rank+=atomicLoad(&bins[i]);}
@@ -924,7 +979,9 @@ fn main(@builtin(global_invocation_id) pos:vec3u,@builtin(local_invocation_index
     media_lane=idx;
     let size=textureDimensions(output);
     if any(pos.xy>=size){return;}
-    let index=textureLoad(pixel_order,pos.xy,0).x;
+    camera_pixel(textureLoad(pixel_order,pos.xy,0).x,size);
+}
+fn camera_pixel(index:u32,size:vec2u){
     let id=vec3u(index%size.x,index/size.x,0u);
     seed=index+u32(cfg.sample_id)*79219u;
     let primary=primary_sample(index,u32(cfg.sample_id));
@@ -960,6 +1017,7 @@ fn main(@builtin(global_invocation_id) pos:vec3u,@builtin(local_invocation_index
             receiver=false;
         }
         let contribution=radiance(origin,ray,backdrop);
+        if QUEUED && is_pending{return;}
         if REUSE==0u{c=contribution;break;}
         let share=1./f32(candidates);
         c+=contribution*(correction*share);
@@ -979,4 +1037,9 @@ fn main(@builtin(global_invocation_id) pos:vec3u,@builtin(local_invocation_index
         c=mix(previous.rgb,max(c,vec3f(0.)),1./count);
     }else{c=previous.rgb;}
     history[index]=vec4f(c,count);
+    if QUEUED {
+        // Only the next dispatch order depends on this estimate.
+        let key=select((primary_id%8u)*4u+min(3u,path_step),32u+min(scatter_steps,31u),scatter_steps>0u);
+        textureStore(output,id.xy,vec4f(f32(key)/255.));
+    }
 }

@@ -51,6 +51,17 @@ pub fn caustic_bytes(size: u32) -> u64 {
     (heads + records) * 4
 }
 
+// The shader also checks the actual buffer capacity. Never enqueue more
+// paths than the resume dispatch covers, even if the record layout shrinks.
+const MAX_WALKS: u32 = 131072;
+
+struct WalkPass {
+    start: ComputePipeline,
+    resume: ComputePipeline,
+    rebalance: ComputePipeline,
+    queue: Buffer,
+}
+
 struct Pipelines {
     main: ComputePipeline,
     caustics: ComputePipeline,
@@ -58,14 +69,22 @@ struct Pipelines {
     is_hardware: bool,
 }
 impl Pipelines {
-    fn source(is_hardware: bool, reuse: Reuse) -> String {
+    fn source(is_hardware: bool, reuse: Reuse, is_queued: bool) -> String {
         let mesh = if is_hardware {
             include_str!("ray_query.wgsl")
         } else {
             include_str!("mesh.wgsl")
         };
+        let scheduling = if is_queued {
+            include_str!("walks.wgsl")
+        } else {
+            "fn enqueue()->bool{return false;}"
+        };
         format!(
             "{mesh}
+const QUEUED:bool={is_queued};
+const MAX_WALKS:u32={MAX_WALKS}u;
+{scheduling}
 const TILE_WIDTH:u32={TILE_WIDTH}u;
 const TILE_HEIGHT:u32={TILE_HEIGHT}u;
 const GROUP_SIZE:u32={GROUP_SIZE}u;
@@ -91,12 +110,17 @@ const PHOTON_WORDS:u32={PHOTON_WORDS}u;
             include_str!("photons.wgsl")
         )
     }
-    fn new(d: &Device, is_hardware: bool, reuse: Reuse) -> Self {
+    fn compiler(
+        d: &Device,
+        is_hardware: bool,
+        reuse: Reuse,
+        is_queued: bool,
+    ) -> impl Fn(&str) -> ComputePipeline {
         let shader = d.create_shader_module(ShaderModuleDescriptor {
             label: Some("Lighting"),
-            source: ShaderSource::Wgsl(Self::source(is_hardware, reuse).into()),
+            source: ShaderSource::Wgsl(Self::source(is_hardware, reuse, is_queued).into()),
         });
-        let pipeline = |entry| {
+        move |entry| {
             d.create_compute_pipeline(&ComputePipelineDescriptor {
                 label: None,
                 layout: None,
@@ -105,7 +129,11 @@ const PHOTON_WORDS:u32={PHOTON_WORDS}u;
                 compilation_options: Default::default(),
                 cache: None,
             })
-        };
+        }
+    }
+
+    fn new(d: &Device, is_hardware: bool, reuse: Reuse) -> Self {
+        let pipeline = Self::compiler(d, is_hardware, reuse, false);
         Self {
             main: pipeline("main"),
             caustics: pipeline("photons"),
@@ -158,7 +186,25 @@ pub enum Reuse {
     Path,
     Bidirectional,
 }
+impl WalkPass {
+    fn new(d: &Device) -> Self {
+        let compile = Pipelines::compiler(d, false, Reuse::Off, true);
+        Self {
+            start: compile("main"),
+            resume: compile("resume"),
+            rebalance: compile("rebalance"),
+            queue: d.create_buffer(&BufferDescriptor {
+                label: Some("Pending subsurface walks"),
+                size: 16 + u64::from(MAX_WALKS) * 256,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+        }
+    }
+}
 pub struct Renderer {
+    walks: Option<WalkPass>,
+    rebalance: Option<BindGroup>,
     reuse: Reuse,
     pub gpu: RenderState,
     albedo: crate::albedo::Albedo,
@@ -218,10 +264,16 @@ impl Renderer {
             BufferUsages::STORAGE | BufferUsages::COPY_DST,
         );
         Self {
+            walks: None,
+            rebalance: None,
             shapes,
             reuse: Reuse::Off,
             uploaded: Vec::new(),
-            albedo: crate::albedo::Albedo::new(d, &gpu.queue, Pipelines::source(false, Reuse::Off)),
+            albedo: crate::albedo::Albedo::new(
+                d,
+                &gpu.queue,
+                Pipelines::source(false, Reuse::Off, false),
+            ),
             mapping: crate::display::Mapping::new(d),
             pipelines: Pipelines::new(d, is_hardware && hardware.is_some(), Reuse::Off),
             alternate: None,
@@ -345,7 +397,7 @@ impl Renderer {
             }
         }
     }
-    fn resize(&mut self, [width, height]: [u32; 2]) {
+    fn resize(&mut self, [width, height]: [u32; 2], is_queued: bool) {
         let d = &self.gpu.device;
         let view = d
             .create_texture(&TextureDescriptor {
@@ -445,6 +497,23 @@ impl Renderer {
             .create_view(&Default::default())
         });
         let order = self.pipelines.pixel_order(&self.gpu, width, height);
+        let walks = is_queued.then(|| self.walks.get_or_insert_with(|| WalkPass::new(d)));
+        self.rebalance = walks.as_ref().map(|passes| {
+            d.create_bind_group(&BindGroupDescriptor {
+                label: Some("Next preview order"),
+                layout: &passes.rebalance.get_bind_group_layout(0),
+                entries: &[
+                    BindGroupEntry {
+                        binding: 17,
+                        resource: BindingResource::TextureView(&order),
+                    },
+                    BindGroupEntry {
+                        binding: 19,
+                        resource: BindingResource::TextureView(&view),
+                    },
+                ],
+            })
+        });
         let group = [0, 1].map(|i| {
             let mut bindings = entries.clone();
             bindings.push(BindGroupEntry {
@@ -459,9 +528,23 @@ impl Renderer {
                 binding: 16,
                 resource: BindingResource::TextureView(&order),
             });
+            let pipeline = if let Some(passes) = &walks {
+                bindings.push(BindGroupEntry {
+                    binding: 18,
+                    resource: passes.queue.as_entire_binding(),
+                });
+                if i == 0 {
+                    &passes.start
+                } else {
+                    bindings.retain(|b| b.binding != 16);
+                    &passes.resume
+                }
+            } else {
+                &self.pipelines.main
+            };
             d.create_bind_group(&BindGroupDescriptor {
                 label: None,
-                layout: &self.pipelines.main.get_bind_group_layout(0),
+                layout: &pipeline.get_bind_group_layout(0),
                 entries: &bindings,
             })
         });
@@ -505,7 +588,7 @@ impl Renderer {
         lanes: u32,
     ) -> Result<Vec<[f32; 4]>, Box<dyn std::error::Error>> {
         let device = &self.gpu.device;
-        let source = Pipelines::source(self.is_hardware_enabled(), self.reuse)
+        let source = Pipelines::source(self.is_hardware_enabled(), self.reuse, false)
             + include_str!("transport_check/probes.wgsl");
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("Transport probes"),
@@ -874,13 +957,26 @@ impl Renderer {
                 mapped_at_creation: false,
             });
         }
+        let scatters =
+            |m: &crate::material::Material| m.scatter_intensity > 0. && m.scatter_depth > 0.;
+        let is_queued = moving
+            && !self.is_hardware_enabled()
+            && self.reuse == Reuse::Off
+            && ((s.is_figure_visible
+                && s.figures
+                    .iter()
+                    .any(|f| f.is_visible && scatters(&f.pose().material)))
+                || shapes.iter().any(|shape| {
+                    shape.kind != crate::shapes::Kind::Plane && scatters(&shape.material)
+                }));
         if grow
+            || is_queued != self.rebalance.is_some()
             || grew_emitters
             || is_new_pixels
             || is_grid_changed
             || self.output.as_ref().is_none_or(|o| o.2 != extent)
         {
-            self.resize(extent);
+            self.resize(extent, is_queued);
         }
         let mut redraw = false;
         if let Some((prev, _)) = &mut self.last {
@@ -992,10 +1088,26 @@ impl Renderer {
             pass.dispatch_workgroups(rays / GROUP_SIZE, 1, 1);
         }
         {
+            let walks = self.walks.as_ref().zip(self.rebalance.as_ref());
+            if let Some((walks, _)) = walks {
+                enc.clear_buffer(&walks.queue, 0, Some(4));
+            }
             let mut pass = enc.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&self.pipelines.main);
-            pass.set_bind_group(0, &group[self.samples as usize % 2], &[]);
-            pass.dispatch_workgroups(w.div_ceil(TILE_WIDTH), h.div_ceil(TILE_HEIGHT), 1);
+            if let Some((walks, rebalance)) = walks {
+                pass.set_pipeline(&walks.start);
+                pass.set_bind_group(0, &group[0], &[]);
+                pass.dispatch_workgroups(w.div_ceil(TILE_WIDTH), h.div_ceil(TILE_HEIGHT), 1);
+                pass.set_pipeline(&walks.resume);
+                pass.set_bind_group(0, &group[1], &[]);
+                pass.dispatch_workgroups(MAX_WALKS.div_ceil(GROUP_SIZE), 1, 1);
+                pass.set_pipeline(&walks.rebalance);
+                pass.set_bind_group(0, rebalance, &[]);
+                pass.dispatch_workgroups(w.div_ceil(ORDER_TILE), h.div_ceil(ORDER_TILE), 1);
+            } else {
+                pass.set_pipeline(&self.pipelines.main);
+                pass.set_bind_group(0, &group[self.samples as usize % 2], &[]);
+                pass.dispatch_workgroups(w.div_ceil(TILE_WIDTH), h.div_ceil(TILE_HEIGHT), 1);
+            }
         }
         self.mapping
             .encode(&self.gpu.queue, &mut enc, s, [*w, *h], false);
