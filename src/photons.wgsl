@@ -6,7 +6,7 @@ fn floor_grid(p:vec2f)->vec2f{
 }
 fn photon_record(path:u32)->u32{
     let width=u32(cfg.grid_width);
-    return width*width+PHOTON_WORDS*path;
+    return width*width+u32(cfg.sensor.x)*u32(cfg.sensor.y)+PHOTON_WORDS*path;
 }
 fn deposit(path:u32,p:vec2f,wi:vec3f,power:vec3f){
     let grid=floor_grid(p);
@@ -91,11 +91,66 @@ fn photons(@builtin(global_invocation_id) id:vec3u){
         }
     }
 
+    let source=launch_light(center,radius);
+    var power=source.power;
+    if all(power==vec3f(0.)){return;}
+    var origin=source.origin;
+    var ray=source.direction;
+    // Round-robin targets can receive different path counts.
+    let paths=(u32(cfg.finishes.z)+targets-1u-id.x%targets)/targets;
+    power/=f32(paths);
+    var media:Media;
+    initialize_media(&media,origin,ray);
+    var first=true;
+    for(var depth=0u;depth<MAX_STEPS;depth++){
+        var h=trace(origin,ray);
+        if h.t>=1000.{return;}
+        let p=origin+h.t*ray;
+        power*=absorption(media.current.rgb,h.t);
+        let layer=layers(object_id,h);
+        h.surface.w=coated_roughness(layer,h.surface.w,layer.coat_optics.w);
+        let strength=layer.specular;
+        if h.kind>=2u{power*=transmission_fraction(layer,h,dot(face,ray));}
+        if h.kind!=3u{
+            if first && object_id!=target_id{return;}
+            first=false;
+        }
+        if object_id==1u && h.kind!=3u && cfg.grid_width>2.{
+            deposit(id.x,p.xz,-ray,power);
+            return;
+        }
+        if h.kind<2u{
+            if REUSE==2u && cfg.sensor.x>0. && h.kind==0u && layer.depth==0.{
+                project_light(id.x,h,layer,p,-ray,power);
+            }
+            return;
+        }
+        let entering=dot(face,ray)<0.;
+        let geometric=select(-face,face,entering);
+        let outward=shading_normal(h.n,geometric,ray);
+        var b=Boundary(media.current.w/h.ior,AIR,0u);
+        if h.kind==2u{b=boundary(&media,h,object_id,entering);}
+        let event=sample_surface(h,ray,outward,geometric,b.eta,strength,false);
+        if event.weight==0.{return;}
+        let path=coat_path(layer,dot(outward,-ray),!entering && h.kind==2u,h.kind==3u);
+        power*=coat_filter(path,dot(outward,event.direction))*event.weight*compensation(h,max(0.,dot(outward,-ray)),b.eta,strength);
+        if event.crosses{
+            if h.kind==3u {power*=sheet_filter(h,layer,event.cosine,b.eta);}
+            else {cross_surface(&media,b,object_id,entering);}
+        }
+        ray=event.direction;
+        origin=p+select(.0005,-.0005,event.crosses)*geometric;
+    }
+}
+
+
+struct LightRay{origin:vec3f,direction:vec3f,power:vec3f}
+fn launch_light(center:vec3f,radius:f32)->LightRay{
     // Sample a disk for sunlight or the solid angle of the bounding
     // sphere for a local source. Reject rays intercepted by another solid.
     let first_light=select(0u,1u,all(cfg.sun.rgb==vec3f(0.)));
     let lights=u32(cfg.lamp_count)+1u-first_light;
-    if lights==0u{return;}
+    if lights==0u{return LightRay();}
     let choice=first_light+min(u32(random()*f32(lights)),lights-1u);
     var power=vec3f(0.);
     var origin=vec3f(0.);
@@ -123,55 +178,16 @@ fn photons(@builtin(global_invocation_id) id:vec3u){
         let c=1.-spread*random();
         ray=normalize(axis*c+sqrt(max(0.,1.-c*c))*(cos(phi)*u+sin(phi)*cross(axis,u)));
         let forward=emitter_cosine(lamp,ray);
-        if lamp.position.w>=0. && forward<=0.{return;}
+        if lamp.position.w>=0. && forward<=0.{return LightRay();}
         var factor=lamp_factor(lamp,choice-1u,origin,ray,forward);
         if lamp.position.w<0. && lamp.power.w>0.{
             // Uniform surface sampling covers four projected disc areas.
             let mu=dot((origin-lamp.position.xyz)/lamp.power.w,ray);
-            if mu<=0.{return;}
+            if mu<=0.{return LightRay();}
             factor=4.*mu*point_profile(lamp,mu);
         }
         power=lamp.power.rgb*(factor*6.283185*spread);
     }
-    if all(power==vec3f(0.)){return;}
-    // Round-robin targets can receive different path counts.
-    let paths=(u32(cfg.finishes.z)+targets-1u-id.x%targets)/targets;
-    power*=f32(lights)/f32(paths);
-    var media:Media;
-    initialize_media(&media,origin,ray);
-    var first=true;
-    for(var depth=0u;depth<MAX_STEPS;depth++){
-        var h=trace(origin,ray);
-        if h.t>=1000.{return;}
-        let p=origin+h.t*ray;
-        power*=absorption(media.current.rgb,h.t);
-        let layer=layers(object_id,h);
-        h.surface.w=coated_roughness(layer,h.surface.w,layer.coat_optics.w);
-        let strength=layer.specular;
-        if h.kind>=2u{power*=transmission_fraction(layer,h,dot(face,ray));}
-        if h.kind!=3u{
-            if first && object_id!=target_id{return;}
-            first=false;
-        }
-        if object_id==1u && h.kind!=3u{
-            deposit(id.x,p.xz,-ray,power);
-            return;
-        }
-        if h.kind<2u{return;}
-        let entering=dot(face,ray)<0.;
-        let geometric=select(-face,face,entering);
-        let outward=shading_normal(h.n,geometric,ray);
-        var b=Boundary(media.current.w/h.ior,AIR,0u);
-        if h.kind==2u{b=boundary(&media,h,object_id,entering);}
-        let event=sample_surface(h,ray,outward,geometric,b.eta,strength,false);
-        if event.weight==0.{return;}
-        let path=coat_path(layer,dot(outward,-ray),!entering && h.kind==2u,h.kind==3u);
-        power*=coat_filter(path,dot(outward,event.direction))*event.weight*compensation(h,max(0.,dot(outward,-ray)),b.eta,strength);
-        if event.crosses{
-            if h.kind==3u {power*=sheet_filter(h,layer,event.cosine,b.eta);}
-            else {cross_surface(&media,b,object_id,entering);}
-        }
-        ray=event.direction;
-        origin=p+select(.0005,-.0005,event.crosses)*geometric;
-    }
+    if all(power==vec3f(0.)){return LightRay();}
+    return LightRay(origin,ray,power*f32(lights));
 }

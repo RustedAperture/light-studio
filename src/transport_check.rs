@@ -1302,14 +1302,18 @@ pub fn reuse(r: &mut Renderer) -> Result<()> {
     small.center = vec3(0.6, 0.48, 1.45);
     small.size = Vec3::splat(0.96);
     small.material.color = [0.09, 0.36, 0.65];
-    for name in ["bounce", "caustic"] {
+    for name in ["bounce", "caustic", "smooth", "cylinder"] {
         let mut shapes = vec![wall.clone(), ball.clone(), small.clone()];
-        if name == "caustic" {
+        if name != "bounce" {
             shapes.pop();
             shapes[1].center = vec3(-0.42, 1.14, 0.76);
             shapes[1].size = Vec3::splat(0.94);
+            if name == "cylinder" {
+                shapes[1].kind = Kind::Cylinder;
+                shapes[1].size = vec3(0.78, 1.65, 0.78);
+            }
             shapes[1].material = Material {
-                roughness: 0.42,
+                roughness: if name == "caustic" { 0.42 } else { 0. },
                 translucency: 1.,
                 ior: 1.5,
                 ..Material::new([0.2, 0.78, 1.])
@@ -1318,36 +1322,203 @@ pub fn reuse(r: &mut Renderer) -> Result<()> {
             s.lighting.sun.is_enabled = true;
             s.lighting.sun.intensity = 3.;
             s.lighting.azimuth = -40.;
-            s.lighting.elevation = 12.;
+            s.lighting.elevation = if name == "cylinder" { 0. } else { 12. };
             s.lighting.softness = 0.53;
             s.depth = 0;
         }
-        for (mode, label) in [(Reuse::Off, "base"), (Reuse::Path, "pt")] {
+        let mut reference = Vec::new();
+        let mut baseline_mean = 0.;
+        for (mode, label) in [
+            (Reuse::Off, "base"),
+            (Reuse::Path, "pt"),
+            (Reuse::Bidirectional, "bdpt"),
+        ] {
             r.set_reuse(mode);
-            let mut frames = Vec::new();
-            for samples in [1, 8, 128] {
-                s.samples = samples;
+            s.samples = 1;
+            render(r, &s, &shapes, [320, 192])?;
+            let mut elapsed = [0.; 3];
+            let mut preview = Vec::new();
+            for time in &mut elapsed {
+                s.samples = 8;
                 let t = std::time::Instant::now();
-                let pixels = render(r, &s, &shapes, [320, 192])?;
-                let elapsed = t.elapsed();
-                let mean =
-                    pixels.iter().map(|p| f64::from(p[1])).sum::<f64>() / pixels.len() as f64;
-                println!("{label} {name} {samples} spp green={mean:.6} elapsed={elapsed:?}");
-                if samples != 1 {
-                    std::fs::rename(
-                        r.export()?,
-                        dir.join(format!("{label}-{name}-{samples}.png")),
-                    )?;
-                    frames.push(pixels);
-                }
+                preview = render(r, &s, &shapes, [320, 192])?;
+                *time = t.elapsed().as_secs_f64() * 1e3;
+                std::fs::rename(r.export()?, dir.join(format!("{label}-{name}-8.png")))?;
+                s.samples = 1;
+                render(r, &s, &shapes, [320, 192])?;
             }
-            let mse = frames[0]
+            elapsed.sort_by(f64::total_cmp);
+            s.samples = 128;
+            let pixels = render(r, &s, &shapes, [320, 192])?;
+            std::fs::rename(r.export()?, dir.join(format!("{label}-{name}-128.png")))?;
+            let mean = pixels.iter().map(|p| f64::from(p[1])).sum::<f64>() / pixels.len() as f64;
+            if mode == Reuse::Off {
+                baseline_mean = mean;
+                reference = pixels.clone();
+            }
+            let expected = if mode == Reuse::Bidirectional && name != "bounce" {
+                &pixels
+            } else {
+                &reference
+            };
+            let mse = preview
                 .iter()
-                .zip(&frames[1])
+                .zip(expected)
                 .map(|(a, b)| f64::from(a[1] - b[1]).powi(2))
                 .sum::<f64>()
-                / frames[0].len() as f64;
-            println!("{label} {name} 8 spp green RMSE {:.6}", mse.sqrt());
+                / preview.len() as f64;
+            println!(
+                "{label} {name} green={mean:.6} 8-pass RMSE={:.6} ms={elapsed:.2?}",
+                mse.sqrt()
+            );
+            if mean <= 0. || (mode == Reuse::Path && (mean / baseline_mean - 1.).abs() > 0.015) {
+                return Err("Path replay changed mean energy".into());
+            }
+            if mode == Reuse::Bidirectional
+                && name == "cylinder"
+                && pixels
+                    .iter()
+                    .zip(&reference)
+                    .filter(|(p, b)| p[2] > b[2] + 0.25)
+                    .count()
+                    < 100
+            {
+                return Err("Missing cylinder caustic on the wall".into());
+            }
+            if name == "bounce" && mode == Reuse::Path {
+                let mut moved = s.clone();
+                moved.samples = 3;
+                render(r, &moved, &shapes, [96, 64])?;
+                moved.lighting.lamps[0].position.x += 1.5;
+                let edited = render(r, &moved, &shapes, [96, 64])?;
+                r.set_reuse(Reuse::Off);
+                r.set_reuse(mode);
+                let fresh = render(r, &moved, &shapes, [96, 64])?;
+                if edited != fresh {
+                    return Err("Stale lamp history".into());
+                }
+                moved.camera = moved.camera.relative_to(vec3(0.2, 0., 0.), 1.);
+                let edited = render(r, &moved, &shapes, [96, 64])?;
+                r.set_reuse(Reuse::Off);
+                r.set_reuse(mode);
+                if edited != render(r, &moved, &shapes, [96, 64])? {
+                    return Err("Stale camera history".into());
+                }
+                println!("Lamp and camera edits matched fresh accumulation");
+            }
+        }
+    }
+    check_connections(r)?;
+    check_pose_reuse(r, &dir)
+}
+
+fn check_pose_reuse(r: &mut Renderer, dir: &std::path::Path) -> Result<()> {
+    use crate::renderer::Reuse;
+    let mut s = Scene {
+        figures: vec![crate::scene::Mannequin::new("BodyKun")],
+        depth: 0,
+        samples: 32,
+        caustic_size: 2,
+        ..Default::default()
+    };
+    s.camera = s.camera.relative_to(vec3(0., 0.1, 1.), 1.);
+    s.lighting.lamps.clear();
+    s.lighting.sky.intensity = 0.13;
+    s.lighting.sun.intensity = 4.;
+    s.lighting.azimuth = -45.;
+    s.lighting.elevation = 0.;
+    s.lighting.softness = 1.;
+    s.figures[0].pose_mut().material = Material {
+        roughness: 0.5,
+        specular: 0.,
+        ..Material::new([0.65; 3])
+    };
+    let mut glass = Shape::new(Kind::Cylinder, 0);
+    glass.center = vec3(-0.33, 1.05, 0.42);
+    glass.size = vec3(0.52, 2.1, 0.52);
+    glass.material = Material {
+        roughness: 0.,
+        ior: 1.3,
+        translucency: 1.,
+        tint_strength: 3.,
+        ..Material::new([0.08, 0.76, 1.])
+    };
+    let shapes = [glass];
+    for (mode, label) in [(Reuse::Off, "base"), (Reuse::Bidirectional, "bdpt")] {
+        r.set_reuse(mode);
+        render(r, &s, &shapes, [352, 320])?;
+        std::fs::rename(r.export()?, dir.join(format!("{label}-figure.png")))?;
+    }
+    s.caustic_size = 0;
+    s.samples = 3;
+    render(r, &s, &shapes, [96, 96])?;
+    s.figures[0].pose_mut().angles[3].z = 45.;
+    let edited = render(r, &s, &shapes, [96, 96])?;
+    r.set_reuse(Reuse::Off);
+    r.set_reuse(Reuse::Bidirectional);
+    let fresh = render(r, &s, &shapes, [96, 96])?;
+    let error = edited
+        .iter()
+        .zip(&fresh)
+        .map(|(a, b)| (a[1] - b[1]).abs())
+        .sum::<f32>()
+        / edited.len() as f32;
+    println!("Fresh pose vs edited mean absolute green difference {error}");
+    if error > 1e-5 {
+        return Err("Stale pose history".into());
+    }
+    Ok(())
+}
+
+fn check_connections(r: &mut Renderer) -> Result<()> {
+    let mut s = Scene {
+        depth: 0,
+        is_figure_visible: false,
+        samples: 128,
+        caustic_size: 2,
+        ..Default::default()
+    };
+    s.camera = s.camera.relative_to(vec3(0., 0.69, 2.5), 1.);
+    s.floor = Material {
+        specular: 0.,
+        roughness: 0.,
+        ..Material::new([0.65; 3])
+    };
+    s.lighting.sky.is_enabled = false;
+    s.lighting.lamps.clear();
+    s.lighting.elevation = 45.;
+    s.lighting.azimuth = -65.;
+    s.lighting.softness = 0.53;
+    s.lighting.sun.intensity = 3.;
+    let mut lens = Shape::new(Kind::Sphere, 0);
+    lens.size = Vec3::splat(0.54);
+    lens.center = s.lighting.sun_direction() * 0.6;
+    for roughness in [0., 0.42] {
+        lens.material = Material {
+            roughness,
+            translucency: 1.,
+            ior: 1.5,
+            ..Material::new([1.; 3])
+        };
+        let mut energy = [0.; 2];
+        for (i, size) in [2, 0].into_iter().enumerate() {
+            s.samples = if roughness > 0. && size == 0 {
+                2048
+            } else {
+                128
+            };
+            s.caustic_size = size;
+            let frame = render(r, &s, std::slice::from_ref(&lens), [128, 96])?;
+            for y in 73..77 {
+                for x in 57..71 {
+                    energy[i] += f64::from(frame[y * 128 + x][1]);
+                }
+            }
+        }
+        let ratio = energy[1] / energy[0];
+        println!("Floor roughness {roughness} photons vs connections {energy:?} ratio={ratio}");
+        if !ratio.is_finite() || (ratio - 1.).abs() > 0.05 {
+            return Err("Bidirectional energy disagreement".into());
         }
     }
     Ok(())

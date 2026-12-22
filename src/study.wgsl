@@ -16,7 +16,7 @@ struct Settings {
     sun:vec4f, sun_direction:vec3f, sky_turn:f32, sky:vec3f, grid_width:f32,
     floor_surface:vec4f, finishes:vec4f,
     lamps:array<Lamp,8>, figures:array<Figure,8>,
-    figure_layers:array<Layers,8>, floor_layer:Layers, floor_half:vec2f, photon_radius:f32, reuse:f32,
+    figure_layers:array<Layers,8>, floor_layer:Layers, floor_half:vec2f, photon_radius:f32, connection_id:f32, sensor:vec2f,
 }
 @group(0) @binding(0) var<uniform> cfg: Settings;
 @group(0) @binding(1) var output: texture_storage_2d<rgba8unorm,write>;
@@ -395,8 +395,8 @@ fn visibility(p:vec3f,dir:vec3f,distance:f32,focus:bool)->vec3f{
         travelled+=h.t;
         if travelled>=distance{return transmission;}
         if h.kind<2u{return vec3f(0);}
-        // The forward pass already transported this solid's light to the floor.
-        if focus && receiver && h.kind==2u{return vec3f(0);}
+        // A light subpath owns this connection through the dielectric.
+        if focus && (receiver || is_projected || (is_connecting && object_id==u32(cfg.connection_id))) && h.kind==2u{return vec3f(0);}
         let cosine=dot(face,dir);
         let layer=layers(object_id,h);
         h.surface.w=coated_roughness(layer,h.surface.w,layer.coat_optics.w);
@@ -422,10 +422,14 @@ fn visibility(p:vec3f,dir:vec3f,distance:f32,focus:bool)->vec3f{
 }
 
 var<private> receiver:bool;
+var<private> is_connecting:bool;
+var<private> is_projected:bool;
 fn lighting(path:CoatPath,p:vec3f,n:vec3f,view:vec3f,h:Hit,eta:f32,strength:f32)->vec3f{
     var l=vec3f(0.);
     receiver=(h.kind==0u || (h.kind==1u && h.surface.w>0.)) && object_id==1u && cfg.finishes.z>0. && all(abs(p.xz)*CELLS_PER_UNIT<vec2f(cfg.grid_width*.5-1.));
     if receiver {l+=floor_radiance(path,p.xz,n,view,h);}
+    is_connecting=REUSE==2u && cfg.connection_id>0. && !receiver && h.kind==0u && object_id!=u32(cfg.connection_id);
+    if is_connecting {l+=connect_light(path,p,n,view,h);}
     if any(cfg.sun.rgb>vec3f(0.)){
         if h.kind!=0u && h.surface.w==0.{
             // A perfectly smooth surface sees the solar disc directly.
@@ -776,6 +780,7 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
         }
         if direct{
             if !is_photon_path {
+                is_projected=REUSE==2u && cfg.sensor.x>0. && i==0u && h.kind==0u && layer.translucency==0. && layer.depth==0. && (id!=1u || cfg.grid_width<=2.);
                 light+=weight*lighting(path,origin,outward,-ray,h,b.eta,select(strength,0.,scatter));
                 is_floor_path=is_floor_path || (receiver && h.kind==1u);
             }
@@ -837,7 +842,7 @@ fn main(@builtin(global_invocation_id) id:vec3u){
     let origin=cfg.camera.xyz+cfg.camera.w*shift;
     var c=vec3f(0.);
     let pass_id=u32(cfg.sample_id);
-    let candidates=select(1u,3u,cfg.reuse>0. && pass_id%8u!=0u);
+    let candidates=select(1u,3u,REUSE>0u && pass_id%8u!=0u);
     var reservoir=PathReservoir(0u,0.,0.);
     var choice=path_hash(index^path_hash(pass_id+8427u));
     for(var k=0u;k<candidates;k++){
@@ -853,22 +858,23 @@ fn main(@builtin(global_invocation_id) id:vec3u){
             key=old.x;
             correction=bitcast<f32>(old.y);
         }
-        if cfg.reuse>0.{
+        if REUSE>0u{
             seed=key;
             first_dimension=primary.z;
             is_sky_sampled=false;
             receiver=false;
         }
         let contribution=radiance(origin,ray,backdrop);
-        if cfg.reuse==0.{c=contribution;break;}
+        if REUSE==0u{c=contribution;break;}
         let share=1./f32(candidates);
         c+=contribution*(correction*share);
         choice=path_hash(choice+1u);
         update_path(&reservoir,key,contribution,correction*share,f32(choice>>8u)/16777216.);
     }
-    if cfg.reuse>0.{
+    if REUSE>0u{
         textureStore(new_paths,id.xy,vec4u(reservoir.key,bitcast<u32>(reservoir.total/reservoir.score),0u,0u));
     }
+    if REUSE==2u && cfg.sensor.x>0.{c+=sensor_light(index);}
     // A single non-finite path must never contaminate later samples.
     var previous=vec4f(0.);
     if cfg.sample_id>0.{previous=history[index];}

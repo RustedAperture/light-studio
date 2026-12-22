@@ -115,6 +115,9 @@ fn main() -> eframe::Result {
             if args.iter().any(|a| a == "--restir-pt") {
                 r.set_reuse(renderer::Reuse::Path);
             }
+            if args.iter().any(|a| a == "--restir-bdpt") {
+                r.set_reuse(renderer::Reuse::Bidirectional);
+            }
             if args.iter().any(|a| a == "--reuse-check") {
                 transport_check::reuse(&mut r).map_err(|e| e.to_string())?;
                 std::process::exit(0);

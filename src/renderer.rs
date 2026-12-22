@@ -3,7 +3,7 @@ const FIGURE_START: usize = 44 + MAX_LAMPS * LAMP_FLOATS;
 const LAYER_START: usize = FIGURE_START + 12 * crate::scene::MAX_FIGURES;
 const LAYER_FLOATS: usize = 24;
 const FLOOR_BOUNDS: usize = LAYER_START + LAYER_FLOATS * (crate::scene::MAX_FIGURES + 1);
-const UNIFORM_FLOATS: usize = FLOOR_BOUNDS + 4;
+const UNIFORM_FLOATS: usize = FLOOR_BOUNDS + 8;
 const SHAPE_BYTES: u64 = std::mem::size_of::<[[f32; 4]; 11]>() as u64;
 use crate::scene::{Figure, Scene};
 use crate::shapes::Shape;
@@ -52,15 +52,16 @@ struct Pipelines {
     is_hardware: bool,
 }
 impl Pipelines {
-    fn source(is_hardware: bool) -> String {
+    fn source(is_hardware: bool, reuse: Reuse) -> String {
         let mesh = if is_hardware {
             include_str!("ray_query.wgsl")
         } else {
             include_str!("mesh.wgsl")
         };
         format!(
-            "{}\nconst CELLS_PER_UNIT:f32={CELLS_PER_UNIT}.;\nconst PHOTON_WORDS:u32={PHOTON_WORDS}u;\n{}\n{}\n{}",
+            "{}\nconst REUSE:u32={}u;\nconst CELLS_PER_UNIT:f32={CELLS_PER_UNIT}.;\nconst PHOTON_WORDS:u32={PHOTON_WORDS}u;\n{}\n{}\n{}",
             mesh,
+            reuse as u32,
             concat!(
                 include_str!("triangle_traversal.wgsl"),
                 include_str!("transport.wgsl"),
@@ -73,10 +74,10 @@ impl Pipelines {
             include_str!("photons.wgsl")
         )
     }
-    fn new(d: &Device, is_hardware: bool) -> Self {
+    fn new(d: &Device, is_hardware: bool, reuse: Reuse) -> Self {
         let shader = d.create_shader_module(ShaderModuleDescriptor {
             label: Some("Lighting"),
-            source: ShaderSource::Wgsl(Self::source(is_hardware).into()),
+            source: ShaderSource::Wgsl(Self::source(is_hardware, reuse).into()),
         });
         let pipeline = |entry| {
             d.create_compute_pipeline(&ComputePipelineDescriptor {
@@ -165,9 +166,9 @@ impl Renderer {
             shapes,
             reuse: Reuse::Off,
             uploaded: Vec::new(),
-            albedo: crate::albedo::Albedo::new(d, &gpu.queue, Pipelines::source(false)),
+            albedo: crate::albedo::Albedo::new(d, &gpu.queue, Pipelines::source(false, Reuse::Off)),
             mapping: crate::display::Mapping::new(d),
-            pipelines: Pipelines::new(d, is_hardware && hardware.is_some()),
+            pipelines: Pipelines::new(d, is_hardware && hardware.is_some(), Reuse::Off),
             alternate: None,
             photon_area: 1.,
             flux: buffer(
@@ -245,12 +246,14 @@ impl Renderer {
         }
         let other = self
             .alternate
-            .get_or_insert_with(|| Pipelines::new(&self.gpu.device, is_enabled));
+            .get_or_insert_with(|| Pipelines::new(&self.gpu.device, is_enabled, self.reuse));
         std::mem::swap(&mut self.pipelines, other);
         self.reset_rendering();
     }
     pub fn set_reuse(&mut self, mode: Reuse) {
         if mode != self.reuse {
+            self.pipelines = Pipelines::new(&self.gpu.device, self.is_hardware_enabled(), mode);
+            self.alternate = None;
             self.reuse = mode;
             self.reset_rendering();
         }
@@ -439,7 +442,7 @@ impl Renderer {
         lanes: u32,
     ) -> Result<Vec<[f32; 4]>, Box<dyn std::error::Error>> {
         let device = &self.gpu.device;
-        let source = Pipelines::source(self.is_hardware_enabled())
+        let source = Pipelines::source(self.is_hardware_enabled(), self.reuse)
             + include_str!("transport_check/probes.wgsl");
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("Transport probes"),
@@ -766,7 +769,33 @@ impl Renderer {
         } else {
             0
         };
-        let bytes = caustic_bytes(size_units);
+        // Use one connection strategy per scene so no path is counted twice.
+        let mut sensor_pixels = 0u64;
+        if self.reuse == Reuse::Bidirectional && glass > 0 && s.floor.translucency == 0. {
+            // Narrow transmission peaks make direct vertex connections noisy.
+            // Projection also supports multiple solids and posed meshes.
+            if glass == 1
+                && let Some((i, _)) = shapes.iter().enumerate().find(|(_, shape)| {
+                    let m = shape.material;
+                    shape.kind != crate::shapes::Kind::Plane
+                        && m.translucency > 0.
+                        && m.ior > 1.
+                        && m.roughness >= 0.3
+                })
+            {
+                data[FLOOR_BOUNDS + 3] = (i + 2) as f32;
+            } else {
+                sensor_pixels = u64::from(extent[0]) * u64::from(extent[1]);
+                data[FLOOR_BOUNDS + 4] = extent[0] as f32;
+                data[FLOOR_BOUNDS + 5] = extent[1] as f32;
+            }
+        }
+        let heads = u64::from(grid_width(size_units)).pow(2) + sensor_pixels;
+        let bytes = if sensor_pixels > 0 {
+            4 * (heads + u64::from(PHOTON_COUNT) * PHOTON_WORDS)
+        } else {
+            caustic_bytes(size_units)
+        };
         let is_grid_changed = bytes != self.flux.size();
         if is_grid_changed {
             self.flux = self.gpu.device.create_buffer(&BufferDescriptor {
@@ -843,7 +872,6 @@ impl Renderer {
         data[32..35]
             .copy_from_slice(&(lights.sky.emission() * lights.sky_stops.exp2() / scale).to_array());
         data[3] = f32::from(lights.is_backdrop_hidden);
-        data[FLOOR_BOUNDS + 3] = self.reuse as u32 as f32;
         data[36..40].copy_from_slice(&s.floor.record());
         data[40] = s.floor.kind();
         data[41] = s.floor.ior;
@@ -857,7 +885,7 @@ impl Renderer {
         } else {
             PHOTON_COUNT
         };
-        if size_units > 0 {
+        if size_units > 0 || sensor_pixels > 0 {
             self.photon_area = photon_area(self.photon_area, self.samples);
             data[FLOOR_BOUNDS + 2] = self.photon_area.sqrt() as f32;
             data[35] = grid_width(size_units) as f32;
@@ -878,11 +906,7 @@ impl Renderer {
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
         if data[42] > 0. {
             // Each path writes its own record. Clearing the heads makes old records unreachable.
-            enc.clear_buffer(
-                &self.flux,
-                0,
-                Some(u64::from(grid_width(size_units)).pow(2) * 4),
-            );
+            enc.clear_buffer(&self.flux, 0, Some(heads * 4));
             let mut pass = enc.begin_compute_pass(&Default::default());
             pass.set_pipeline(&self.pipelines.caustics);
             pass.set_bind_group(0, self.photon_group.as_ref().unwrap(), &[]);
