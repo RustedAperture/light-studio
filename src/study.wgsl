@@ -150,6 +150,7 @@ fn primitive(shape:Primitive){
         let q=p+t*d;
         if abs(dot(q,shape.u.xyz))<=r.x && abs(dot(q,shape.v.xyz))<=r.y{
             var color=shape.color;
+            if shape.v.w<0. && den>0. { color=vec4f(shape.layer.under,color.w); }
             if !DIRECT_STUDIO && shape.v.w>0.{
                 let uv=.5+vec2f(dot(q,shape.u.xyz),-dot(q,shape.v.xyz))/(2.*r.xy);
                 let pixel=picture(u32(shape.v.w),uv);

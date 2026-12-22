@@ -86,17 +86,6 @@ impl Rig {
         self.angles[2].z = -8.;
     }
     pub fn controls(&mut self, ui: &mut Ui) {
-        ui.horizontal_wrapped(|ui| {
-            for (name, apply) in PRESETS {
-                if ui.button(name).clicked() {
-                    apply(self);
-                }
-            }
-        });
-        crate::controls::switch(ui, &mut self.editing, "Pose joints");
-        if !self.editing {
-            return;
-        }
         ui.spacing_mut().item_spacing.y = 7.;
         let mut selected = self.selected;
         egui::ComboBox::from_id_salt("joint")

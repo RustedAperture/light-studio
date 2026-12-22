@@ -18,10 +18,10 @@ The viewport fills the available space. A floating vertical rail at the upper le
 | --- | --- | --- |
 | Left window | Scene in Environment and Materials, Lights in Lighting | Select a row to change the right window. Keep the active row visible. |
 | Right window | Adjustments for the selected item | Use the item name in the header. Show precise values alongside direct manipulation. |
-| Pinned Scene | Independent movable window | Keep its position across workspace changes. In Lighting, an object opens its adjustments. A light restores its own controls and values. |
+| Pinned windows | Pin beside Close | Lock the position and stay visible across workspaces. Unpin to move again. |
 | Object editing | Inline sizing in the object context menu, gizmo on the selection | Keep arrows and rings available together. |
 
-Drag windows by the title bar. Close them independently. Reset layout restores positions without changing scene data. On narrow screens, put the inspector below the subject and scroll inside the inspector. Keep the header accessible. The mockup's comparison controls, helper captions and sample scene are for review.
+Fit windows to their contents. Drag by the title bar. Within 12 px, align matching edges or leave 8 px between neighbours. Move each window independently. Close them independently. Reset layout restores positions without changing scene data. On narrow screens, put the inspector below the subject and scroll inside the inspector. Keep the header accessible. The mockup's comparison controls, helper captions and sample scene are for review.
 
 ## Visual reference
 
@@ -53,9 +53,9 @@ Use the [34-property inventory](../material-controls.md), [help copy](../materia
 - Offer **Wall detail** on a selected wall for straight-on door and window placement and sizing.
 - Return to the same isometric room with the edits and grid settings intact.
 
-Plan offers a top-down alternative. Keep the bottom bar to Floor, Wall and Object. Outdoor mode hides Wall.
+Use isometric view only. Put Snap at the top right and start the movable Objects window below it. On narrow screens move Undo and Redo above the toolbar. Keep the bottom bar to Floor, Wall and Object. Outdoor mode hides Wall.
 
-Right-click a wall in Isometric or Plan to open its menu. Offer Edit wall, Windows, Doors and Delete wall. In Floor mode, a corner takes priority over a wall beneath it. On touchscreens, tap an existing wall in Wall mode.
+Right-click a wall in Isometric to open its menu. Offer Edit wall, Windows, Doors and Delete wall. In Floor mode, a corner takes priority over a wall beneath it. On touchscreens, tap an existing wall in Wall mode.
 
 ### Grid size and snapping
 
@@ -63,10 +63,14 @@ Right-click a wall in Isometric or Plan to open its menu. Offer Edit wall, Windo
 - **Snap** toggles movement and rotation snapping together. Turning it off keeps the grid visible and retains both increments.
 - The global dropdown pairs Grid size with Rotation. Choose Free, 1°, 5°, 15°, 30°, 45° or 90°. Free leaves grid snapping available. Angles are measured from the start of each drag.
 - Use **Quick picks** with two rows, Grid size above Rotation. Highlight both selections and show both values when collapsed. Start rotation snapping at 15°.
-- Changing grid size leaves existing geometry in place. The mockup starts at 0.5 scene units with snapping on.
+- Changing grid size leaves existing geometry in place. The mockup starts at 0.5 m with snapping on.
 
 ### Floor and enclosure
 
+- Start with a square Builder outline shared by both views. **Ground plane** in Builder temporarily hides the boundary and preserves its shape.
+
+- The pointer previews the next node using Snap. Show every edge length in metres, including the live segment. Draw a dotted closing guide without a measurement.
+- Right-click the floor or a wall face for colour. Share floor colour with Materials. Offer separate **Visible face** and **Opposite face** swatches so both sides are accessible from the fixed isometric view.
 - Choose **New outline** and click each corner. Click the first point again or choose **Close outline** to finish a simple polygon. Allow angled edges and recesses. Reject crossing edges.
 - Drag a corner to move it. Drag a **+** on an edge to insert one. Right-click a corner while drawing or editing to delete it. For a closed outline, also offer Delete corner after selection. Keep at least three corners and reject edits that cross edges.
 - Closing a floor creates no walls. Draw each wall independently with the Wall tool. Editing the floor leaves existing walls in place.
@@ -81,12 +85,15 @@ Right-click a wall in Isometric or Plan to open its menu. Offer Edit wall, Windo
 
 ### Objects
 
-- Show **Add object** only on empty grid space. Right-click and hover to choose Box, Sphere, Cylinder, 2D plane, BodyChan or BodyKun. Place one item at the original click position, respecting Snap.
+- Click empty space to clear selection. Ctrl-click toggles individual items. Trash deletes the selection as one undoable edit. The eye excludes hidden items from rendering.
+- Use matching amber **Build room** and **Return to scene** buttons. Use Model and Pose dropdowns, Height in metres and a single Move/Pose control. Saved poses are shared locally across projects, including edits and deletions of built-ins.
+- Place **Build room** first in Scene. Group the numbered rows on a dark background. Align **+** with the Objects heading and offer the same six choices as Builder.
+- On the grid, show **Add object** only on empty space. Right-click and hover to choose Box, Sphere, Cylinder, 2D plane, BodyChan or BodyKun. Place one item at the original click position, respecting Snap.
 - Right-click an object or its list entry to show size fields with minus and plus buttons directly above Undo and Delete. Place a circular reset arrow beside the object name with “Reset size & angle” as its tooltip and accessible label. Escape or an outside click dismisses the menu.
 - In Object mode on touchscreens, tap the grid or an item to open its menu.
 - Give each item a numbered name. Select it on the grid or in the object list. Highlight the matching row and attach the gizmo to the selection.
-- Drag to move the selected item. Delete removes only that item. Undo restores the previous arrangement.
-- Keep the same objects across Isometric, Plan, Indoor and Outdoor views.
+- Drag to move the selected item. Delete removes the selected items. Undo restores the previous arrangement.
+- Keep the same objects across Isometric, Indoor and Outdoor views.
 - Open submenus beside their parent. Flip them inward near an edge. Allow direct numeric entry. Each minus or plus click changes dimensions by 0.1 scene units or figure scale by 5 percentage points.
 - Adjust box width, depth and height independently in scene units. Use diameter for spheres, diameter and height for cylinders, and width and height for planes. Scale figures proportionally as a percentage. Keep the base anchored.
 - Keep the object menu 196 px wide with 24 px size controls. Place Undo and Delete side by side below the divider.
@@ -98,4 +105,4 @@ Right-click a wall in Isometric or Plan to open its menu. Offer Edit wall, Windo
 - Use red X (`#ff6e67`), green Y (`#6be196`, height) and blue Z (`#5fafff`, depth). Label each arrow tip.
 - Drag an arrow along its projected direction to move on that axis alone. Apply grid snapping to movement when enabled.
 - Drag a ring to rotate about its matching axis. The X ring lies in YZ, Y in XZ and Z in XY. Dim other handles and show the angle during a drag.
-- In Plan, show X and Z movement and Y rotation. Use Isometric for all six handles. The centre-selection control beside zoom brings obscured handles back into view.
+- Show all six handles in isometric view. The centre-selection control beside zoom brings obscured handles back into view.

@@ -17,6 +17,7 @@ mod models;
 mod optix;
 mod picture;
 mod pose_ui;
+mod poses;
 mod project;
 mod project_ui;
 mod ray_query;
@@ -24,9 +25,11 @@ mod renderer;
 mod rig;
 mod room;
 mod scene;
+mod selection;
 mod shapes;
 mod transport_check;
 mod viewport;
+mod window;
 mod workspace;
 use eframe::egui::{self, Color32, vec2};
 use renderer::Renderer;
@@ -85,6 +88,8 @@ struct App {
     selected: usize,
     history: history::History,
     is_placing: bool,
+    poses: poses::Library,
+    selection: Vec<selection::Item>,
     tab: Tab,
     windows: workspace::Windows,
     builder: builder::Builder,
@@ -209,7 +214,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .windows(2)
                 .find(|w| w[0] == "--capture")
                 .map(|w| w[1].clone());
-            let mut s = Scene::default();
+            let mut s = Scene::new_studio();
             let requested = args.windows(2).find(|w| w[0] == "--model").map(|w| &w[1]);
             let (model, id) = match requested {
                 Some(name) => r
@@ -228,7 +233,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             });
             if capture.is_some() && preset.is_none_or(|(name, _)| *name == "Wave") {
                 s.is_study = true;
-                s.is_optical = true;
             }
             if args.iter().any(|a| a == "--direct") {
                 s.depth = 0;
@@ -250,14 +254,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 frame_rate: Default::default(),
                 selected: 0,
                 history: Default::default(),
-                is_placing: false,
+                is_placing: true,
+                poses: poses::Library::load(),
+                selection: vec![selection::Item::Figure(0)],
                 tab: Tab::Stage,
                 windows: Default::default(),
                 builder: Default::default(),
                 files: Default::default(),
                 nav: Default::default(),
                 export_message: String::new(),
-                editors: [editor::Editor::default(), editor::Editor::study()],
+                editors: [
+                    editor::Editor::default(),
+                    if s.is_study {
+                        editor::Editor::study()
+                    } else {
+                        editor::Editor::default()
+                    },
+                ],
                 r: viewport::Viewport::new(r, ui_gpu, is_direct, cc.egui_ctx.clone()),
                 s,
                 capture,
@@ -275,6 +288,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(arg) = args.windows(2).find(|a| a[0] == "--workspace") {
                 match arg[1].as_str() {
                     "build" => app.builder.is_open = true,
+                    "pose" => app.is_placing = false,
                     "project" => app.windows.is_project_open = true,
                     "camera" => app.tab = Tab::Camera,
                     "lighting" => app.tab = Tab::Lighting,
@@ -295,8 +309,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?)
 }
 impl App {
-    fn adjustments(&mut self, ui: &mut egui::Ui) {
-        match self.tab {
+    fn adjustments(&mut self, ui: &mut egui::Ui, tab: Tab) {
+        match tab {
             Tab::Camera => {
                 let selection = self.orbit_selection();
                 self.nav.controls(ui, &mut self.s.camera, selection);
@@ -314,26 +328,29 @@ impl App {
                 self.editors.each_ref().map(editor::Editor::shapes),
             ),
             Tab::Materials => {
-                let f = &mut self.s.figures[self.selected];
+                let f = self
+                    .s
+                    .figures
+                    .get_mut(self.selected)
+                    .filter(|f| f.is_visible);
                 self.editors[self.s.is_study as usize].materials(
                     ui,
                     &mut self.s.floor,
-                    (self.s.is_figure_visible && f.is_visible)
-                        .then_some(&mut f.pose_mut().material),
+                    f.map(|f| &mut f.pose_mut().material),
                 );
             }
         }
 
-        if self.tab == Tab::Lighting && self.lights.is_sky_selected() {
+        if tab == Tab::Lighting && self.lights.is_sky_selected() {
             self.sky_controls(ui);
-        } else if self.tab != Tab::Lighting
+        } else if tab != Tab::Lighting
             && self.editors[self.s.is_study as usize]
                 .selected_plane()
                 .is_some()
         {
             self.plane_image_controls(ui);
         }
-        if self.tab == Tab::Lighting {
+        if tab == Tab::Lighting {
             inspector::inventory(ui, inspector::LIGHT);
         }
     }
@@ -342,6 +359,7 @@ impl App {
         self.r.export_size.control(ui, "Export", "Viewport");
 
         ui.separator();
+        let export_scene = self.s.visible_scene();
         if let Some(done) = self.r.export_progress() {
             if ui
                 .button(format!("Cancel export · {done} samples"))
@@ -350,11 +368,14 @@ impl App {
                 self.r.cancel_export();
             }
         } else if ui
-            .add_enabled(self.r.can_export(&self.s), egui::Button::new("Export PNG"))
+            .add_enabled(
+                self.r.can_export(&export_scene),
+                egui::Button::new("Export PNG"),
+            )
             .on_disabled_hover_text(format!("Wait for {} samples", self.s.samples))
             .clicked()
         {
-            self.r.request_export(&self.s);
+            self.r.request_export(&export_scene);
             self.export_message.clear();
         }
         if !self.export_message.is_empty() {
@@ -432,63 +453,23 @@ impl App {
         if let Some(center) = self.editors[self.s.is_study as usize].selected_center() {
             return center;
         }
-        let f = &self.s.figures[self.selected];
-        if self.s.is_figure_visible && f.is_visible {
+        if let Some(f) = self.s.figures.get(self.selected)
+            && self.s.is_figure_visible
+            && f.is_visible
+            && !self.selection.is_empty()
+        {
             return f.center();
         }
         glam::Vec3::Y
     }
 
-    fn scene_list(&mut self, ui: &mut egui::Ui) {
-        self.build_controls(ui);
-        if self.building() {
-            self.selection_rows(ui);
-            return;
-        }
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.s.is_study, false, " Studio ");
-            ui.selectable_value(&mut self.s.is_study, true, " Colour study ");
-        });
-        crate::controls::switch(ui, &mut self.s.is_floor_finite, "Limit floor size");
-        if self.s.is_floor_finite {
-            ui.scope(|ui| {
-                ui.spacing_mut().item_spacing = vec2(6., 6.);
-                ui.spacing_mut().slider_width = 88.;
-                for (i, label) in ["Width X", "Depth Z"].into_iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.label(label);
-                        crate::controls::slider(
-                            ui,
-                            egui::Slider::new(&mut self.s.floor_size[i], scene::FLOOR_RANGE)
-                                .logarithmic(true)
-                                .custom_formatter(inspector::metres)
-                                .custom_parser(inspector::parse_metres)
-                                .suffix(" m"),
-                        );
-                    });
-                }
-                ui.small("Centred at the origin. Ground collision stays at Y = 0.");
-            });
-        }
-        self.editors[self.s.is_study as usize].object_list(ui);
-        self.selection_rows(ui);
-    }
     fn stage(&mut self, ui: &mut egui::Ui) {
-        if self.editors[self.s.is_study as usize]
-            .selected_center()
-            .is_none()
-        {
-            self.figure_controls(ui);
-        }
-        if let Some(index) = self.editors[self.s.is_study as usize].controls(ui) {
-            self.s.lighting.target_removed(lighting::AimTarget::Shape {
-                is_study: self.s.is_study,
-                index,
-            });
-        }
-        crate::controls::switch(ui, &mut self.s.is_optical, "Reflective + glass");
-        if self.s.is_optical {
-            material::index_control(ui, &mut self.s.demo_ior);
+        match self.selection.last() {
+            Some(selection::Item::Figure(_)) => self.figure_controls(ui),
+            Some(selection::Item::Shape(_)) => self.editors[self.s.is_study as usize].controls(ui),
+            None => {
+                ui.label("Select an object to edit.");
+            }
         }
     }
 }
@@ -526,6 +507,15 @@ impl eframe::App for App {
             self.export_message = message;
         }
         self.workspace(&ctx);
+        if self.tab == Tab::Stage
+            && !self.building()
+            && !ctx.egui_wants_keyboard_input()
+            && !self.files.is_busy()
+            && ctx.input(|i| i.key_pressed(egui::Key::Delete))
+            && !self.selection.is_empty()
+        {
+            self.remove_selected();
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show_inside(ui, |ui| {
@@ -558,33 +548,53 @@ impl eframe::App for App {
                     ui.id().with("viewport"),
                     egui::Sense::click_and_drag(),
                 );
-                let editor = &mut self.editors[self.s.is_study as usize];
                 let is_editable =
                     !self.files.is_busy() && !ctx.input(|i| i.pointer.secondary_down());
                 if is_editable && self.tab != Tab::Materials && !self.nav.is_clean {
-                    let f = &mut self.s.figures[self.selected];
-                    let is_visible =
-                        self.s.is_figure_visible && f.is_visible && self.tab == Tab::Stage;
-                    let rig = self.r.rig_for(&f.model);
-                    if is_visible && self.is_placing && editor.selected_center().is_none() {
-                        let anchor = rig.map_or(glam::Vec3::Y, |r| {
-                            r.restore(f.pose());
-                            r.position(0)
-                        });
-                        moving |= editor::move_figure(
-                            ui,
-                            view,
-                            camera,
-                            &mut f.position,
-                            anchor * f.scale,
-                        );
-                    } else if self.tab == Tab::Stage {
+                    if self.tab == Tab::Stage
+                        && surface.clicked()
+                        && let Some(pos) = surface.interact_pointer_pos()
+                    {
+                        let hit = self.pick_object(view, pos);
+                        self.choose(hit, ui.input(|i| i.modifiers.command));
+                    }
+                    let editor = &mut self.editors[self.s.is_study as usize];
+                    if self.tab == Tab::Stage {
+                        let old = editor.objects.selected;
                         moving |= editor.overlay(ui, view, camera, &surface);
-                        if is_visible && let Some(rig) = rig {
-                            rig.restore(f.pose());
-                            moving |=
-                                rig.overlay(ui, view, camera.relative_to(f.position, f.scale));
-                            *f.pose_mut() = rig.pose();
+                        if old != editor.objects.selected
+                            && let Some(i) = editor.objects.selected
+                        {
+                            self.selection = vec![selection::Item::Shape(i)];
+                        }
+                    }
+                    if let Some(f) = self.s.figures.get_mut(self.selected) {
+                        let is_visible =
+                            matches!(self.selection.last(), Some(selection::Item::Figure(_)))
+                                && self.s.is_figure_visible
+                                && f.is_visible
+                                && self.tab == Tab::Stage;
+                        let rig = self.r.rig_for(&f.model);
+                        if is_visible && (self.is_placing || rig.is_none()) {
+                            let anchor = rig.map_or(glam::Vec3::Y, |r| {
+                                r.restore(f.pose());
+                                r.position(0)
+                            });
+                            moving |= editor::move_figure(
+                                ui,
+                                view,
+                                camera,
+                                &mut f.position,
+                                anchor * f.scale,
+                            );
+                        } else if self.tab == Tab::Stage {
+                            if is_visible && let Some(rig) = rig {
+                                rig.restore(f.pose());
+                                rig.editing = true;
+                                moving |=
+                                    rig.overlay(ui, view, camera.relative_to(f.position, f.scale));
+                                *f.pose_mut() = rig.pose();
+                            }
                         }
                     }
                     moving |= self.lights.overlay(
@@ -596,8 +606,9 @@ impl eframe::App for App {
                         &mut self.windows.pane,
                     );
                 }
-                if self.tab == Tab::Stage {
-                    let f = &mut self.s.figures[self.selected];
+                if self.tab == Tab::Stage
+                    && let Some(f) = self.s.figures.get_mut(self.selected)
+                {
                     f.constrain_ground(self.r.rig_for(&f.model));
                 }
                 if is_editable && !self.files.blocks_flight() {
@@ -624,6 +635,9 @@ impl eframe::App for App {
                         self.windows.pane = None;
                         self.editors[self.s.is_study as usize]
                             .pick_material(&surface, view, camera);
+                        if let Some(i) = self.editors[self.s.is_study as usize].objects.selected {
+                            self.selection = vec![selection::Item::Shape(i)];
+                        }
                     }
                 }
                 let stages = self.editors.each_ref().map(editor::Editor::shapes);
@@ -638,7 +652,15 @@ impl eframe::App for App {
                     self.transport
                 });
                 let was_complete = self.r.samples == self.s.samples;
-                let id = self.r.render(&self.s, &geometry, size, moving);
+                let visible;
+                let scene =
+                    if self.s.is_figure_visible && self.s.figures.iter().all(|f| f.is_visible) {
+                        &self.s
+                    } else {
+                        visible = self.s.visible_scene();
+                        &visible
+                    };
+                let id = self.r.render(scene, &geometry, size, moving);
                 if !was_complete && self.r.samples == self.s.samples {
                     ctx.request_repaint();
                 }

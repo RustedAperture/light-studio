@@ -2,7 +2,7 @@ use crate::GOLD;
 use eframe::egui::{self, Color32, Response, RichText, Stroke, Ui, vec2};
 pub const SELECTED: Color32 = Color32::from_rgb(96, 71, 45);
 pub const TEXT: Color32 = Color32::from_rgb(227, 225, 223);
-const WELL: Color32 = Color32::from_rgb(23, 23, 25);
+pub const WELL: Color32 = Color32::from_rgb(23, 23, 25);
 
 pub fn theme(style: &mut egui::Style) {
     style.spacing.button_padding = vec2(7., 4.);

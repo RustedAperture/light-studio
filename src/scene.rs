@@ -159,6 +159,19 @@ impl Default for Scene {
     }
 }
 impl Scene {
+    pub fn visible_scene(&self) -> Self {
+        let mut scene = self.clone();
+        scene
+            .figures
+            .retain(|f| self.is_figure_visible && f.is_visible);
+        scene
+    }
+    pub fn new_studio() -> Self {
+        let mut scene = Self::default();
+        scene.room.toggle_floor(scene.floor_size);
+        scene
+    }
+
     pub fn same_render(&self, other: &Self) -> bool {
         if self == other {
             return true;
@@ -215,4 +228,15 @@ fn posed_mesh_stays_above_ground_when_placed_and_resized() {
         figure.constrain_ground(Some(&mut rig));
         assert!(bounds(&figure, &mut rig).0 < 0.);
     }
+}
+
+#[test]
+fn hiding_a_figure_filters_only_the_render_copy() {
+    let mut scene = Scene::new_studio();
+    scene.figures = vec![Mannequin::new("BodyChan"), Mannequin::new("BodyKun")];
+    scene.figures[0].is_visible = false;
+    let visible = scene.visible_scene();
+    assert_eq!(visible.figures.len(), 1);
+    assert_eq!(visible.figures[0].model, "BodyKun");
+    assert_eq!(scene.figures.len(), 2);
 }

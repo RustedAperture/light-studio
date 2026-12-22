@@ -11,6 +11,10 @@ pub enum Kind {
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Shape {
+    #[serde(default = "visible")]
+    pub is_visible: bool,
+    #[serde(skip)]
+    pub is_wall: bool,
     pub kind: Kind,
     #[serde(default)]
     pub is_ground_ignored: bool,
@@ -24,12 +28,17 @@ pub struct Shape {
     pub material: Material,
 }
 
+fn visible() -> bool {
+    true
+}
 pub const STUDY: [Shape; 2] = [
     Shape {
         kind: Kind::Block,
         center: vec3(-1.24, 0.43, 0.41),
         size: vec3(0.7, 0.86, 0.74),
         image: None,
+        is_visible: true,
+        is_wall: false,
         is_ground_ignored: false,
         rotation: Vec3::ZERO,
         material: Material::new([0.86, 0.055, 0.023]),
@@ -39,6 +48,8 @@ pub const STUDY: [Shape; 2] = [
         center: vec3(-0.63, 0.246, 0.61),
         size: Vec3::splat(0.492),
         image: None,
+        is_visible: true,
+        is_wall: false,
         is_ground_ignored: false,
         rotation: Vec3::ZERO,
         material: Material::new([0.9; 3]),
@@ -67,6 +78,8 @@ impl Shape {
                 center: vec3(x, 0.651, z),
                 size: vec3(1., 1.3, 0.),
                 image: None,
+                is_visible: true,
+                is_wall: false,
                 is_ground_ignored: false,
                 rotation: Vec3::ZERO,
                 material: Material::OBJECT,
@@ -78,6 +91,8 @@ impl Shape {
             center: vec3(x, height * 0.5, z),
             size: vec3(0.56, height, 0.56),
             image: None,
+            is_visible: true,
+            is_wall: false,
             is_ground_ignored: false,
             rotation: Vec3::ZERO,
             material: Material::OBJECT,
@@ -113,7 +128,8 @@ impl Shape {
             (self.size * 0.5).extend(self.material.kind()).to_array(),
             self.material.record(),
             u.extend(self.material.ior).to_array(),
-            v.extend(0.).to_array(),
+            // Wall planes use the negative image slot to select the reverse face colour.
+            v.extend(if self.is_wall { -1. } else { 0. }).to_array(),
             layer,
             weights,
             details,
@@ -288,6 +304,8 @@ mod tests {
                 center: Vec3::ZERO,
                 size: Vec3::splat(2.),
                 image: None,
+                is_visible: true,
+                is_wall: false,
                 is_ground_ignored: false,
                 rotation: Vec3::ZERO,
                 material: Material::new([1.; 3]),

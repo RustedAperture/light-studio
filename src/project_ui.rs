@@ -1,4 +1,4 @@
-use crate::{App, GOLD, editor::Editor, models::Models, project::Project, scene::Scene};
+use crate::{App, GOLD, models::Models, project::Project, scene::Scene};
 use eframe::egui::{self, Key, ViewportCommand};
 use egui_file_dialog::{DialogMode, DialogState, FileDialog};
 use std::path::{Path, PathBuf};
@@ -234,16 +234,17 @@ impl App {
                 let limit = self.r.model_limit;
                 let models =
                     Models::build(None, limit).expect("Cannot load bundled drawing figures");
-                self.s = Scene::default();
+                self.s = Scene::new_studio();
                 self.s
                     .figures
                     .push(crate::scene::Mannequin::new(&models.labels[0].0));
                 self.selected = 0;
+                self.selection = vec![crate::selection::Item::Figure(0)];
                 self.history = Default::default();
                 self.r.install(models);
-                self.editors = [Editor::default(), Editor::study()];
+                self.editors = Default::default();
                 self.nav = Default::default();
-                self.is_placing = false;
+                self.is_placing = true;
                 self.builder = Default::default();
                 self.tab = crate::Tab::Stage;
                 self.lights = Default::default();
@@ -336,6 +337,21 @@ impl App {
                 self.files.browse(DialogMode::SaveFile);
             }
         });
+        if self.s.is_study || !self.editors[1].shapes().is_empty() {
+            let count = self.editors[(!self.s.is_study) as usize].shapes().len();
+            if ui
+                .button(format!("Switch to other object list ({count})"))
+                .on_hover_text(
+                    "Older projects stored two object lists. Switching keeps both lists intact.",
+                )
+                .clicked()
+            {
+                self.s.is_study = !self.s.is_study;
+                self.choose(None, false);
+                self.builder = Default::default();
+                self.windows.pane = None;
+            }
+        }
         if !self.files.error.is_empty() {
             ui.colored_label(GOLD, &self.files.error);
         }

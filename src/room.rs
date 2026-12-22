@@ -14,6 +14,7 @@ pub const MAX_CORNERS: usize = 128;
 #[serde(default)]
 pub struct Room {
     pub outline: Vec<Vec2>,
+    saved_outline: Vec<Vec2>,
     pub walls: Vec<Wall>,
     pub wall_height: f32,
     pub is_outside: bool,
@@ -26,6 +27,7 @@ impl Default for Room {
     fn default() -> Self {
         Self {
             outline: vec![],
+            saved_outline: vec![],
             walls: vec![],
             wall_height: 96. * INCH,
             is_outside: false,
@@ -38,6 +40,8 @@ impl Default for Room {
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Wall {
+    #[serde(default = "wall_colours")]
+    pub colours: [[f32; 3]; 2],
     pub start: Vec2,
     pub end: Vec2,
     pub openings: Vec<Opening>,
@@ -76,7 +80,13 @@ impl Opening {
         size - Vec2::new(2., 1.) * frame_width(size)
     }
 }
+fn wall_colours() -> [[f32; 3]; 2] {
+    [[0.68; 3]; 2]
+}
 impl Wall {
+    pub fn visible_side(&self) -> usize {
+        usize::from((self.end - self.start).perp().dot(Vec2::ONE) < 0.)
+    }
     pub fn standard_door(&self, height: f32, center: f32) -> Option<Opening> {
         let size = (DOOR_PANEL + Vec2::new(2., 1.) * TRIM)
             / Vec2::new(self.start.distance(self.end), height);
@@ -201,7 +211,9 @@ impl Wall {
                     s.center = vec3(p.x, (bottom + top) * height * 0.5, p.y);
                     s.size = vec3(axis.length() * (xs[1] - xs[0]), height * (top - bottom), 0.);
                     s.rotation.y = -axis.to_angle().to_degrees();
-                    s.material = Material::new([0.68; 3]);
+                    s.is_wall = true;
+                    s.material = Material::new(self.colours[0]);
+                    s.material.under_colour = Some(self.colours[1]);
                     out.push(s);
                 }
                 bottom = next;
@@ -268,6 +280,19 @@ pub fn floor_tiles(outline: &[Vec2], mut visit: impl FnMut([Vec2; 4])) {
     }
 }
 impl Room {
+    pub fn toggle_floor(&mut self, size: Vec2) {
+        std::mem::swap(&mut self.outline, &mut self.saved_outline);
+        if self.outline.is_empty() && self.saved_outline.is_empty() {
+            let half = size * 0.5;
+            self.outline = vec![
+                -half,
+                Vec2::new(half.x, -half.y),
+                half,
+                Vec2::new(-half.x, half.y),
+            ];
+        }
+    }
+
     pub fn resize_height(&mut self, height: f32) {
         for wall in &mut self.walls {
             let top = wall.openings.iter().map(|o| o.max.y).fold(0., f32::max);
@@ -282,12 +307,15 @@ impl Room {
 
     pub fn valid(&self) -> bool {
         (self.outline.is_empty() || simple(&self.outline))
+            && (self.saved_outline.is_empty()
+                || (self.outline.is_empty() && simple(&self.saved_outline)))
             && (0.5..=20.).contains(&self.wall_height)
             && (0.05..=2. / METRES_PER_UNIT).contains(&self.grid)
             && (0.0..=90.).contains(&self.angle)
             && self.walls.len() <= 128
             && self.walls.iter().all(|w| {
-                w.start.abs().max(w.end.abs()).max_element() <= 100.
+                w.colours.iter().flatten().all(|x| (0.0..=1.).contains(x))
+                    && w.start.abs().max(w.end.abs()).max_element() <= 100.
                     && w.start.distance(w.end) > 0.01
                     && w.openings.len() <= 32
                     && w.openings
@@ -332,10 +360,14 @@ impl Room {
             })
     }
     pub fn geometry<'a>(&self, objects: &'a [Shape]) -> std::borrow::Cow<'a, [Shape]> {
-        if self.is_outside || self.walls.is_empty() {
+        let is_empty = self.is_outside || self.walls.is_empty();
+        if is_empty && objects.iter().all(|s| s.is_visible) {
             return objects.into();
         }
-        let mut out = objects.to_vec();
+        let mut out: Vec<_> = objects.iter().filter(|s| s.is_visible).cloned().collect();
+        if is_empty {
+            return out.into();
+        }
         let mut panes = vec![];
         for w in &self.walls {
             w.panels(self.wall_height, &mut out);
@@ -366,6 +398,7 @@ mod tests {
         let height = Room::default().wall_height;
         assert!((height * METRES_PER_UNIT - 2.4384).abs() < 1e-6);
         let mut wall = Wall {
+            colours: [[0.68; 3]; 2],
             start: Vec2::ZERO,
             end: Vec2::X * 4.,
             openings: vec![],
@@ -390,6 +423,7 @@ mod tests {
             ..Room::default()
         };
         room.walls.push(Wall {
+            colours: [[0.68; 3]; 2],
             start: Vec2::ZERO,
             end: Vec2::X,
             openings: vec![Opening {
@@ -426,6 +460,7 @@ mod tests {
     #[test]
     fn door_and_window_cut_real_holes() {
         let mut w = Wall {
+            colours: [[0.68; 3]; 2],
             start: Vec2::ZERO,
             end: vec2(4., 0.),
             openings: vec![],
@@ -462,6 +497,7 @@ mod tests {
     fn pane_picking_respects_rotated_frames_and_nearer_objects() {
         let mut room = Room::default();
         let mut wall = Wall {
+            colours: [[0.68; 3]; 2],
             start: Vec2::ZERO,
             end: vec2(0., 4.),
             openings: vec![],
@@ -502,6 +538,7 @@ mod tests {
         let door: Opening =
             serde_json::from_str(r#"{"min":[0,0],"max":[1,0.8],"is_door":true}"#).unwrap();
         room.walls.push(Wall {
+            colours: [[0.68; 3]; 2],
             start: Vec2::ZERO,
             end: Vec2::X,
             openings: vec![door],
@@ -518,4 +555,25 @@ mod tests {
             assert!(blocked(0.02));
         }
     }
+}
+
+#[test]
+fn render_geometry_keeps_visible_objects_and_distinct_wall_faces() {
+    let mut room = Room::default();
+    let colours = [[0.25, 0.5, 0.75], [0.8, 0.4, 0.2]];
+    room.walls.push(Wall {
+        start: Vec2::ZERO,
+        end: Vec2::X,
+        colours,
+        openings: vec![],
+    });
+    let mut objects = crate::shapes::STUDY;
+    objects[0].is_visible = false;
+    let geometry = room.geometry(&objects);
+    assert_eq!(geometry.len(), 2);
+    assert_eq!(geometry[0].center, objects[1].center);
+    let wall = geometry[1].record();
+    assert!(wall[4][3] < 0.);
+    assert_eq!(&wall[2][..3], &colours[0]);
+    assert_eq!(&wall[5][..3], &colours[1]);
 }

@@ -19,14 +19,13 @@ enum Drag {
     Endpoint(usize, usize, Vec2, Vec2),
     Draw(Vec2),
     Opening(Option<usize>, Vec2, Option<Vec2>),
-    Move(Vec3, Option<usize>),
+    Move(Vec3, Pos2, Option<usize>),
     Rotate(usize, Vec3, f32),
 }
 #[derive(Default)]
 pub struct Builder {
     pub is_open: bool,
     tool: Tool,
-    is_plan: bool,
     zoom: f32,
     focus: Vec2,
     draft: Option<Vec<Vec2>>,
@@ -36,6 +35,7 @@ pub struct Builder {
     opening: Option<usize>,
     drag: Option<Drag>,
     add_at: Option<Vec2>,
+    is_floor_menu: bool,
     menu: Option<Pos2>,
     message: String,
 }
@@ -43,30 +43,20 @@ pub struct Builder {
 struct View {
     origin: Pos2,
     k: f32,
-    plan: bool,
 }
 impl View {
     fn at(self, p: Vec2, h: f32) -> Pos2 {
-        self.origin
-            + if self.plan {
-                vec2(p.x, p.y)
-            } else {
-                vec2((p.x - p.y) * 0.866, (p.x + p.y) * 0.5 - h)
-            } * self.k
+        self.origin + vec2((p.x - p.y) * 0.866, (p.x + p.y) * 0.5 - h) * self.k
     }
     fn world(self, p: Pos2) -> Vec2 {
         let q = (p - self.origin) / self.k;
-        if self.plan {
-            Vec2::new(q.x, q.y)
-        } else {
-            Vec2::new(q.y + q.x / 1.732, q.y - q.x / 1.732)
-        }
+        Vec2::new(q.y + q.x / 1.732, q.y - q.x / 1.732)
     }
     fn project(self, p: Vec3) -> Pos2 {
         self.at(p.xz(), p.y)
     }
 }
-fn segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+pub fn segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     let d = b - a;
     p.distance(a + d * ((p - a).dot(d) / d.length_sq().max(0.001)).clamp(0., 1.))
 }
@@ -91,59 +81,8 @@ impl Builder {
             }
         }
     }
-    fn toolbar(&mut self, ui: &mut Ui, room: &mut Room) {
-        ui.horizontal_wrapped(|ui| {
-            if self.detail.is_some() {
-                if ui.button("Done").clicked() {
-                    self.detail = None;
-                    self.opening = None;
-                }
-                ui.selectable_value(&mut self.detail, Some(false), "Windows");
-                ui.selectable_value(&mut self.detail, Some(true), "Doors");
-                return;
-            }
-            ui.selectable_value(&mut self.is_plan, false, "Isometric");
-            ui.selectable_value(&mut self.is_plan, true, "Plan");
-        });
-        if self.detail == Some(true) {
-            let d = crate::room::DOOR_PANEL * METRES_PER_UNIT;
-            ui.label(format!("Door · {:.3} × {:.3} m", d.x, d.y))
-                .on_hover_text("Click to place · Drag for a custom size");
-        }
-        if self.detail.is_none() {
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut room.is_outside, false, "Indoor");
-                if ui
-                    .selectable_value(&mut room.is_outside, true, "Outdoor")
-                    .clicked()
-                {
-                    self.wall = None;
-                    self.tool = Tool::Object;
-                }
-            });
-            if !room.is_outside {
-                ui.horizontal(|ui| {
-                    ui.label("Wall height");
-                    let mut height = room.wall_height;
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut height)
-                                .speed(0.01 / METRES_PER_UNIT)
-                                .custom_formatter(crate::inspector::metres)
-                                .custom_parser(crate::inspector::parse_metres)
-                                .suffix(" m")
-                                .range(0.5..=20.),
-                        )
-                        .changed()
-                    {
-                        room.resize_height(height);
-                    }
-                });
-                crate::controls::switch(ui, &mut room.has_ceiling, "Ceiling");
-            }
-        }
-        ui.separator();
-        ui.horizontal_wrapped(|ui| {
+    pub fn snap_controls(ui: &mut Ui, room: &mut Room) {
+        ui.horizontal(|ui| {
             crate::controls::switch(ui, &mut room.is_snapping, "Snap");
             ui.menu_button(
                 format!("{:.2} m · {}°", room.grid * METRES_PER_UNIT, room.angle),
@@ -174,7 +113,70 @@ impl Builder {
                     });
                 },
             );
-            if self.tool == Tool::Floor {
+        });
+    }
+    fn toolbar(&mut self, ui: &mut Ui, room: &mut Room, floor_size: Vec2) {
+        ui.horizontal_wrapped(|ui| {
+            if self.detail.is_some() {
+                if ui.button("Done").clicked() {
+                    self.detail = None;
+                    self.opening = None;
+                }
+                ui.selectable_value(&mut self.detail, Some(false), "Windows");
+                ui.selectable_value(&mut self.detail, Some(true), "Doors");
+                return;
+            }
+        });
+        if self.detail == Some(true) {
+            let d = crate::room::DOOR_PANEL * METRES_PER_UNIT;
+            ui.label(format!("Door · {:.3} × {:.3} m", d.x, d.y))
+                .on_hover_text("Click to place · Drag for a custom size");
+        }
+        if self.detail.is_none() {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut room.is_outside, false, "Indoor");
+                if ui
+                    .selectable_value(&mut room.is_outside, true, "Outdoor")
+                    .clicked()
+                {
+                    self.wall = None;
+                    self.tool = Tool::Object;
+                }
+            });
+            let mut is_unlimited = room.outline.is_empty();
+            if crate::controls::switch(ui, &mut is_unlimited, "Ground plane").changed() {
+                room.toggle_floor(floor_size);
+                self.draft = None;
+                self.corner = None;
+                self.drag = None;
+            }
+            if !room.is_outside {
+                ui.horizontal(|ui| {
+                    ui.label("Wall height");
+                    let mut height = room.wall_height;
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut height)
+                                .speed(0.01 / METRES_PER_UNIT)
+                                .custom_formatter(crate::inspector::metres)
+                                .custom_parser(crate::inspector::parse_metres)
+                                .suffix(" m")
+                                .range(0.5..=20.),
+                        )
+                        .changed()
+                    {
+                        room.resize_height(height);
+                    }
+                });
+                crate::controls::switch(ui, &mut room.has_ceiling, "Ceiling");
+            }
+        }
+        if self.tool != Tool::Floor && self.wall.is_none() {
+            return;
+        }
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            if self.tool == Tool::Floor && !room.outline.is_empty() {
                 if ui.button("New outline").clicked() {
                     self.draft = Some(vec![]);
                     self.corner = None;
@@ -183,11 +185,6 @@ impl Builder {
                     self.close_outline(room);
                 }
                 if self.draft.is_some() && ui.button("Cancel").clicked() {
-                    self.draft = None;
-                    self.corner = None;
-                }
-                if ui.button("Clear floor boundary").clicked() {
-                    room.outline.clear();
                     self.draft = None;
                     self.corner = None;
                 }
@@ -426,9 +423,6 @@ impl Builder {
         p: Pos2,
         start: Pos2,
     ) {
-        if room.outline.is_empty() && self.draft.is_none() {
-            self.draft = Some(vec![]);
-        }
         let draft = self.draft.is_some();
         let point = room.snap(v.world(p));
         let points = self.draft.as_mut().unwrap_or(&mut room.outline);
@@ -448,6 +442,15 @@ impl Builder {
             if a.distance(start) < 10. {
                 hit = Some(i);
             }
+            if !draft || i + 1 < points.len() {
+                let next = points[(i + 1) % points.len()];
+                let mid = a.lerp(v.at(next, 0.), 0.5);
+                label(
+                    ui,
+                    mid - vec2(0., 17.),
+                    &format!("{:.2} m", point.distance(next) * METRES_PER_UNIT),
+                );
+            }
             if !draft {
                 let b = v.at(points[(i + 1) % points.len()], 0.);
                 label(ui, a + (b - a) * 0.5, "+");
@@ -455,6 +458,32 @@ impl Builder {
                     insert = Some(i + 1);
                 }
             }
+        }
+        if r.hovered() && self.menu.is_none() {
+            let node = v.at(point, 0.);
+            if draft && let Some(&last) = points.last() {
+                let a = v.at(last, 0.);
+                if a.distance(node) > 1. {
+                    ui.painter()
+                        .extend(egui::Shape::dashed_line(&[a, node], (2., GOLD), 7., 4.));
+                    ui.painter().text(
+                        a.lerp(node, 0.5) - vec2(0., 16.),
+                        Align2::CENTER_CENTER,
+                        format!("{:.2} m", point.distance(last) * METRES_PER_UNIT),
+                        FontId::proportional(14.),
+                        GOLD,
+                    );
+                }
+                if points.len() >= 2 && node.distance(v.at(points[0], 0.)) > 1. {
+                    ui.painter().extend(egui::Shape::dashed_line(
+                        &[node, v.at(points[0], 0.)],
+                        (1.5, Color32::LIGHT_GRAY),
+                        2.,
+                        5.,
+                    ));
+                }
+            }
+            ui.painter().circle_stroke(node, 8., (2., GOLD));
         }
         if r.secondary_clicked()
             && let Some(i) = hit
@@ -465,9 +494,12 @@ impl Builder {
         if r.clicked() {
             self.corner = hit;
             if draft {
-                if hit == Some(0) && points.len() >= 3 {
+                if (hit == Some(0) || points.first() == Some(&point)) && points.len() >= 3 {
                     self.close_outline(room);
-                } else if hit.is_none() && points.len() < crate::room::MAX_CORNERS {
+                } else if hit.is_none()
+                    && !points.contains(&point)
+                    && points.len() < crate::room::MAX_CORNERS
+                {
                     points.push(point);
                 }
             }
@@ -529,10 +561,10 @@ impl Builder {
                 if selected { GOLD } else { Color32::WHITE },
             );
             let art = ui.painter();
-            if !v.plan {
+            {
                 art.add(egui::Shape::convex_polygon(
                     vec![a, b, c, d],
-                    Color32::from_white_alpha(43),
+                    preview_colour(w.colours[w.visible_side()], 0.72),
                     stroke,
                 ));
                 for o in &w.openings {
@@ -613,6 +645,7 @@ impl Builder {
                 if r.drag_stopped() && a.distance(q) > 0.01 && room.walls.len() < 128 {
                     self.wall = Some(room.walls.len());
                     room.walls.push(Wall {
+                        colours: [[0.68; 3]; 2],
                         start: a,
                         end: q,
                         openings: vec![],
@@ -641,6 +674,15 @@ impl Builder {
         true
     }
     fn wall_menu(&mut self, ui: &mut Ui, room: &mut Room, index: usize) {
+        let wall = &mut room.walls[index];
+        let side = wall.visible_side();
+        for (label, index) in [("Visible face", side), ("Opposite face", 1 - side)] {
+            ui.horizontal(|ui| {
+                ui.add_sized([100., 22.], egui::Label::new(label));
+                crate::material::colour_button(ui, &mut wall.colours[index]);
+            });
+        }
+        ui.separator();
         if ui.button("Edit wall").clicked() {
             self.detail = None;
             self.tool = Tool::Wall;
@@ -751,7 +793,7 @@ fn gizmo(
     let mut nearest = 7.;
     let initial_angles = *angles;
     let mut colors = colors;
-    if let Some(Drag::Move(_, Some(axis)) | Drag::Rotate(axis, _, _)) = *drag {
+    if let Some(Drag::Move(_, _, Some(axis)) | Drag::Rotate(axis, _, _)) = *drag {
         for (j, c) in colors.iter_mut().enumerate() {
             if j != axis {
                 *c = c.gamma_multiply(0.32);
@@ -759,9 +801,6 @@ fn gizmo(
         }
     }
     for i in 0..3 {
-        if v.plan && i != 1 {
-            continue;
-        }
         let a = vector((i + 1) % 3);
         let b = vector((i + 2) % 3);
         let angle = |p: Pos2| {
@@ -799,19 +838,16 @@ fn gizmo(
         }
     }
     for i in 0..3 {
-        if v.plan && i == 1 {
-            continue;
-        }
         let dir = vector(i).normalized();
         let tip = origin + dir * 76.;
         art.arrow(origin, dir * 76., (2.5, colors[i]));
         label(ui, tip + dir * 10., ["X", "Y", "Z"][i]);
         if r.drag_started() && segment(start, origin + dir * 12., tip) < 8. {
             *angles = initial_angles;
-            *drag = Some(Drag::Move(*position, Some(i)));
+            *drag = Some(Drag::Move(*position, start, Some(i)));
         }
     }
-    if let Some(Drag::Move(initial, axis)) = *drag {
+    if let Some(Drag::Move(initial, start, axis)) = *drag {
         *position = initial;
         if let Some(i) = axis {
             let d = vector(i);
@@ -836,7 +872,12 @@ impl Builder {
     ) {
         let editor = &mut app.editors[app.s.is_study as usize];
         let mut hit = None;
-        for (i, s) in editor.shapes().iter().enumerate() {
+        for (i, s) in editor
+            .shapes()
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.is_visible)
+        {
             let q = v.project(s.center);
             let color = Color32::from(egui::Rgba::from_rgb(
                 s.material.color[0],
@@ -940,9 +981,7 @@ impl Builder {
                 } else {
                     art.circle_filled(q, h * 0.2, Color32::LIGHT_GRAY);
                 }
-                if (start.x - q.x).abs() < h * 0.23
-                    && (start.y - q.y).abs() < h * if v.plan { 0.23 } else { 1. }
-                {
+                if (start.x - q.x).abs() < h * 0.23 && (start.y - q.y).abs() < h {
                     hit = Some((None, i));
                 }
             }
@@ -951,11 +990,16 @@ impl Builder {
             return;
         }
         if r.clicked() || r.secondary_clicked() {
-            if let Some((shape, f)) = hit {
-                editor.objects.selected = shape;
-                if shape.is_none() {
-                    app.selected = f;
-                }
+            if r.clicked() || hit.is_some() {
+                app.choose(
+                    hit.map(|(s, i)| {
+                        s.map_or(
+                            crate::selection::Item::Figure(i),
+                            crate::selection::Item::Shape,
+                        )
+                    }),
+                    ui.input(|i| i.modifiers.command),
+                );
             }
             if self.menu.is_some() && self.wall.is_some() {
                 return;
@@ -963,13 +1007,16 @@ impl Builder {
             if r.secondary_clicked() || (r.clicked() && ui.input(|i| i.any_touches())) {
                 self.menu = Some(p);
                 self.wall = None;
+                self.is_floor_menu = hit.is_none() && inside_floor(&app.s.room.outline, v.world(p));
                 self.add_at = hit.is_none().then_some(app.s.room.snap(v.world(p)));
             }
         }
+        let editor = &mut app.editors[app.s.is_study as usize];
         if let Some(s) = editor
             .objects
             .selected
             .and_then(|i| editor.objects.items.get_mut(i))
+            .filter(|s| s.is_visible)
         {
             gizmo(
                 ui,
@@ -984,7 +1031,13 @@ impl Builder {
                 &mut s.rotation,
             );
             s.constrain();
-        } else if app.s.is_figure_visible {
+        } else if app.s.is_figure_visible
+            && app.s.figures[app.selected].is_visible
+            && matches!(
+                app.selection.last(),
+                Some(crate::selection::Item::Figure(_))
+            )
+        {
             let f = &mut app.s.figures[app.selected];
 
             let mut angles = f.pose().angles[0];
@@ -1009,65 +1062,46 @@ impl Builder {
             && let Some((shape, figure)) = hit
         {
             editor.objects.selected = shape;
+            app.selection = vec![shape.map_or(
+                crate::selection::Item::Figure(figure),
+                crate::selection::Item::Shape,
+            )];
             let position = if let Some(i) = shape {
                 &mut editor.objects.items[i].center
             } else {
                 app.selected = figure;
                 &mut app.s.figures[figure].position
             };
-            self.drag = Some(Drag::Move(*position, None));
+            self.drag = Some(Drag::Move(*position, start, None));
             let delta = app.s.room.snap(v.world(p) - v.world(start));
             position.x += delta.x;
             position.z += delta.y;
         }
     }
     fn object_menu(&mut self, ui: &mut Ui, app: &mut App) {
-        let stage = app.s.is_study as usize;
-        let ed = &mut app.editors[stage];
+        if self.is_floor_menu {
+            ui.horizontal(|ui| {
+                ui.label("Floor colour");
+                crate::material::colour_button(ui, &mut app.s.floor.color);
+            });
+            if self.add_at.is_none() {
+                return;
+            }
+        }
         if let Some(at) = self.add_at {
             egui::containers::menu::SubMenuButton::new("Add object").ui(ui, |ui| {
-                for (label, kind) in [
-                    ("Box", Kind::Block),
-                    ("Sphere", Kind::Sphere),
-                    ("Cylinder", Kind::Cylinder),
-                    ("2D plane", Kind::Plane),
-                ] {
-                    if ui.button(label).clicked() {
-                        let mut s = Shape::new(kind, 0);
-                        s.center.x = at.x;
-                        s.center.z = at.y;
-                        s.constrain();
-                        ed.objects.selected = Some(ed.objects.items.len());
-                        ed.objects.items.push(s);
-                        self.menu = None;
-                    }
-                }
-                for (name, _) in crate::models::BUNDLED {
-                    if ui
-                        .add_enabled(
-                            app.s.figures.len() < app.r.capacity,
-                            egui::Button::new(name),
-                        )
-                        .clicked()
-                    {
-                        let mut f = crate::Mannequin::new(name);
-                        f.position = glam::vec3(at.x, 0., at.y);
-                        app.selected = app.s.figures.len();
-                        app.s.figures.push(f);
-                        app.s.is_figure_visible = true;
-                        ed.objects.selected = None;
-                        self.menu = None;
-                    }
+                if app.add_object_menu(ui, Some(at)) {
+                    self.menu = None;
                 }
             });
             return;
         }
+        let ed = &mut app.editors[app.s.is_study as usize];
         ui.set_width(196.);
         ui.spacing_mut().item_spacing = vec2(4., 4.);
         if let Some(i) = ed.objects.selected {
             dimensions(ui, &mut ed.objects.items[i]);
-        } else {
-            let f = &mut app.s.figures[app.selected];
+        } else if let Some(f) = app.s.figures.get_mut(app.selected) {
             ui.horizontal(|ui| {
                 ui.strong(&f.model);
                 if ui.button("↺").on_hover_text("Reset size & angle").clicked() {
@@ -1128,7 +1162,6 @@ impl Builder {
             let mut v = View {
                 origin: rect.center() + vec2(0., rect.height() * 0.08),
                 k,
-                plan: self.is_plan,
             };
             v.origin -= v.at(self.focus, 0.) - v.origin;
             let n = (12. / room.grid).ceil() as i32;
@@ -1147,14 +1180,8 @@ impl Builder {
             let outline = self.draft.as_ref().unwrap_or(&room.outline);
             let mut path: Vec<_> = outline.iter().map(|&x| v.at(x, 0.)).collect();
             if self.draft.is_none() && !path.is_empty() {
-                paint_floor(
-                    ui,
-                    v,
-                    outline,
-                    0.,
-                    Color32::from_rgba_unmultiplied(246, 205, 155, 45),
-                );
-                if room.has_ceiling && !room.is_outside && !v.plan {
+                paint_floor(ui, v, outline, 0., preview_colour(app.s.floor.color, 0.48));
+                if room.has_ceiling && !room.is_outside {
                     paint_floor(
                         ui,
                         v,
@@ -1166,7 +1193,7 @@ impl Builder {
                 path.push(path[0]);
             }
             if path.len() > 1 {
-                if room.has_ceiling && !room.is_outside && !v.plan {
+                if room.has_ceiling && !room.is_outside {
                     ui.painter().add(egui::Shape::line(
                         path.iter()
                             .map(|q| *q - vec2(0., k * room.wall_height))
@@ -1176,15 +1203,29 @@ impl Builder {
                 }
                 ui.painter().add(egui::Shape::line(path, (2., GOLD)));
             }
-            if self.tool == Tool::Floor {
+            if self.tool == Tool::Floor && !room.outline.is_empty() {
                 self.floor(ui, v, &r, room, p, start);
             }
             if !room.is_outside {
                 self.walls(ui, v, &r, room, p, start);
             }
+            if r.secondary_clicked()
+                && self.tool == Tool::Floor
+                && inside_floor(&room.outline, v.world(p))
+                && !room.outline.iter().any(|&a| v.at(a, 0.).distance(p) < 10.)
+            {
+                self.menu = Some(p);
+                self.wall = None;
+                self.add_at = None;
+                self.is_floor_menu = true;
+            }
+            if r.clicked() && self.tool != Tool::Object {
+                app.choose(None, false);
+            }
             self.objects(ui, app, v, &r, p, start);
         }
         if self.tool == Tool::Object
+            && !app.selection.is_empty()
             && self.detail.is_none()
             && self.menu.is_none()
             && !ctx.egui_wants_keyboard_input()
@@ -1229,6 +1270,7 @@ impl Builder {
         self.menu(&ctx, app, r.secondary_clicked());
     }
     pub fn edit_at(&mut self, q: Pos2) {
+        self.is_floor_menu = false;
         self.menu = Some(q);
         self.add_at = None;
         self.wall = None;
@@ -1266,51 +1308,102 @@ impl Builder {
     }
 }
 impl App {
-    fn remove_selected(&mut self) {
+    pub fn add_object_menu(&mut self, ui: &mut Ui, at: Option<Vec2>) -> bool {
         let ed = &mut self.editors[self.s.is_study as usize];
-        if let Some(index) = ed.objects.selected.take() {
-            ed.objects.items.remove(index);
-            self.s
-                .lighting
-                .target_removed(crate::lighting::AimTarget::Shape {
-                    is_study: self.s.is_study,
-                    index,
-                });
-        } else if self.s.figures.len() > 1 {
-            self.s
-                .lighting
-                .target_removed(crate::lighting::AimTarget::Mannequin(self.selected));
-            self.s.figures.remove(self.selected);
-            self.selected = 0;
-            if self.s.figures.len() == 1 {
-                self.s.figures[0].is_visible = true;
+        for (label, kind) in [
+            ("Box", Kind::Block),
+            ("Sphere", Kind::Sphere),
+            ("Cylinder", Kind::Cylinder),
+            ("2D plane", Kind::Plane),
+        ] {
+            if ui.button(label).clicked() {
+                ed.add(kind, at);
+                self.selection = vec![crate::selection::Item::Shape(ed.shapes().len() - 1)];
+                ui.close();
+                return true;
             }
-        } else {
-            self.s.is_figure_visible = false;
         }
+        ui.separator();
+        for (name, _) in crate::models::BUNDLED {
+            if ui
+                .add_enabled(
+                    self.s.figures.len() < self.r.capacity,
+                    egui::Button::new(name),
+                )
+                .clicked()
+            {
+                let mut f = crate::Mannequin::new(name);
+                let point = at.unwrap_or_else(|| {
+                    let mut point = Vec2::ZERO;
+                    while self
+                        .s
+                        .figures
+                        .iter()
+                        .any(|f| f.position.xz().distance(point) < 0.6)
+                    {
+                        point.x += 0.8;
+                    }
+                    point
+                });
+                f.position = glam::vec3(point.x, 0., point.y);
+                self.selected = self.s.figures.len();
+                self.s.figures.push(f);
+                self.selection = vec![crate::selection::Item::Figure(self.selected)];
+                self.s.is_figure_visible = true;
+                ed.objects.selected = None;
+                ui.close();
+                return true;
+            }
+        }
+        false
     }
     pub fn building(&self) -> bool {
         self.tab == Tab::Stage && self.builder.is_open
     }
-    pub fn build_controls(&mut self, ui: &mut Ui) {
-        if ui
-            .button(if self.builder.is_open {
-                "Return to scene"
-            } else {
-                "Build room"
-            })
-            .clicked()
-        {
-            self.builder.is_open ^= true;
+    pub fn build_controls(&mut self, ui: &mut Ui, is_builder: bool) {
+        let title = if is_builder {
+            "Return to scene"
+        } else {
+            "Build room"
+        };
+        let ink = Color32::from_rgb(39, 27, 14);
+        let button = ui.add_sized(
+            [ui.available_width(), 33.],
+            egui::Button::new(egui::RichText::new(title).strong().color(ink)).fill(GOLD),
+        );
+        let dir = if is_builder { -1. } else { 1. };
+        ui.painter().arrow(
+            button.rect.center() + vec2(dir * (button.rect.width() * 0.5 - 28.), 0.),
+            vec2(dir * 13., 0.),
+            (1.6, ink),
+        );
+        if button.clicked() {
+            self.tab = Tab::Stage;
+            self.builder.is_open = !is_builder;
             self.builder.menu = None;
+            self.windows.reopen();
         }
-        if self.building() {
-            self.builder.toolbar(ui, &mut self.s.room);
-            ui.separator();
+        if is_builder {
+            self.builder
+                .toolbar(ui, &mut self.s.room, self.s.floor_size);
         }
     }
 }
 
+fn preview_colour([r, g, b]: [f32; 3], alpha: f32) -> Color32 {
+    egui::Rgba::from_rgba_unmultiplied(r, g, b, alpha).into()
+}
+fn inside_floor(points: &[Vec2], p: Vec2) -> bool {
+    points.is_empty()
+        || points
+            .iter()
+            .zip(points.iter().cycle().skip(1))
+            .fold(false, |inside, (a, b)| {
+                inside
+                    ^ ((a.y > p.y) != (b.y > p.y)
+                        && p.x < a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y))
+            })
+}
 fn paint_floor(ui: &Ui, v: View, outline: &[Vec2], h: f32, color: Color32) {
     crate::room::floor_tiles(outline, |points| {
         ui.painter().add(egui::Shape::convex_polygon(
@@ -1319,4 +1412,69 @@ fn paint_floor(ui: &Ui, v: View, outline: &[Vec2], h: f32, color: Color32) {
             Stroke::NONE,
         ));
     });
+}
+
+#[test]
+fn object_drag_keeps_axis_displacement_on_release() {
+    use egui::{Event, PointerButton, RawInput};
+    for is_snapping in [true, false] {
+        let ctx = egui::Context::default();
+        let mut room = Room::default();
+        room.is_snapping = is_snapping;
+        let view = View {
+            origin: egui::pos2(200., 200.),
+            k: 100.,
+        };
+        let axis = vec2(0.866, 0.5);
+        let from = view.origin + axis * 65.;
+        let to = from + axis * 40.;
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut position = Vec3::ZERO;
+        let mut angles = Vec3::ZERO;
+        let mut drag = None;
+        for event in [
+            Event::PointerMoved(from),
+            button(from, true),
+            Event::PointerMoved(to),
+            button(to, false),
+        ] {
+            let _ = ctx.run_ui(
+                RawInput {
+                    events: vec![event],
+                    ..Default::default()
+                },
+                |ui| {
+                    let r = ui.interact(
+                        ui.max_rect(),
+                        ui.id().with("build"),
+                        egui::Sense::click_and_drag(),
+                    );
+                    let p = ui.input(|i| i.pointer.hover_pos()).unwrap();
+                    let start = ui.input(|i| i.pointer.press_origin()).unwrap_or(p);
+                    gizmo(
+                        ui,
+                        view,
+                        &r,
+                        &room,
+                        p,
+                        start,
+                        &mut drag,
+                        position,
+                        &mut position,
+                        &mut angles,
+                    );
+                },
+            );
+        }
+        let expected = if is_snapping { room.grid } else { 0.4 };
+        assert!(
+            position.abs_diff_eq(Vec3::X * expected, 1e-5),
+            "{position:?}"
+        );
+    }
 }

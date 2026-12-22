@@ -5,6 +5,7 @@ struct Edit {
     scene: Scene,
     editors: [Editor; 2],
     selected: usize,
+    selection: Vec<crate::selection::Item>,
     lights: LightEditor,
     views: Vec<(String, Camera)>,
 }
@@ -15,6 +16,7 @@ impl Edit {
             scene: app.s.clone(),
             editors: app.editors.clone(),
             selected: app.selected,
+            selection: app.selection.clone(),
             lights: app.lights.clone(),
             views: app.nav.views.clone(),
         }
@@ -38,6 +40,7 @@ impl Edit {
         app.s = self.scene;
         app.editors = self.editors;
         app.selected = self.selected;
+        app.selection = self.selection;
         app.lights = self.lights;
         app.nav.views = self.views;
     }
@@ -147,6 +150,7 @@ mod tests {
             },
             editors: Default::default(),
             selected: 0,
+            selection: vec![],
             lights: Default::default(),
             views: vec![],
         }

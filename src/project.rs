@@ -58,8 +58,8 @@ fn scale_lengths(value: &mut serde_json::Value, factor: f64) {
             }
             for (key, v) in map {
                 match key.as_str() {
-                    "outline" | "wall_height" | "grid" | "start" | "end" | "position"
-                    | "target" | "radius" | "center" | "size" | "floor_size"
+                    "outline" | "saved_outline" | "wall_height" | "grid" | "start" | "end"
+                    | "position" | "target" | "radius" | "center" | "size" | "floor_size"
                     | "figure_position" | "translation" | "scatter_depth" | "fly_speed"
                     | "orbit_point" => scale(v, factor),
                     "height" if camera => scale(v, factor),
@@ -390,7 +390,7 @@ impl Project {
     pub fn apply(mut self, app: &mut App) -> Result<(), String> {
         let limit = app.r.model_limit;
         let models = Models::build(Some(&self.rigs), limit)?;
-        if self.scene.figures.is_empty() {
+        if self.scene.figures.is_empty() && self.scene.is_figure_visible {
             let mut first = Mannequin::new(self.active_model.as_deref().unwrap_or("BodyChan"));
             first.position = self.scene.figure_position;
             for (name, r) in self.rigs {
@@ -414,11 +414,26 @@ impl Project {
             }
         }
         app.selected = 0;
+        app.selection.clear();
         app.history = Default::default();
         app.windows.pane = None;
         app.r.install(models);
         for figure in &mut self.scene.figures {
             figure.constrain_ground(app.r.rig_for(&figure.model));
+        }
+        if self.scene.is_floor_finite && self.scene.room.outline.is_empty() {
+            self.scene.room.toggle_floor(self.scene.floor_size);
+        }
+        self.scene.is_floor_finite = false;
+        self.scene.is_optical = false;
+        if !self.scene.is_figure_visible && !self.scene.figures.is_empty() {
+            for f in &mut self.scene.figures {
+                f.is_visible = false;
+            }
+            self.scene.is_figure_visible = true;
+        }
+        if self.scene.figures.first().is_some_and(|f| f.is_visible) {
+            app.selection.push(crate::selection::Item::Figure(0));
         }
         app.s = self.scene;
         app.editors = self.stages.map(Editor::from_shapes);
@@ -427,7 +442,7 @@ impl Project {
         app.nav.speed = self.fly_speed;
         app.nav.is_clean = self.is_clean;
         app.nav.is_locked = self.is_locked;
-        app.is_placing = false;
+        app.is_placing = true;
         app.builder = Default::default();
         app.tab = crate::Tab::Stage;
         app.lights = crate::light_ui::LightEditor::for_scene(&app.s.lighting);
@@ -503,6 +518,7 @@ mod tests {
         project.scene.room.outline =
             vec![vec2(-2., -2.), vec2(2., -2.), vec2(2., 2.), vec2(-2., 1.)];
         project.scene.room.walls.push(crate::room::Wall {
+            colours: [[0.68; 3]; 2],
             start: vec2(-1., -1.),
             end: vec2(1., -1.),
             openings: vec![crate::room::Opening {
@@ -698,6 +714,24 @@ mod tests {
         assert_ne!(figures[0].pose().material, figures[1].pose().material);
         project.scene.figures[0].scale = 0.;
         assert!(project.write(&path).is_err());
+    }
+
+    #[test]
+    fn unlimited_floor_restores_edited_outline_after_reopening() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("floor.lightstudy");
+        let mut project = example();
+        let mut room = Scene::new_studio().room;
+        assert_eq!(room.outline.len(), 4);
+        room.outline[0].x -= 0.5;
+        let expected = room.outline.clone();
+        room.toggle_floor(project.scene.floor_size);
+        project.scene.room = room;
+        project.write(&path).unwrap();
+        let mut scene = Project::read(&path).unwrap().scene;
+        assert!(scene.room.outline.is_empty());
+        scene.room.toggle_floor(scene.floor_size);
+        assert_eq!(scene.room.outline, expected);
     }
 
     #[test]

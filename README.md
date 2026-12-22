@@ -2,7 +2,7 @@
 
 A desktop lighting reference for 2D artists. Pose a mannequin and study how the lighting changes as you move a spotlight.
 
-- [ ] Start in **Studio** or choose **Colour study** for a red block and white sphere.
+- [ ] Choose **Build room** in Scene to reshape the starting square floor.
 - [ ] Add objects, move them by dragging and use the colour swatch to study reflected light.
 - [ ] Open **Lighting** to aim a light, soften its shadows or add a stencil.
 - [ ] Open **Materials** to edit colour, roughness, reflective finishes and glass.
@@ -10,7 +10,7 @@ A desktop lighting reference for 2D artists. Pose a mannequin and study how the 
 ## Floating workspaces
 
 - Use the upper-left icons to switch between **Environment**, **Lighting**, **Materials** and **Camera**.
-- Select on the left and adjust on the right. Drag either title bar to move its window.
+- Select on the left and adjust on the right. Drag a title bar to move a window. Nearby windows align within 12 px with an 8 px gap. Pin a window to lock it in place across workspaces.
 - Click the active workspace icon to reopen closed windows. Use **↺** to reset their positions.
 - Open **File** for project actions, undo, rendering settings and PNG export.
 
@@ -26,22 +26,22 @@ BodyChan and BodyKun travel with the project, including both meshes and their cr
 
 ## Build a room
 
-- Open **Environment → Build room** to work in Isometric or Plan. **Return to scene** restores the camera.
-- Use **Floor** to click a polygon outline. Close it on the first corner. Drag a corner or an edge midpoint to reshape it. Right-click a corner to remove it.
-- Drag each **Wall** separately. Right-click it to edit, add windows or doors, or remove it. In Wall detail, drag across the wall to cut an opening, then drag its corners to resize it.
+- Open **Environment → Build room** to work in isometric view. **Return to scene** restores the camera.
+- Choose **Floor → New outline** and click each corner. The moving node follows Snap. Edge labels show metres and a dotted guide previews closure. Close it on the first corner. Drag a corner or an edge midpoint to reshape it. Right-click a corner to remove it.
+- Drag each **Wall** separately. Right-click the wall to edit it, add windows or doors, or remove it. Use the **Visible face** and **Opposite face** swatches to colour each side independently. In Wall detail, drag across the wall to cut an opening, then drag its corners to resize it.
 - **Outdoor** hides walls and the ceiling. Switching back to Indoor restores them.
 - In **Object**, right-click the grid to add an item. Drag arrows to move, rings to rotate and right-click a selection for size controls.
 - **Snap** shares grid spacing across floor, wall and placement tools. Choose a separate rotation increment in the same menu.
 
 ## Environment objects
 
-- Use **+ Block**, **+ Sphere**, **+ Cylinder** or **+ Plane**. Clear **Mannequins** for a still life.
+- Older files with two object lists can switch between them in **Project**. Both lists are saved together.
+- Use **Objects → +** to add a Box, Sphere, Cylinder, 2D plane, BodyChan or BodyKun.
 - Click a shape or use the object list. Drag its surface to move across the view. Drag the red X, green Y or blue Z arrowhead for one axis. The blue arrow controls world depth.
-- Drag or type the position and size values. The coloured axis labels show which dimensions change together. A sphere shares one diameter across X, Y and Z. A cylinder shares X and Z, with Y for height. Resizing keeps the base at its current height. **Floor** places the object on the ground. Check **Ignore ground collision** to lower a shape through the floor. This is also available under **Move mannequin**. The floor stays visible.
-- Use the swatch to edit colour or tint. **Deselect** hides the arrows.
+- Drag or type the position and size values. The coloured axis labels show which dimensions change together. A sphere shares one diameter across X, Y and Z. A cylinder shares X and Z, with Y for height. Resizing keeps the base at its current height. **Floor** places the object on the ground. Check **Ignore ground collision** to lower a shape through the floor. This is also available under **Move**. The floor stays visible.
+- Use the swatch to edit colour or tint. Click empty space to hide the arrows.
 - **Undo** (Ctrl+Z) and **Redo** (Ctrl+Shift+Z or Ctrl+Y) cover objects, figures, poses, materials, lights, masks, bounce settings and saved view edits. Each drag takes one step. History keeps the last 100 edits. Flying and recalling views stay out of history.
-- Check **Scene → Limit floor size** to adjust **Width X** and **Depth Z** from 0.1 to 100 scene units. The floor stays centred at the origin. Rays outside the rectangle see the backdrop. Ground collision still uses Y = 0. Uncheck the box to restore the infinite floor without losing its dimensions.
-- Studio and Colour study have separate objects. They share the figures, lights, floor and history.
+- Turn on **Ground plane** in **Build room** to hide the boundary. Turn it off to restore the previous outline. Right-click the floor in Floor mode to change its colour.
 - Planes are two-sided rectangles with no thickness. Set width and height, then drag or type the X, Y and Z rotations in degrees. The other shapes stay aligned with the world axes.
 - Select a plane and choose **Import PNG / JPEG / HDR / EXR** or drop an image on the window in Environment or Materials. Import fits the aspect ratio and sets the base colour to white. The picture receives light and casts shadows, including PNG cutouts. Adjust its colour using the swatch. Use **Remove image** to clear it. HDR and EXR planes can use any aspect ratio. Their linear RGB values are stored in RGBE, without normalising exposure. The image acts as a surface texture with no emission. EXR alpha is ignored.
 - Plane images keep up to 2,048 pixels on the longest side, with a combined 32 MiB budget for decoded RGBA pixels across both stages.
@@ -61,7 +61,6 @@ BodyChan and BodyKun travel with the project, including both meshes and their cr
 - A bright local source behind a scattering material can show through as a soft, tinted glow. This approximation uses the distance to the back face and fades with thickness. Use a nonzero source radius and increase scattering depth for stronger backlighting.
 - Backlight a plane for thin translucent fabric. Light spreads sideways and reaches the camera from either face. The floor spreads light on its top face only.
 - **Clear coat** adds a glossy layer. Its **Colour** filters the underlying material and emission. Its **IOR** controls the surface reflection and refraction through the coating. Raising **Coat roughness** softens its highlights and blurs both reflections and transmitted light underneath. With coat strength at zero, only base roughness applies. For polished latex, start with a dark saturated base, roughness 0.88, specular strength 1, coat strength 1, coat roughness 0.12 and reflectivity and translucency 0. Try large softboxes. This approximation follows the layered dielectric approach in [OpenPBR](https://help.maxon.net/r3d/houdini/en-us/Content/html/Material%2BOpenPBR.html).
-- **Reflective + glass** in Environment adds the demo props. Reflections and refraction work at zero diffuse bounces.
 
 Older projects load with their active base colour or optical tint and roughness. Mirror and Reflective migrate to full reflectivity, Glass to full translucency. Projects using the retired Female and Male rigs are unsupported.
 
@@ -138,7 +137,7 @@ Hardware ray tracing uses Vulkan ray queries for figure meshes. With 512 or more
 
 New scenes start with BodyChan in a T-pose. Choose BodyKun in **Environment** or launch with `--model bodykun`. Add `--t-pose` to the capture command for the initial pose.
 
-Capture mode opens the posed study with optics enabled, saves the window at the selected sample count and exits. Add `--mask path.png` to include a mask. Black blocks light and white transmits it. Masks are resampled to 256 × 256 using luminance.
+Capture mode opens the posed study with a block and sphere, saves the window at the selected sample count and exits. Add `--mask path.png` to include a mask. Black blocks light and white transmits it. Masks are resampled to 256 × 256 using luminance.
 
 **Rendering → Samples** selects powers of two from 1 to 4,096. The default is 128. Dragging uses half resolution per axis and one diffuse bounce unless disabled. Releasing returns to the selected depth and refines up to the chosen sample count at viewport resolution capped at 3840 × 2160.
 
@@ -152,10 +151,10 @@ Each size preserves 64 grid cells per scene unit. Doubling the side length from 
 
 BodyChan and BodyKun are built into the app. Each figure keeps its own pose, joint limits and material. The benchmark uses BodyKun in its default T-pose.
 
-- In **Environment**, click **+ Add** beside **Mannequins**. Up to eight figures can share a scene, depending on GPU storage. You can use the same model more than once.
-- Use the numbered list to select a figure. **Visible** hides one figure and **Remove** deletes it. Clear **Mannequins** to hide the whole group.
-- Drag **Scale** or enter **Standing height** in scene units. The height refers to the standing model, so sitting down keeps its proportions.
-- Enable **Move mannequin** in Environment to drag the white centre or an axis tip. You can also enter X, Y and Z offsets, drop the figure to the floor or reset its position. The placement stays the same when switching models or poses.
+- Choose **Objects → +** in Scene or Builder. Add up to eight figures, subject to GPU capacity.
+- Use the eye to hide an item from the viewport, lighting and exports. Ctrl-click to select several rows or objects. Click empty space to deselect. Trash deletes the selection in one undo step.
+- Choose **Model** and adjust **Height** in metres. The standing height scales the whole figure regardless of pose.
+- Enable **Move** in Environment to drag the white centre or an axis tip. You can also enter X, Y and Z offsets, drop the figure to the floor or reset its position. The placement stays the same when switching models or poses.
 
 ### Optional CGTrader mannequins
 
@@ -178,16 +177,16 @@ The converter writes `assets/bodychan.lsh` and `assets/bodykun.lsh`. It maps the
 
 ### Pose a mannequin
 
-Choose **T-pose**, **Wave**, **Seated**, **Balance** or **Spear** in the scene panel. Selecting a preset replaces the current pose. For repeatable captures, use e.g. `cargo run --release -- --model bodychan --balance --capture balance.png`. The other study flags are `--seated` and `--spear`.
+Choose **T-pose**, **Wave**, **Seated**, **Balance** or **Spear** under **Environment → Pose**. Add saves the current joints under a name. Edit updates a named pose from the current joints. Delete removes it from the menu. These actions apply to built-ins too. The library is shared across projects on this device. Existing figures keep their own poses. For repeatable captures, use e.g. `cargo run --release -- --model bodychan --balance --capture balance.png`. The other study flags are `--seated` and `--spear`.
 
 - **Seated** checks the bent legs, the elbow resting on the raised knee and the hand near the cheek. No seat prop is included.
 - [**Balance**](https://www.posemaniacs.com/tools/viewer/poses/01HQDFKPCBXQWMN63S1VQMQVK1) checks the palms, overhead shoulder and raised knee.
 - [**Spear**](https://www.posemaniacs.com/tools/viewer/poses/01HM418K96514ZRAKKEJQN7NFP) checks the staggered stance and raised arms. Hands have fixed fingers and there is no spear prop.
 
-1. Turn on **Pose joints** and select a dot or choose a joint by name.
+1. Choose **Pose** and select a dot or choose a joint by name.
 2. Drag the red X, green Y or blue Z ring around the joint. Each ring follows its joint axis. Drag along the line when a ring appears edge-on. Use the matching slider for precise angles. The elbow’s Y control turns the palm around the forearm axis.
 3. Use **Reset joint** for one joint or **Reset pose** to return to the supplied stance.
-4. Turn off **Pose joints** to hide the handles while keeping the pose.
+4. Choose **Move** to hide the handles while keeping the pose.
 
 Each bundled mannequin has 15 editable joints. Both collarbones follow arm movement automatically. Dual quaternion skinning helps preserve volume at bent joints. Wrist limits reduce sideways movement near full flexion. Joint limits are approximate. Re-enabling limits preserves existing angles and lets you move back into range. Extreme rotations can pinch the mesh, and feet can pass through the floor. Ground collision applies to placement only. Joint posing and object-to-object collisions are unconstrained.
 

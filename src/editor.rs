@@ -137,15 +137,21 @@ impl Editor {
     pub fn shapes(&self) -> &[Shape] {
         &self.objects.items
     }
-    fn add(&mut self, kind: Kind) {
+    pub fn add(&mut self, kind: Kind, at: Option<glam::Vec2>) {
         let i = self.objects.items.len();
         let mut shape = Shape::new(kind, i);
-        while self
-            .shapes()
-            .iter()
-            .any(|s| s.center.distance(shape.center) < 0.1)
-        {
-            shape.center.y += shape.size.y;
+        if let Some(at) = at {
+            shape.center.x = at.x;
+            shape.center.z = at.y;
+            shape.constrain();
+        } else {
+            while self
+                .shapes()
+                .iter()
+                .any(|s| s.center.distance(shape.center) < 0.1)
+            {
+                shape.center.y += shape.size.y;
+            }
         }
         self.objects.items.push(shape);
         self.objects.selected = Some(i);
@@ -230,19 +236,7 @@ impl Editor {
         }
     }
 
-    pub fn object_list(&mut self, ui: &mut Ui) {
-        ui.separator();
-        ui.strong("Objects");
-        ui.horizontal_wrapped(|ui| {
-            for kind in [Kind::Block, Kind::Sphere, Kind::Cylinder, Kind::Plane] {
-                if ui.button(format!("+ {kind:?}")).clicked() {
-                    self.add(kind);
-                }
-            }
-        });
-    }
-    pub fn controls(&mut self, ui: &mut Ui) -> Option<usize> {
-        let mut deleted = None;
+    pub fn controls(&mut self, ui: &mut Ui) {
         if let Some(i) = self.objects.selected {
             let s = &mut self.objects.items[i];
             ui.scope(|ui| {
@@ -257,24 +251,14 @@ impl Editor {
                 });
                 s.constrain();
             });
-            ui.horizontal(|ui| {
-                if ui.button("Deselect").clicked() {
-                    self.objects.selected = None;
-                }
-                if ui.button("Delete").clicked() {
-                    self.objects.items.remove(i);
-                    deleted = Some(i);
-                    self.objects.selected = None;
-                }
-            });
         }
-        deleted
     }
     fn pick(&self, view: Rect, pos: Pos2, camera: Camera) -> Option<usize> {
         let (origin, dir) = camera.ray(view, pos);
         self.shapes()
             .iter()
             .enumerate()
+            .filter(|(_, s)| s.is_visible)
             .filter_map(|(i, s)| s.hit(origin, dir).map(|t| (i, t)))
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(i, _)| i)
@@ -302,14 +286,10 @@ impl Editor {
                 self.objects.selected = picked;
             }
         }
-        if surface.clicked()
-            && let Some(pos) = surface.interact_pointer_pos()
-        {
-            self.objects.selected = self.pick(view, pos, camera);
-        }
         let is_object_drag =
             surface.dragged() && ui.data(|data| data.get_temp::<bool>(drag_id).unwrap_or(false));
         if let Some(i) = self.objects.selected
+            && self.objects.items[i].is_visible
             && let Some((center, scale)) = camera.project(view, self.objects.items[i].center)
         {
             let s = &mut self.objects.items[i];
