@@ -83,6 +83,7 @@ impl Environment {
 }
 
 pub const PLANE_BUDGET: usize = 32 * 1024 * 1024;
+pub const SKY_BINS: usize = 1 << 16;
 impl Picture {
     pub fn import(path: &Path, is_sky: bool) -> Result<Self, String> {
         let mut reader = ImageReader::open(path)
@@ -221,7 +222,8 @@ impl Picture {
         // The coarse CDF covers all tiles. Bright tiles additionally carry
         // a conditional CDF at native resolution, including partial edge tiles.
         let base = words.len();
-        words.resize(base + 2 * tiles, 0);
+        let bins = base + 2 * tiles;
+        words.resize(bins + SKY_BINS + 1, 0);
         let sum = masses.iter().sum::<f64>();
         let mut cumulative = 0.;
         for (tile, mass) in masses.into_iter().enumerate() {
@@ -271,6 +273,16 @@ impl Picture {
                 }
             }
         }
+        // Adjacent entries bound the exact inverse CDF search. Power-of-two
+        // bin edges are representable in both Rust and the shader.
+        let mut tile = 0;
+        for i in 0..=SKY_BINS {
+            let edge = i as f32 / SKY_BINS as f32;
+            while tile + 1 < tiles && f32::from_bits(words[base + 2 * tile]) <= edge {
+                tile += 1;
+            }
+            words[bins + i] = tile as u32;
+        }
         mean as f32
     }
     pub fn bytes(&self) -> usize {
@@ -299,6 +311,23 @@ impl Picture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sky_search_bounds_include_exact_edges_and_skip_empty_tiles() {
+        let mut pixels = image::Rgb32FImage::from_pixel(64, 32, image::Rgb([0.; 3]));
+        for x in [4, 36] {
+            pixels.put_pixel(x, 12, image::Rgb([1.; 3]));
+        }
+        let sky = Picture::panorama("test".into(), DynamicImage::ImageRgb32F(pixels)).unwrap();
+        let mut words = vec![];
+        sky.append_sky_cdf(&mut words);
+        let bins = &words[2 * 32..][..=SKY_BINS];
+        assert_eq!(bins[0], 8);
+        assert_eq!(bins[SKY_BINS / 2 - 1], 8);
+        assert_eq!(bins[SKY_BINS / 2], 12);
+        assert_eq!(bins[SKY_BINS - 1], 12);
+        assert_eq!(bins[SKY_BINS], 31);
+    }
 
     #[test]
     fn sky_distribution_covers_partial_tiles_and_wraps_bright_texels() {

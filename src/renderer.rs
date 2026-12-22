@@ -13,6 +13,7 @@ use eframe::{egui, egui_wgpu::RenderState, wgpu::*};
 const TILE_WIDTH: u32 = 8;
 const TILE_HEIGHT: u32 = 4;
 const GROUP_SIZE: u32 = TILE_WIDTH * TILE_HEIGHT;
+const ORDER_TILE: u32 = 16;
 const CELLS_PER_UNIT: u32 = 64;
 const PHOTON_COUNT: u32 = 131072;
 const PHOTON_WORDS: u64 = 8;
@@ -53,6 +54,7 @@ pub fn caustic_bytes(size: u32) -> u64 {
 struct Pipelines {
     main: ComputePipeline,
     caustics: ComputePipeline,
+    order: ComputePipeline,
     is_hardware: bool,
 }
 impl Pipelines {
@@ -67,12 +69,15 @@ impl Pipelines {
 const TILE_WIDTH:u32={TILE_WIDTH}u;
 const TILE_HEIGHT:u32={TILE_HEIGHT}u;
 const GROUP_SIZE:u32={GROUP_SIZE}u;
+const ORDER_TILE:u32={ORDER_TILE}u;
+const SKY_BINS:u32={}u;
 const REUSE:u32={}u;
 const CELLS_PER_UNIT:f32={CELLS_PER_UNIT}.;
 const PHOTON_WORDS:u32={PHOTON_WORDS}u;
 {}
 {}
 {}",
+            crate::picture::SKY_BINS,
             reuse as u32,
             concat!(
                 include_str!("triangle_traversal.wgsl"),
@@ -104,8 +109,46 @@ const PHOTON_WORDS:u32={PHOTON_WORDS}u;
         Self {
             main: pipeline("main"),
             caustics: pipeline("photons"),
+            order: pipeline("order_pixels"),
             is_hardware,
         }
+    }
+
+    fn pixel_order(&self, gpu: &RenderState, width: u32, height: u32) -> TextureView {
+        let d = &gpu.device;
+        let view = d
+            .create_texture(&TextureDescriptor {
+                label: Some("Pixel order"),
+                size: Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::R32Uint,
+                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let group = d.create_bind_group(&BindGroupDescriptor {
+            label: None,
+            layout: &self.order.get_bind_group_layout(0),
+            entries: &[BindGroupEntry {
+                binding: 17,
+                resource: BindingResource::TextureView(&view),
+            }],
+        });
+        let mut enc = d.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&self.order);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(width.div_ceil(ORDER_TILE), height.div_ceil(ORDER_TILE), 1);
+        }
+        gpu.queue.submit([enc.finish()]);
+        view
     }
 }
 
@@ -401,6 +444,7 @@ impl Renderer {
             })
             .create_view(&Default::default())
         });
+        let order = self.pipelines.pixel_order(&self.gpu, width, height);
         let group = [0, 1].map(|i| {
             let mut bindings = entries.clone();
             bindings.push(BindGroupEntry {
@@ -410,6 +454,10 @@ impl Renderer {
             bindings.push(BindGroupEntry {
                 binding: 15,
                 resource: BindingResource::TextureView(&slots[1 - i]),
+            });
+            bindings.push(BindGroupEntry {
+                binding: 16,
+                resource: BindingResource::TextureView(&order),
             });
             d.create_bind_group(&BindGroupDescriptor {
                 label: None,

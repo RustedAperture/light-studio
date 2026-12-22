@@ -895,12 +895,37 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
     }
     return light;
 }
+@group(0) @binding(16) var pixel_order:texture_2d<u32>;
+@group(0) @binding(17) var order_out:texture_storage_2d<r32uint,write>;
+var<workgroup> bins:array<atomic<u32>,64>;
+
+// Nearby pixels with similar first random values tend to take the same material
+// branches. Later samples XOR the same bits into every pixel's digital shift.
+@compute @workgroup_size(ORDER_TILE,ORDER_TILE)
+fn order_pixels(@builtin(global_invocation_id) pos:vec3u,@builtin(workgroup_id) group:vec3u){
+    let size=textureDimensions(order_out);
+    let base=group.xy*ORDER_TILE;
+    let index=pos.y*size.x+pos.x;
+    let bucket=u32(primary_sample(index,0u).z*64.);
+    var rank=atomicAdd(&bins[bucket],1u);
+    workgroupBarrier();
+    for(var i=0u;i<bucket;i++){rank+=atomicLoad(&bins[i]);}
+
+    let tile=rank/GROUP_SIZE;
+    let columns=ORDER_TILE/TILE_WIDTH;
+    let offset=vec2u(tile%columns,tile/columns)*vec2u(TILE_WIDTH,TILE_HEIGHT);
+    let slot=vec2u(rank%TILE_WIDTH,(rank%GROUP_SIZE)/TILE_WIDTH);
+    // Partial tiles keep their original order so no valid pixel maps outside the image.
+    let dest=select(pos.xy,base+offset+slot,all(base+ORDER_TILE<=size));
+    if all(pos.xy<size){textureStore(order_out,dest,vec4u(index));}
+}
 @compute @workgroup_size(TILE_WIDTH,TILE_HEIGHT)
-fn main(@builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_index) idx:u32){
+fn main(@builtin(global_invocation_id) pos:vec3u,@builtin(local_invocation_index) idx:u32){
     media_lane=idx;
     let size=textureDimensions(output);
-    if any(id.xy>=size){return;}
-    let index=id.y*size.x+id.x;
+    if any(pos.xy>=size){return;}
+    let index=textureLoad(pixel_order,pos.xy,0).x;
+    let id=vec3u(index%size.x,index/size.x,0u);
     seed=index+u32(cfg.sample_id)*79219u;
     let primary=primary_sample(index,u32(cfg.sample_id));
     first_dimension=primary.z;

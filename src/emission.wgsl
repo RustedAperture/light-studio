@@ -194,6 +194,13 @@ fn sky_mass(base:u32,stride:u32,i:u32)->f32{
 fn sky_pick(base:u32,stride:u32,count:u32,u:f32)->u32{
     var lo=0u;
     var hi=count-1u;
+    // Only the coarse distribution has a table of search bounds.
+    if stride==2u{
+        let bin=min(u32(u*f32(SKY_BINS)),SKY_BINS-1u);
+        let bounds=base+2u*count+bin;
+        lo=pictures[bounds];
+        hi=pictures[bounds+1u];
+    }
     while lo<hi{
         let mid=(lo+hi)/2u;
         if bitcast<f32>(pictures[base+stride*mid])<=u{lo=mid+1u;}else{hi=mid;}
