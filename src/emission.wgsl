@@ -302,7 +302,7 @@ fn surface_pdf(emission:vec4f,dist:f32,cosine:f32)->f32{
     let power=dot(emission.rgb,vec3f(.2126,.7152,.0722))*(1.+emission.w);
     return power/emitters[0].x*dist*dist/cosine;
 }
-fn direct_emission(p:vec3f,n:vec3f,v:vec3f,h:Hit,eta:f32,strength:f32,continues:bool)->vec3f{
+fn direct_emission(path:CoatPath,p:vec3f,n:vec3f,v:vec3f,h:Hit,eta:f32,strength:f32,continues:bool)->vec3f{
     var hi=u32(emitters[0].y);
     if hi==0u || (h.kind!=0u && h.surface.w==0.){return vec3f(0.);}
     var lo=1u;
@@ -325,10 +325,10 @@ fn direct_emission(p:vec3f,n:vec3f,v:vec3f,h:Hit,eta:f32,strength:f32,continues:
     let pdf=surface_pdf(e,dist,select(c,abs(c),e.w>0.));
     if pdf<=0.{return vec3f(0.);}
     let balance=mis(pdf,select(0.,reflection_pdf(h,n,v,wi,eta,strength),continues));
-    return e.rgb*response(h.surface,n,v,wi,h.kind,eta,strength)*(balance*cosine/pdf);
+    return coat_filter(path,cosine)*e.rgb*response(h.surface,n,v,wi,h.kind,eta,strength)*(balance*cosine/pdf);
 }
 
-fn transmitted_lighting(p:vec3f,n:vec3f,g:vec3f,v:vec3f,h:Hit,eta:f32,strength:f32,medium:vec3f)->vec3f{
+fn transmitted_lighting(path:CoatPath,p:vec3f,n:vec3f,g:vec3f,v:vec3f,h:Hit,eta:f32,strength:f32,medium:vec3f)->vec3f{
     var result=vec3f(0.);
     for(var i=0u;i<u32(cfg.lamp_count);i++){
         let lamp=cfg.lamps[i];
@@ -347,7 +347,7 @@ fn transmitted_lighting(p:vec3f,n:vec3f,g:vec3f,v:vec3f,h:Hit,eta:f32,strength:f
         let pdf=lamp_pdf(lamp,p,dist,forward);
         let balance=select(1.,mis(pdf,bsdf),pdf>0.);
         let throughput=eta*eta*smith(-dot(n,wi),h.surface.w*h.surface.w);
-        result+=lamp.power.rgb*absorption(medium,dist)*emission*throughput*bsdf*balance/(dist*dist);
+        result+=coat_filter(path,dot(n,wi))*lamp.power.rgb*absorption(medium,dist)*emission*throughput*bsdf*balance/(dist*dist);
     }
     return result;
 }

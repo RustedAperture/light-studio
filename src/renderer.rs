@@ -1,9 +1,10 @@
 use crate::lighting::{LAMP_FLOATS, MASK_PIXELS, MAX_LAMPS};
 const FIGURE_START: usize = 44 + MAX_LAMPS * LAMP_FLOATS;
 const LAYER_START: usize = FIGURE_START + 12 * crate::scene::MAX_FIGURES;
-const FLOOR_BOUNDS: usize = LAYER_START + 16 * (crate::scene::MAX_FIGURES + 1);
+const LAYER_FLOATS: usize = 20;
+const FLOOR_BOUNDS: usize = LAYER_START + LAYER_FLOATS * (crate::scene::MAX_FIGURES + 1);
 const UNIFORM_FLOATS: usize = FLOOR_BOUNDS + 4;
-const SHAPE_BYTES: u64 = std::mem::size_of::<[[f32; 4]; 9]>() as u64;
+const SHAPE_BYTES: u64 = std::mem::size_of::<[[f32; 4]; 10]>() as u64;
 use crate::scene::{Figure, Scene};
 use crate::shapes::Shape;
 use eframe::{egui, egui_wgpu::RenderState, wgpu::*};
@@ -553,7 +554,8 @@ impl Renderer {
                     (base, root)
                 }
             };
-            layers[16 * count..][..16].copy_from_slice(pose.material.layers().as_flattened());
+            layers[LAYER_FLOATS * count..][..LAYER_FLOATS]
+                .copy_from_slice(pose.material.layers().as_flattened());
             let slot = &mut data[12 * count..][..12];
             slot[..4].copy_from_slice(&figure.position.extend(figure.scale).to_array());
             slot[4..8].copy_from_slice(&pose.material.record());
@@ -775,7 +777,8 @@ impl Renderer {
         data[36..40].copy_from_slice(&s.floor.record());
         data[40] = s.floor.kind();
         data[41] = s.floor.ior;
-        data[FLOOR_BOUNDS - 16..FLOOR_BOUNDS].copy_from_slice(s.floor.layers().as_flattened());
+        data[FLOOR_BOUNDS - LAYER_FLOATS..FLOOR_BOUNDS]
+            .copy_from_slice(s.floor.layers().as_flattened());
         if s.is_floor_finite {
             data[FLOOR_BOUNDS..FLOOR_BOUNDS + 2].copy_from_slice(&(s.floor_size * 0.5).to_array());
         }

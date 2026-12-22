@@ -25,7 +25,7 @@ fn deposit(path:u32,p:vec2f,wi:vec3f,power:vec3f){
 }
 fn photon_word(i:u32)->f32{return bitcast<f32>(atomicLoad(&flux[i]));}
 
-fn floor_radiance(p:vec2f,n:vec3f,view:vec3f,surface:vec4f)->vec3f{
+fn floor_radiance(path:CoatPath,p:vec2f,n:vec3f,view:vec3f,surface:vec4f)->vec3f{
     // Progressive density estimation with radius proportional to N^(-1/6).
     // The disk kernel 2(1-r²/R²)/(pi R²) integrates to one.
     let radius=pow(cfg.sample_id+1.,-1./6.);
@@ -47,7 +47,7 @@ fn floor_radiance(p:vec2f,n:vec3f,view:vec3f,surface:vec4f)->vec3f{
                 let t=vec2f(photon_word(base+3u),photon_word(base+4u));
                 let wi=vec3f(t.x,sqrt(max(0.,1.-dot(t,t))),t.y);
                 let power=vec3f(photon_word(base+5u),photon_word(base+6u),photon_word(base+7u));
-                result+=kernel*power*diffuse_response(surface,n,view,wi);
+                result+=coat_filter(path,dot(n,wi))*kernel*power*diffuse_response(surface,n,view,wi);
             }
         }
     }
@@ -147,7 +147,7 @@ fn photons(@builtin(global_invocation_id) id:vec3u){
         let p=origin+h.t*ray;
         power*=absorption(media.current.rgb,h.t);
         let layer=layers(object_id,h);
-        h.surface.w=coated_roughness(layer,h.surface.w,h.ior);
+        h.surface.w=coated_roughness(layer,h.surface.w,layer.coat_optics.w);
         let strength=layer.specular;
         if h.kind>=2u{power*=transmission_fraction(layer,h,dot(face,ray));}
         if h.kind!=3u{
@@ -166,7 +166,8 @@ fn photons(@builtin(global_invocation_id) id:vec3u){
         if h.kind==2u{b=boundary(&media,h,object_id,entering);}
         let event=sample_surface(h,ray,outward,geometric,b.eta,strength,false);
         if event.weight==0.{return;}
-        power*=event.weight*compensation(h,max(0.,dot(outward,-ray)),b.eta,strength);
+        let path=coat_path(layer,dot(outward,-ray),!entering && h.kind==2u,h.kind==3u);
+        power*=coat_filter(path,dot(outward,event.direction))*event.weight*compensation(h,max(0.,dot(outward,-ray)),b.eta,strength);
         if event.crosses{
             if h.kind==3u {power*=sheet_filter(h,layer,event.cosine,b.eta);}
             else {cross_surface(&media,b,object_id,entering);}

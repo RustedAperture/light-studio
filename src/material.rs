@@ -20,6 +20,8 @@ pub struct Material {
     pub under_colour: Option<[f32; 3]>,
     pub coat: f32,
     pub coat_roughness: f32,
+    pub coat_ior: f32,
+    pub coat_colour: [f32; 3],
 }
 
 #[derive(Deserialize, Default)]
@@ -53,6 +55,8 @@ struct StoredMaterial {
     under_colour: Option<[f32; 3]>,
     coat: Option<f32>,
     coat_roughness: Option<f32>,
+    coat_ior: Option<f32>,
+    coat_colour: Option<[f32; 3]>,
 }
 
 impl From<StoredMaterial> for Material {
@@ -70,6 +74,8 @@ impl From<StoredMaterial> for Material {
         m.scatter_intensity = old.scatter_intensity.unwrap_or(m.scatter_intensity);
         m.specular = old.specular.unwrap_or(m.specular);
         m.coat = old.coat.unwrap_or(0.);
+        m.coat_ior = old.coat_ior.unwrap_or(m.ior);
+        m.coat_colour = old.coat_colour.unwrap_or([1.; 3]);
         m.coat_roughness = old.coat_roughness.unwrap_or(m.coat_roughness);
         m.reflectivity = old.reflectivity.unwrap_or(0.);
         m.translucency = old.translucency.unwrap_or(0.);
@@ -160,6 +166,8 @@ impl Material {
             scatter_intensity: 0.65,
             coat: 0.,
             coat_roughness: 0.12,
+            coat_ior: 1.5,
+            coat_colour: [1.; 3],
         }
     }
     pub fn original_figure() -> Self {
@@ -174,11 +182,13 @@ impl Material {
             && (0.0..=0.5).contains(&self.scatter_depth)
             && (0.0..=16.).contains(&self.tint_strength)
             && IOR_RANGE.contains(&self.ior)
+            && IOR_RANGE.contains(&self.coat_ior)
             && self
                 .color
                 .into_iter()
                 .chain(self.under_colour.into_iter().flatten())
                 .chain(self.emission_colour)
+                .chain(self.coat_colour)
                 .chain([
                     self.roughness,
                     self.reflectivity,
@@ -201,7 +211,7 @@ impl Material {
             glam::Vec3::ZERO
         }
     }
-    pub fn layers(self) -> [[f32; 4]; 4] {
+    pub fn layers(self) -> [[f32; 4]; 5] {
         let [r, g, b] = self.under_colour.unwrap_or(self.color);
         [
             [r, g, b, self.light_absorption],
@@ -218,6 +228,9 @@ impl Material {
                 self.tint_strength,
             ],
             self.emission().extend(self.is_two_sided.into()).to_array(),
+            glam::Vec3::from_array(self.coat_colour)
+                .extend(self.coat_ior)
+                .to_array(),
         ]
     }
 
@@ -387,4 +400,27 @@ fn showing_material_controls_preserves_precise_values() {
         material.controls(ui, Material::OBJECT)
     });
     assert_eq!(material, saved);
+}
+
+#[test]
+fn coat_optics_round_trip_and_validate_independently() {
+    let src = serde_json::json!({"color":[0.5,0.6,0.7],"ior":1.2,"coat":0.8,"coat_ior":1.75,"coat_colour":[0.125,0.5,1.]});
+    let m: Material = serde_json::from_value(src.clone()).unwrap();
+    let stored = serde_json::to_value(m).unwrap();
+    for key in ["coat_ior", "coat_colour"] {
+        assert_eq!(stored[key], src[key]);
+    }
+    assert!(m.is_valid());
+    for (key, bad) in [
+        ("coat_ior", serde_json::json!(0.9)),
+        ("coat_colour", serde_json::json!([0., -0.1, 1.])),
+    ] {
+        let mut input = src.clone();
+        input[key] = bad;
+        assert!(
+            !serde_json::from_value::<Material>(input)
+                .unwrap()
+                .is_valid()
+        );
+    }
 }

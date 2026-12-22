@@ -497,6 +497,8 @@ mod tests {
         project.stages[1][0].material.reflectivity = 0.6;
         project.stages[1][0].material.scatter_intensity = 0.3;
         project.stages[1][0].material.coat = 0.8;
+        project.stages[1][0].material.coat_ior = 1.65;
+        project.stages[1][0].material.coat_colour = [0.5, 0.75, 1.];
         project.scene.display.stops = 1.3;
         project.scene.display.kelvin = 5300.;
         project.scene.display.tint = -0.25;

@@ -58,6 +58,7 @@ pub fn run(r: &mut Renderer) -> Result<()> {
             return Err(format!("linear sky: {px:?}").into());
         }
     }
+    check_tinted_coat(r, s.clone(), &dir)?;
     check_subsurface(r, s.clone(), &dir)?;
     check_caustics(r, &dir)?;
     check_sky_detail(r, s.clone(), &dir)?;
@@ -1054,6 +1055,91 @@ fn check_subsurface(r: &mut Renderer, mut s: Scene, dir: &std::path::Path) -> Re
     }
     if !valid {
         return Err("Subsurface transmission outside energy bounds".into());
+    }
+    Ok(())
+}
+
+fn check_tinted_coat(r: &mut Renderer, mut s: Scene, dir: &std::path::Path) -> Result<()> {
+    s.lighting.sky.is_enabled = false;
+    s.lighting.sun.colour = Some([1.; 3]);
+    s.lighting.sun.intensity = 2.;
+    s.lighting.softness = 0.;
+    s.lighting.elevation = 0.;
+    s.samples = 8;
+    s.depth = 0;
+    let mut wall = Shape::new(Kind::Plane, 0);
+    wall.center = vec3(0., 1.14, 2.);
+    wall.size = vec3(5., 5., 0.);
+    wall.material = Material {
+        roughness: 0.,
+        coat: 1.,
+        coat_colour: [0.25, 0.5, 1.],
+        specular: 0.,
+        ..Material::new([1.; 3])
+    };
+    for degrees in [0_f32, 60.] {
+        s.lighting.azimuth = degrees;
+        let p = render(r, &s, std::slice::from_ref(&wall), [128, 128])?[64 * 128 + 64];
+        let exponent = 0.5 * (1. + 1. / degrees.to_radians().cos());
+        println!("Coat {degrees} degrees {p:?}");
+        if p[2] <= 0.
+            || (p[0] / p[2] - 0.25_f32.powf(exponent)).abs() > 1e-4
+            || (p[1] / p[2] - 0.5_f32.powf(exponent)).abs() > 1e-4
+        {
+            return Err("Coat optical path mismatch".into());
+        }
+    }
+    let mut black = wall.clone();
+    black.material = Material {
+        ior: 1.,
+        color: [0.; 3],
+        coat_roughness: 0.,
+        specular: 1.,
+        ..wall.material
+    };
+    s.lighting.azimuth = 0.;
+    s.lighting.softness = 10.;
+    s.samples = 64;
+    for ior in [1., 1.5] {
+        black.material.coat_ior = ior;
+        let pixels = render(r, &s, std::slice::from_ref(&black), [64, 64])?;
+        let mut highlight = 0.;
+        for y in 28..36 {
+            for x in 28..36 {
+                let pixel = pixels[64 * y + x];
+                if (pixel[2] - pixel[0]).abs() > 1e-5 {
+                    return Err("Coat tinted its own reflection".into());
+                }
+                highlight += pixel[0];
+            }
+        }
+        println!(
+            "Coat IOR={ior} black substrate highlight={}",
+            highlight / 64.
+        );
+        if (ior == 1.) != (highlight == 0.) {
+            return Err("Independent coat IOR mismatch".into());
+        }
+    }
+    let mut ball = Shape::new(Kind::Sphere, 0);
+    ball.center = vec3(0., 1.14, 1.);
+    ball.size = Vec3::splat(2.);
+    ball.material = Material {
+        specular: 1.,
+        roughness: 0.45,
+        coat_roughness: 0.24,
+        ..wall.material
+    };
+    s.lighting.azimuth = -35.;
+    s.lighting.elevation = 28.;
+    s.lighting.softness = 5.;
+    s.lighting.sky.is_enabled = true;
+    s.lighting.sky.intensity = 0.15;
+    s.samples = 128;
+    for (name, colour) in [("clear", [1.; 3]), ("tinted", wall.material.coat_colour)] {
+        ball.material.coat_colour = colour;
+        render(r, &s, std::slice::from_ref(&ball), [320, 240])?;
+        std::fs::rename(r.export()?, dir.join(format!("coat-{name}.png")))?;
     }
     Ok(())
 }

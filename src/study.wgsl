@@ -7,7 +7,7 @@ struct Figure { placement:vec4f, surface:vec4f, finish:f32, ior:f32, root:f32, o
 struct Layers {
     under:vec3f, absorption:f32,
     reflectivity:f32, translucency:f32, specular:f32, scattering:f32,
-    depth:f32, coat:f32, coat_roughness:f32, tint_strength:f32, emission:vec4f,
+    depth:f32, coat:f32, coat_roughness:f32, tint_strength:f32, emission:vec4f, coat_optics:vec4f,
 }
 struct Settings {
     lamp_count:f32, depth: f32, sample_id: f32, hide_sky: f32,
@@ -375,8 +375,9 @@ fn visibility(p:vec3f,dir:vec3f,distance:f32,focus:bool)->vec3f{
         if focus && receiver && h.kind==2u{return vec3f(0);}
         let cosine=dot(face,dir);
         let layer=layers(object_id,h);
-        h.surface.w=coated_roughness(layer,h.surface.w,h.ior);
-        transmission*=transmission_fraction(layer,h,cosine);
+        h.surface.w=coated_roughness(layer,h.surface.w,layer.coat_optics.w);
+        let path=coat_path(layer,cosine,h.kind==2u && cosine>0.,h.kind==3u);
+        transmission*=transmission_fraction(layer,h,cosine)*coat_filter(path,-abs(cosine));
         let strength=layer.specular;
         if focus && h.radius>0. && cosine<0.{
             transmission*=sphere_gain(h,dir,distance-travelled+h.t);
@@ -397,10 +398,10 @@ fn visibility(p:vec3f,dir:vec3f,distance:f32,focus:bool)->vec3f{
 }
 
 var<private> receiver:bool;
-fn lighting(p:vec3f,n:vec3f,view:vec3f,h:Hit,eta:f32,strength:f32)->vec3f{
+fn lighting(path:CoatPath,p:vec3f,n:vec3f,view:vec3f,h:Hit,eta:f32,strength:f32)->vec3f{
     var l=vec3f(0.);
     receiver=h.kind==0u && object_id==1u && cfg.finishes.z>0. && all(abs(p.xz)*CELLS_PER_UNIT<vec2f(cfg.grid_width*.5-1.));
-    if receiver {l+=floor_radiance(p.xz,n,view,h.surface);}
+    if receiver {l+=floor_radiance(path,p.xz,n,view,h.surface);}
     if any(cfg.sun.rgb>vec3f(0.)){
         if h.kind!=0u && h.surface.w==0.{
             // A perfectly smooth surface sees the solar disc directly.
@@ -409,12 +410,12 @@ fn lighting(p:vec3f,n:vec3f,view:vec3f,h:Hit,eta:f32,strength:f32)->vec3f{
             if radius>0. && dot(reflected,cfg.sun_direction)>sqrt(1.-radius*radius){
                 let f=fresnel(dot(view,n),eta);
                 let spec=select(vec3f(reflection_probability(f,strength,h.kind==3u)),reflectance(h.surface.rgb,dot(view,n)),h.kind==1u);
-                l+=INV_PI*spec*cfg.sun.rgb*visibility(p,reflected,1000.,true)/(radius*radius);
+                l+=coat_filter(path,dot(reflected,n))*INV_PI*spec*cfg.sun.rgb*visibility(p,reflected,1000.,true)/(radius*radius);
             }
         }else{
             let sun=sunlight();
             if dot(n,sun)>0.{
-                l+=cfg.sun.rgb/max(dot(cfg.sun_direction,sun),1e-6)*dot(n,sun)*visibility(p,sun,1000.,true)*response(h.surface,n,view,sun,h.kind,eta,strength);
+                l+=coat_filter(path,dot(n,sun))*cfg.sun.rgb/max(dot(cfg.sun_direction,sun),1e-6)*dot(n,sun)*visibility(p,sun,1000.,true)*response(h.surface,n,view,sun,h.kind,eta,strength);
             }
         }
     }
@@ -438,13 +439,13 @@ fn lighting(p:vec3f,n:vec3f,view:vec3f,h:Hit,eta:f32,strength:f32)->vec3f{
                 let pdf=lamp_pdf(lamp,p,sqrt(r2),forward);
                 if pdf>0.{balance=mis(pdf,reflection_pdf(h,n,view,dir,eta,strength));}
             }
-            l+=balance*lamp.power.rgb*factor*cosine/r2*visibility(p,dir,sqrt(r2),true)*response(h.surface,n,view,dir,h.kind,eta,strength);
+            l+=coat_filter(path,cosine)*balance*lamp.power.rgb*factor*cosine/r2*visibility(p,dir,sqrt(r2),true)*response(h.surface,n,view,dir,h.kind,eta,strength);
         }
     }
     return l;
 }
 
-fn direct_sky(p:vec3f,g:vec3f,n:vec3f,view:vec3f,h:Hit,eta:f32,strength:f32,terminal:bool)->vec3f{
+fn direct_sky(path:CoatPath,p:vec3f,g:vec3f,n:vec3f,view:vec3f,h:Hit,eta:f32,strength:f32,terminal:bool)->vec3f{
     if pictures[0]==0u || all(cfg.sky==vec3f(0.)) || (h.kind!=0u && h.surface.w==0.){return vec3f(0.);}
     let sky=sample_sky();
     let wi=sky.direction;
@@ -456,7 +457,7 @@ fn direct_sky(p:vec3f,g:vec3f,n:vec3f,view:vec3f,h:Hit,eta:f32,strength:f32,term
         if bsdf<=0. || trace(p-.0005*g,wi).t<1000.{return vec3f(0.);}
         // The same density cancels in sample_surface for camera continuation.
         let weight=eta*eta*smith(-cosine,h.surface.w*h.surface.w);
-        return mis(pdf,bsdf)*(bsdf/pdf)*weight*(cfg.sky*picture(0u,sky.uv).rgb);
+        return coat_filter(path,cosine)*mis(pdf,bsdf)*(bsdf/pdf)*weight*(cfg.sky*picture(0u,sky.uv).rgb);
     }
     // At the diffuse limit both MIS strategies use straight transmittance.
     var transmittance=vec3f(1.);
@@ -464,7 +465,7 @@ fn direct_sky(p:vec3f,g:vec3f,n:vec3f,view:vec3f,h:Hit,eta:f32,strength:f32,term
         transmittance=visibility(p+.0005*g,wi,1000.,false);
     }else if trace(p+.0005*g,wi).t<1000.{return vec3f(0.);}
     let balance=mis(pdf,reflection_pdf(h,n,view,wi,eta,strength));
-    return transmittance*balance*cosine/pdf*(cfg.sky*picture(0u,sky.uv).rgb)*response(h.surface,n,view,wi,h.kind,eta,strength);
+    return coat_filter(path,cosine)*transmittance*balance*cosine/pdf*(cfg.sky*picture(0u,sky.uv).rgb)*response(h.surface,n,view,wi,h.kind,eta,strength);
 
 }
 fn sphere_direction()->vec3f{
@@ -479,17 +480,31 @@ fn layers(id:u32,h:Hit)->Layers{
     if id>=figure_id(0u){return cfg.figure_layers[id-figure_id(0u)];}
     if id>=2u && id<2u+u32(cfg.count){return shapes[id-2u].layer;}
     // The built-in studio wall and demonstration props have no material records.
-    return Layers(h.surface.rgb,0.,select(0.,1.,h.kind==1u),select(0.,1.,h.kind==2u),1.,0.,0.,0.,0.,1.,vec4f(0.));
+    return Layers(h.surface.rgb,0.,select(0.,1.,h.kind==1u),select(0.,1.,h.kind==2u),1.,0.,0.,0.,0.,1.,vec4f(0.),vec4f(1.));
 }
 
 // OpenPBR (2025), eq. 86. The reflected path crosses the coat twice.
-// The current material supplies one IOR for both interfaces.
 fn coated_roughness(m:Layers,rough:f32,ior:f32)->f32{
     if m.coat==0. || m.coat_roughness==0. || ior<=1.{return rough;}
     let a=rough*rough;
     let coat=m.coat_roughness*m.coat_roughness;
     let variance=a*a+2.*(1.-1./ior)*coat*coat;
     return mix(rough,sqrt(sqrt(min(1.,variance))),m.coat);
+}
+
+// OpenPBR section 5.2. The tint is specified for a normal-incidence
+// round trip. Only the exterior side of a solid carries a coat.
+struct CoatPath {colour:vec3f, coverage:f32, length:f32, side:f32}
+fn coat_path(m:Layers,mu:f32,is_exit:bool,is_sheet:bool)->CoatPath{
+    let side=select(select(1.,-1.,is_exit),0.,is_sheet);
+    return CoatPath(m.coat_optics.rgb,m.coat,select(.5/max(abs(mu),1e-5),0.,is_exit),side);
+}
+fn coat_filter(path:CoatPath,mu:f32)->vec3f{
+    if path.coverage==0. || all(path.colour==vec3f(1.)){return vec3f(1.);}
+    var distance=path.length;
+    if path.side*mu>=0.{distance+=.5/max(abs(mu),1e-5);}
+    if distance==0.{return vec3f(1.);}
+    return mix(vec3f(1.),pow(path.colour,vec3f(distance)),path.coverage);
 }
 
 fn coat_fraction(m:Layers,cosine:f32,ior:f32)->f32{
@@ -501,7 +516,7 @@ fn coat_fraction(m:Layers,cosine:f32,ior:f32)->f32{
 // Count the base once per solid, with Fresnel losses at both boundaries.
 fn transmission_fraction(m:Layers,h:Hit,cosine:f32)->f32{
     if cosine>=0. && h.kind==2u{return 1.;}
-    let coat=coat_fraction(m,abs(cosine),h.ior);
+    let coat=coat_fraction(m,abs(cosine),m.coat_optics.w);
     return (1.-coat)*(1.-m.reflectivity*m.specular)*m.translucency;
 }
 
@@ -591,17 +606,19 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
             light+=weight*emission.rgb*balance;
         }
         let diffuse_roughness=h.surface.w;
-        h.surface.w=coated_roughness(layer,h.surface.w,h.ior);
+        h.surface.w=coated_roughness(layer,h.surface.w,layer.coat_optics.w);
         let strength=layer.specular;
         let is_exit=h.kind==2u && !entering;
+        var path=coat_path(layer,dot(outward,-ray),is_exit,h.kind==3u);
         var scatter=false;
         if !is_exit {
             // Select a single lobe per sample. The clear coat reflects the
             // incident colour independently of the pigmented surface below.
-            let coat=coat_fraction(layer,dot(outward,-ray),h.ior);
+            let coat=coat_fraction(layer,dot(outward,-ray),layer.coat_optics.w);
             // Oversample faint coat reflections to reduce grain at low sample counts.
             let probability=sqrt(coat);
             if probability>0. && random()<probability {
+                path.coverage=0.;
                 weight*=probability;
                 h.kind=1u;
                 h.surface=vec4f(vec3f(1.),layer.coat_roughness);
@@ -692,7 +709,7 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
             }
             let tint=layer.under*absorption(coefficient,travel);
             if ballistic{
-                weight*=tint;
+                weight*=tint*coat_filter(path,abs(dot(outward,ray)));
                 origin=p+.0005*outward;
                 previous_pdf=0.;
                 lamp_path_pdf=0.;
@@ -714,13 +731,13 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
         lamp_path_pdf=0.;
         let connect_transmission=h.kind==2u && h.surface.w>0. && diffuse==0. && b.eta!=1.;
         if connect_transmission{
-            light+=weight*transmitted_lighting(p-.0005*geometric,outward,geometric,-ray,h,b.eta,strength,b.next.rgb);
+            light+=weight*transmitted_lighting(path,p-.0005*geometric,outward,geometric,-ray,h,b.eta,strength,b.next.rgb);
         }
         if direct{
-            light+=weight*lighting(origin,outward,-ray,h,b.eta,select(strength,0.,scatter));
-            light+=weight*direct_emission(origin,outward,-ray,h,b.eta,strength,h.kind!=0u || diffuse<cfg.depth);
+            light+=weight*lighting(path,origin,outward,-ray,h,b.eta,select(strength,0.,scatter));
+            light+=weight*direct_emission(path,origin,outward,-ray,h,b.eta,strength,h.kind!=0u || diffuse<cfg.depth);
         }
-        light+=weight*direct_sky(p,select(geometric,outward,scatter),outward,-ray,h,b.eta,strength,h.kind==0u && diffuse>=cfg.depth);
+        light+=weight*direct_sky(path,p,select(geometric,outward,scatter),outward,-ray,h,b.eta,strength,h.kind==0u && diffuse>=cfg.depth);
         if h.kind>0u{
             let event=sample_surface(h,ray,outward,geometric,b.eta,strength,true);
             if event.weight==0.{break;}
@@ -731,7 +748,7 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
                 sky_path_pdf=reflection_pdf(h,outward,-ray,event.direction,b.eta,strength);
                 if direct{previous_pdf=sky_path_pdf;lamp_path_pdf=sky_path_pdf;}
             }
-            weight*=event.weight;
+            weight*=event.weight*coat_filter(path,dot(outward,event.direction));
             if h.kind==1u {weight*=reflectance(h.surface.rgb,event.cosine);}
             if event.crosses {
                 if h.kind==3u {weight*=sheet_filter(h,layer,event.cosine,b.eta);}
@@ -750,7 +767,7 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
         ray=diffuse_direction(lobe,vec2f(random(),random()));
         previous_pdf=diffuse_pdf(lobe,ray);
         if previous_pdf<=0.{break;}
-        weight*=diffuse_response(vec4f(colour,h.surface.w),outward,view,ray)*(dot(outward,ray)*INV_PI/previous_pdf);
+        weight*=coat_filter(path,dot(outward,ray))*diffuse_response(vec4f(colour,h.surface.w),outward,view,ray)*(dot(outward,ray)*INV_PI/previous_pdf);
         sky_path_pdf=previous_pdf;
         if diffuse>=cfg.depth{
             light+=weight*mis(previous_pdf,sky_pdf(ray))*environment(ray)*visibility(origin,ray,1000.,false);
