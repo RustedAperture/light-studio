@@ -101,11 +101,16 @@ struct App {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().collect();
     let is_benchmark = args.iter().any(|a| a == "--benchmark");
+    let is_trace = args.iter().any(|a| a == "--trace-check");
+    #[cfg(not(feature = "optix-trace"))]
+    if is_trace {
+        return Err("Rebuild with --features optix-trace".into());
+    }
     let is_optix_check = args.iter().any(|a| a == "--optix-check");
-    let is_headless = args.iter().any(|a| a == "--headless") || is_optix_check;
+    let is_headless = args.iter().any(|a| a == "--headless") || is_optix_check || is_trace;
     let is_transport = args.iter().any(|a| a == "--transport-check");
     let is_reuse_check = args.iter().any(|a| a == "--reuse-check");
-    if is_headless && ((!is_benchmark && !is_optix_check) || is_reuse_check) {
+    if is_headless && ((!is_benchmark && !is_optix_check && !is_trace) || is_reuse_check) {
         return Err("Use --headless with --benchmark and without --reuse-check.".into());
     }
     let profile = args
@@ -129,7 +134,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .with_min_inner_size([760., 520.]),
         ..Default::default()
     };
-    let is_ray_query = args.iter().any(|a| a == "--ray-query");
+    let is_ray_query = is_trace || args.iter().any(|a| a == "--ray-query");
     let is_hardware_preferred = is_ray_query || !args.iter().any(|a| a == "--compute");
     ray_query::configure(&mut options, is_ray_query, profile.is_some());
     let is_pt = args.iter().any(|a| a == "--restir-pt");
@@ -157,6 +162,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .await
         })?;
         let mut renderer = create_renderer(gpu)?;
+        #[cfg(feature = "optix-trace")]
+        if is_trace {
+            return renderer::trace::check(&mut renderer);
+        }
         if is_optix_check {
             return optix::check(&mut renderer);
         }

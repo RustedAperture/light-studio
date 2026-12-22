@@ -199,6 +199,12 @@ On Windows, set `CUDA_INCLUDE` to the directory containing `cuda.h` and `OPTIX_I
 
 Run `light-studio.exe --optix-check --ray-query` for a windowless comparison of an eight-sample image and its denoised copy against a 64-sample reference. The reported time includes driver setup and image transfers. Rendering still uses Vulkan.
 
+## Experimental OptiX tracing comparison
+
+Use the Windows denoiser prerequisites above with CUDA 12.9 `nvcc` on PATH and build with `--features optix-trace`. Run `light-studio.exe --trace-check` headlessly on a single NVIDIA GPU (CUDA device 0, Vulkan ray queries required). Linux builds of this feature run only the Vulkan reference. This experiment does not change the interactive renderer.
+
+The check sends the same 1024×1024 primary rays through the bundled BodyChan mesh in camera and permuted order. It compares hit status and distance within 0.1 mm. Timings are medians of 15 CPU wall-clock measurements from submission through synchronization after one warmup. Vulkan uses the app’s indexed, instanced mesh. OptiX uses a single unindexed triangle acceleration structure. Setup, uploads, readback, shading and UI are excluded. Differences include driver overhead and cannot predict frame rates.
+
 ## BodyKun benchmark
 
 Both renderers use the [bundled BodyKun model](#rebuild-the-bundled-models). Run `cargo run --release -- --benchmark --compute` or replace `--compute` with `--ray-query`. Each pass moves a striped spotlight over the same T-pose with sun and sky, using 30 warm-up frames and 180 measured frames.
