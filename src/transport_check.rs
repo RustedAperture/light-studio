@@ -59,6 +59,7 @@ pub fn run(r: &mut Renderer) -> Result<()> {
         }
     }
     check_caustics(r, &dir)?;
+    check_sky_detail(r, s.clone(), &dir)?;
     check_sequence(r)?;
     let coats = [
         [0., 1.5, 0., -4.],
@@ -868,8 +869,85 @@ fn check_caustics(r: &mut Renderer, dir: &std::path::Path) -> Result<()> {
         );
         valid &= direct > 0. && (transmitted / direct - 1.).abs() < 0.025;
     }
+    scene.lighting.sun.intensity = 2.;
+    for samples in [4, 16, 64, 256] {
+        scene.samples = samples;
+        let reference = render(r, &scene, &[], [96, 64])?;
+        let pixels = render(r, &scene, std::slice::from_ref(&sphere), [96, 64])?;
+        let mut squared = 0.;
+        for y in 49..51 {
+            for x in 44..52 {
+                let i = y * 96 + x;
+                squared += f64::from(pixels[i][0] / reference[i][0] - 1.).powi(2);
+            }
+        }
+        println!(
+            "Floor {samples} spp relative RMSE {:.6}",
+            (squared / 16.).sqrt()
+        );
+    }
     if !valid {
         return Err("Index-matched floor caustic changed illumination".into());
+    }
+    Ok(())
+}
+
+fn check_sky_detail(r: &mut Renderer, mut s: Scene, dir: &std::path::Path) -> Result<()> {
+    s.depth = 0;
+    s.samples = 32;
+    s.lighting.sun.is_enabled = false;
+    s.lighting.sky.intensity = 1.;
+    s.lighting.sky.colour = Some([1.; 3]);
+    s.lighting.environment.rotation = 0.;
+    let mut wall = Shape::new(Kind::Plane, 0);
+    wall.center = vec3(0., 1.14, 0.);
+    wall.size = vec3(8., 8., 0.);
+    wall.material = Material {
+        roughness: 0.,
+        specular: 0.,
+        ..Material::new([1.; 3])
+    };
+    for (column, rotation, name) in [(0, 0., "seam"), (256, 90., "rotated")] {
+        s.lighting.environment.rotation = rotation;
+        let mut sky = image::Rgb32FImage::from_pixel(1024, 512, image::Rgb([0.125; 3]));
+        sky.put_pixel(column, 256, image::Rgb([65536.; 3]));
+        s.lighting.environment.image = Some(Picture::panorama(
+            name.into(),
+            image::DynamicImage::ImageRgb32F(sky),
+        )?);
+        let pixels = render(r, &s, std::slice::from_ref(&wall), [192, 108])?;
+        std::fs::rename(r.export()?, dir.join(format!("sky-{name}.png")))?;
+        // For an equatorial texel facing the normal, projected solid angle
+        // equals the squared angular pitch to second order.
+        let expected = 0.125 + (65536. - 0.125) * std::f64::consts::PI / 512_f64.powi(2);
+        let mean = pixels.iter().map(|p| f64::from(p[0])).sum::<f64>() / pixels.len() as f64;
+        let error = (pixels
+            .iter()
+            .map(|p| (f64::from(p[0]) - expected).powi(2))
+            .sum::<f64>()
+            / pixels.len() as f64)
+            .sqrt();
+        println!("Sky {name} expected={expected} mean={mean} RMSE={error}");
+        if (mean - expected).abs() > 0.01 || error > 0.25 {
+            return Err("Unresolved bright sky texel".into());
+        }
+    }
+    // Editing a plane must preserve its texture address after a variable-size sky table.
+    let file = dir.join("red-plane.png");
+    image::RgbImage::from_pixel(2, 2, image::Rgb([255, 0, 0])).save(&file)?;
+    wall.center.z = 2.; // Keep the entire plane in front of the finite floor.
+    wall.image = Some(Picture::import(&file, false)?);
+    std::fs::remove_file(file)?;
+    for width in [7.5, 8.] {
+        wall.size.x = width;
+        let pixels = render(r, &s, std::slice::from_ref(&wall), [32, 32])?;
+        if let Some((index, pixel)) = pixels
+            .iter()
+            .enumerate()
+            .find(|(_, p)| p[0] <= 0. || p[1] != 0. || p[2] != 0.)
+        {
+            return Err(format!("Plane after sky table, pixel {index} was {pixel:?}").into());
+        }
     }
     Ok(())
 }

@@ -73,9 +73,12 @@ fn picture(base:u32,uv:vec2f)->vec4f{
     return mix(mix(texel(base,i,size),texel(base,i+vec2i(1,0),size),f.x),
                mix(texel(base,i+vec2i(0,1),size),texel(base,i+vec2i(1),size),f.x),f.y);
 }
+fn sky_uv(ray:vec3f)->vec2f{
+    return vec2f(fract(.5+cfg.sky_turn+atan2(ray.x,-ray.z)/6.283185307),atan2(length(ray.xz),ray.y)*INV_PI);
+}
 fn environment(ray:vec3f)->vec3f{
     if pictures[0]==0u{return cfg.sky;}
-    let uv=vec2f(fract(.5+cfg.sky_turn+atan2(ray.x,-ray.z)/6.283185),acos(clamp(ray.y,-1.,1.))/3.141593);
+    let uv=sky_uv(ray);
     return cfg.sky*picture(0u,uv).rgb;
 }
 
@@ -443,16 +446,17 @@ fn lighting(p:vec3f,n:vec3f,view:vec3f,h:Hit,eta:f32,strength:f32)->vec3f{
 
 fn direct_sky(p:vec3f,g:vec3f,n:vec3f,view:vec3f,h:Hit,eta:f32,strength:f32,terminal:bool)->vec3f{
     if pictures[0]==0u || all(cfg.sky==vec3f(0.)) || (h.kind!=0u && h.surface.w==0.){return vec3f(0.);}
-    let wi=sample_sky();
+    let sky=sample_sky();
+    let wi=sky.direction;
     let cosine=dot(n,wi);
-    let pdf=sky_pdf(wi);
+    let pdf=sky.pdf;
     if pdf<=0. || dot(g,wi)*cosine<=0.{return vec3f(0.);}
     if cosine<0.{
         let bsdf=transmission_pdf(h,n,view,wi,eta,strength);
         if bsdf<=0. || trace(p-.0005*g,wi).t<1000.{return vec3f(0.);}
         // The same density cancels in sample_surface for camera continuation.
         let weight=eta*eta*smith(-cosine,h.surface.w*h.surface.w);
-        return mis(pdf,bsdf)*(bsdf/pdf)*weight*environment(wi);
+        return mis(pdf,bsdf)*(bsdf/pdf)*weight*(cfg.sky*picture(0u,sky.uv).rgb);
     }
     // At the diffuse limit both MIS strategies use straight transmittance.
     var transmittance=vec3f(1.);
@@ -460,7 +464,7 @@ fn direct_sky(p:vec3f,g:vec3f,n:vec3f,view:vec3f,h:Hit,eta:f32,strength:f32,term
         transmittance=visibility(p+.0005*g,wi,1000.,false);
     }else if trace(p+.0005*g,wi).t<1000.{return vec3f(0.);}
     let balance=mis(pdf,reflection_pdf(h,n,view,wi,eta,strength));
-    return transmittance*balance*cosine/pdf*environment(wi)*response(h.surface,n,view,wi,h.kind,eta,strength);
+    return transmittance*balance*cosine/pdf*(cfg.sky*picture(0u,sky.uv).rgb)*response(h.surface,n,view,wi,h.kind,eta,strength);
 
 }
 fn sphere_direction()->vec3f{

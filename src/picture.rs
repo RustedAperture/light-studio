@@ -167,31 +167,80 @@ impl Picture {
             && self.pixels.len() == (self.width * self.height * 4) as usize
     }
     pub fn append_sky_cdf(&self, words: &mut Vec<u32>) -> f32 {
-        let mut bins = vec![0.; 128 * 64];
+        const TILE: usize = 8;
+        let (w, h) = (self.width as usize, self.height as usize);
+        let stride = w.div_ceil(TILE);
+        let tiles = stride * h.div_ceil(TILE);
+        let mut masses = vec![0.; tiles];
+        let mut peaks = vec![0_f64; tiles];
         let mut total = 0.;
         let mut weights = 0.;
-        for (y, row) in self
-            .pixels
-            .chunks_exact(self.width as usize * 4)
-            .enumerate()
-        {
-            let w = ((y as f64 + 0.5) * std::f64::consts::PI / self.height as f64).sin();
-            for (x, px) in row.chunks_exact(4).enumerate() {
+        let mut power = Vec::with_capacity(w * h);
+        let row_weights: Vec<_> = (0..h)
+            .map(|y| ((y as f64 + 0.5) * std::f64::consts::PI / h as f64).sin())
+            .collect();
+        for (y, row) in self.pixels.chunks_exact(w * 4).enumerate() {
+            let solid = row_weights[y];
+            for px in row.chunks_exact(4) {
                 let rgb = glam::vec3(px[0] as f32, px[1] as f32, px[2] as f32);
-                let power =
-                    w * rgb.dot(crate::lighting::LUMA) as f64 * 2f64.powi(px[3] as i32 - 135);
-                total += power;
-                bins[(2 * y + 1) * 32 / self.height as usize * 128
-                    + (2 * x + 1) * 64 / self.width as usize] += power;
-                weights += w;
+                let lum =
+                    f64::from(rgb.dot(crate::lighting::LUMA)) * 2f64.powi(i32::from(px[3]) - 135);
+                total += lum * solid;
+                weights += solid;
+                power.push(lum);
             }
         }
+        let mean = total / weights;
+        // Integrate the bilinear footprint over each texel. Longitude wraps,
+        // so a sun on the seam contributes to both end columns.
+        for row in power.chunks_exact_mut(w) {
+            let mut left = row[w - 1];
+            let first = row[0];
+            for x in 0..w {
+                let right = row.get(x + 1).copied().unwrap_or(first);
+                let center = row[x];
+                row[x] = (left + 6. * center + right) / 8.;
+                left = center;
+            }
+        }
+        for x in 0..w {
+            let mut above = power[x];
+            for y in 0..h {
+                let idx = y * w + x;
+                let below = power.get(idx + w).copied().unwrap_or(power[idx]);
+                let filtered = (above + 6. * power[idx] + below) / 8.;
+                above = power[idx];
+                let tile = y / TILE * stride + x / TILE;
+                let solid = row_weights[y];
+                power[idx] = filtered * solid;
+                masses[tile] += power[idx];
+                peaks[tile] = peaks[tile].max(filtered);
+            }
+        }
+        // The coarse CDF covers all tiles. Bright tiles additionally carry
+        // a conditional CDF at native resolution, including partial edge tiles.
+        let base = words.len();
+        words.resize(base + 2 * tiles, 0);
+        let sum = masses.iter().sum::<f64>();
         let mut cumulative = 0.;
-        words.extend(bins.into_iter().map(|p| {
-            cumulative += p;
-            ((cumulative / total.max(1e-30)) as f32).to_bits()
-        }));
-        (total / weights) as f32
+        for (tile, mass) in masses.into_iter().enumerate() {
+            cumulative += mass;
+            words[base + 2 * tile] = ((cumulative / sum.max(1e-30)) as f32).to_bits();
+            if peaks[tile] <= 4. * mean || mass == 0. {
+                continue;
+            }
+            words[base + 2 * tile + 1] = words.len() as u32;
+            let x = tile % stride * TILE;
+            let y = tile / stride * TILE;
+            let mut local = 0.;
+            for j in y..(y + TILE).min(h) {
+                for i in x..(x + TILE).min(w) {
+                    local += power[j * w + i];
+                    words.push(((local / mass) as f32).to_bits());
+                }
+            }
+        }
+        mean as f32
     }
     pub fn bytes(&self) -> usize {
         self.pixels.len()
@@ -219,6 +268,37 @@ impl Picture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sky_distribution_covers_partial_tiles_and_wraps_bright_texels() {
+        for (width, height) in [(2, 1), (34, 17), (128, 64)] {
+            let mut pixels = image::Rgb32FImage::from_pixel(width, height, image::Rgb([0.; 3]));
+            pixels.put_pixel(0, height / 2, image::Rgb([1.; 3]));
+            let sky = Picture::panorama("test".into(), DynamicImage::ImageRgb32F(pixels)).unwrap();
+            let mut words = vec![];
+            sky.append(&mut words);
+            let base = words.len();
+            let mean = sky.append_sky_cdf(&mut words);
+            assert!(mean > 0. && mean <= 1.);
+            let cols = width.div_ceil(8) as usize;
+            let count = cols * height.div_ceil(8) as usize;
+            let cdf = |i: usize| f32::from_bits(words[base + 2 * i]);
+            assert_eq!(cdf(count - 1), 1.);
+            for i in 1..count {
+                assert!(cdf(i) >= cdf(i - 1));
+            }
+            if width > 8 {
+                let row = height as usize / 16;
+                for col in [0, cols - 1] {
+                    let tile = row * cols + col;
+                    let local = words[base + tile * 2 + 1] as usize;
+                    let n = (width as usize - 8 * col).min(8) * (height as usize - 8 * row).min(8);
+                    assert!(local >= base + 2 * count);
+                    assert_eq!(f32::from_bits(words[local + n - 1]), 1.);
+                }
+            }
+        }
+    }
 
     #[test]
     fn panorama_import_keeps_hdr_contrast_and_rejects_wrong_aspect() {

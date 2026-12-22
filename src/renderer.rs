@@ -88,6 +88,7 @@ pub struct Renderer {
     mask: Buffer,
     pictures: Buffer,
     sky_mean: f32,
+    plane_start: usize,
     emitters: Buffer,
     static_areas: crate::emitters::Areas,
     mannequin: Buffer,
@@ -147,6 +148,7 @@ impl Renderer {
             params,
             mask,
             sky_mean: 1.,
+            plane_start: 2,
             emitters: buffer(16, BufferUsages::STORAGE | BufferUsages::COPY_DST),
             static_areas: crate::emitters::static_areas(&models),
             pictures: buffer(8, BufferUsages::STORAGE | BufferUsages::COPY_DST),
@@ -608,6 +610,7 @@ impl Renderer {
             } else {
                 words.extend([0, 0]);
             }
+            self.plane_start = words.len();
             for image in shapes.iter().filter_map(|s| s.image.as_ref()) {
                 image.append(&mut words);
             }
@@ -659,7 +662,7 @@ impl Renderer {
                 });
             }
             if !shapes.is_empty() {
-                let mut offset = 2 + sky.map_or(0, |img| img.bytes() / 4 + 128 * 64);
+                let mut offset = self.plane_start;
                 let records: Vec<_> = shapes
                     .iter()
                     .map(|shape| {

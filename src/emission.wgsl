@@ -184,31 +184,61 @@ fn source_hit(origin:vec3f,ray:vec3f,limit:f32,is_primary:bool,bsdf_pdf:f32)->ve
 }
 
 
-fn sky_cdf(i:u32)->f32{
-    return bitcast<f32>(pictures[2u+pictures[0]*pictures[1]+i]);
+// Each coarse entry stores a cumulative probability and the optional
+// address of a finer distribution over a bright tile.
+fn sky_mass(base:u32,stride:u32,i:u32)->f32{
+    let top=bitcast<f32>(pictures[base+i*stride]);
+    if i==0u{return top;}
+    return top-bitcast<f32>(pictures[base+(i-1u)*stride]);
+}
+fn sky_pick(base:u32,stride:u32,count:u32)->u32{
+    let u=random();
+    var lo=0u;
+    var hi=count-1u;
+    while lo<hi{
+        let mid=(lo+hi)/2u;
+        if bitcast<f32>(pictures[base+stride*mid])<=u{lo=mid+1u;}else{hi=mid;}
+    }
+    return lo;
+}
+struct SkyPatch{pos:vec2u,span:vec2u,pdf:f32}
+fn sky_patch(pixel:vec2u,is_sampling:bool)->SkyPatch{
+    let size=vec2u(pictures[0],pictures[1]);
+    let tiles=(size+7u)/8u;
+    let base=2u+size.x*size.y;
+    var tile=(pixel.y/8u)*tiles.x+pixel.x/8u;
+    if is_sampling{tile=sky_pick(base,2u,tiles.x*tiles.y);}
+    var pos=8u*vec2u(tile%tiles.x,tile/tiles.x);
+    var span=min(size-pos,vec2u(8));
+    var mass=sky_mass(base,2u,tile);
+    let detail=pictures[base+tile*2u+1u];
+    if detail!=0u{
+        var i=0u;
+        if is_sampling{i=sky_pick(detail,1u,span.x*span.y);}
+        else{i=(pixel.y-pos.y)*span.x+pixel.x-pos.x;}
+        mass*=sky_mass(detail,1u,i);
+        pos+=vec2u(i%span.x,i/span.x);
+        span=vec2u(1);
+    }
+    let pitch=3.141592654/f32(size.y);
+    let area=6.283185307*f32(span.x)/f32(size.x)*(cos(pitch*f32(pos.y))-cos(pitch*f32(pos.y+span.y)));
+    return SkyPatch(pos,span,mass/area);
 }
 fn sky_pdf(ray:vec3f)->f32{
     if pictures[0]==0u{return 0.;}
-    let x=u32(fract(.5+cfg.sky_turn+atan2(ray.x,-ray.z)/6.283185307)*128.);
-    let y=min(63u,u32(acos(clamp(ray.y,-1.,1.))*20.3718327));
-    let i=y*128u+x;
-    let delta=sky_cdf(i)-select(0.,sky_cdf(max(i,1u)-1u),i>0u);
-    let step=0.0490873852;
-    return delta/(step*(cos(step*f32(y))-cos(step*f32(y+1u))));
+    let size=vec2u(pictures[0],pictures[1]);
+    return sky_patch(min(vec2u(sky_uv(ray)*vec2f(size)),size-1u),false).pdf;
 }
-fn sample_sky()->vec3f{
-    let u=random();
-    var lo=0u;
-    var hi=8191u;
-    while lo<hi{
-        let mid=(lo+hi)/2u;
-        if sky_cdf(mid)<=u{lo=mid+1u;}else{hi=mid;}
-    }
-    let phi=((f32(lo%128u)+random())/128.-.5-cfg.sky_turn)*6.283185307;
-    let theta=f32(lo/128u)*.0490873852;
-    let y=mix(cos(theta),cos(theta+.0490873852),random());
+struct SkySample{direction:vec3f,pdf:f32,uv:vec2f}
+fn sample_sky()->SkySample{
+    let region=sky_patch(vec2u(0),true);
+    let u=(f32(region.pos.x)+random()*f32(region.span.x))/f32(pictures[0]);
+    let phi=(u-.5-cfg.sky_turn)*6.283185307;
+    let pitch=3.141592654/f32(pictures[1]);
+    let y=mix(cos(pitch*f32(region.pos.y)),cos(pitch*f32(region.pos.y+region.span.y)),random());
     let r=sqrt(max(0.,1.-y*y));
-    return vec3f(sin(phi)*r,y,-cos(phi)*r);
+    // Carry the chosen density to avoid reclassifying samples near texel boundaries.
+    return SkySample(vec3f(sin(phi)*r,y,-cos(phi)*r),region.pdf,vec2f(u,atan2(r,y)*INV_PI));
 }
 fn lamp_pdf(lamp:Lamp,p:vec3f,dist:f32,forward:f32)->f32{
     let r=lamp.power.w;
