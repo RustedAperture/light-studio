@@ -55,14 +55,16 @@ pub fn popup(ui: &mut Ui, title: &str, text: &str) {
 }
 pub fn inventory(ui: &mut Ui, doc: &str) {
     ui.collapsing("Setting guide", |ui| {
+        let mut section = "";
         for line in doc.lines() {
             if line.starts_with('[') && !line.starts_with("[ ]") {
-                ui.strong(line.trim_matches(['[', ']']).split(" |").next().unwrap());
+                section = line.trim_matches(['[', ']']).split(" |").next().unwrap();
+                ui.strong(section);
             } else if let Some((label, text)) = line.split_once(" — ")
                 && label != "Light Study"
             {
                 ui.horizontal(|ui| {
-                    popup(ui, label, text);
+                    popup(ui, &format!("{section} · {label}"), text);
                     ui.label(label);
                 });
             }
