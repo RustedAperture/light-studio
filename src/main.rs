@@ -567,7 +567,6 @@ impl eframe::App for App {
                         moving = self.nav.orbit_drag(&mut self.s.camera, selection, &surface);
                     }
                 }
-                moving |= ctx.dragged_id().is_some() && ctx.input(|i| i.pointer.primary_down());
                 let size = view.size() * ctx.pixels_per_point();
                 let size = size / (size.x / 3840.).max(size.y / 2160.).max(1.);
                 if is_editable
@@ -589,6 +588,9 @@ impl eframe::App for App {
                 }
                 let stages = self.editors.each_ref().map(editor::Editor::shapes);
                 self.s.lighting.follow_targets(&self.s.figures, stages);
+                moving |= ctx.dragged_id().is_some()
+                    && ctx.input(|i| i.pointer.primary_down())
+                    && self.history.changes_render(&self.s, &self.editors);
                 let geometry = self.s.room.geometry(stages[self.s.is_study as usize]);
                 self.r.set_reuse(if self.s.depth == 0 {
                     renderer::Reuse::Off

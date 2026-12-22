@@ -51,6 +51,18 @@ pub struct History {
 }
 
 impl History {
+    pub fn changes_render(&self, scene: &Scene, editors: &[Editor; 2]) -> bool {
+        let Some(before) = &self.before else {
+            return false;
+        };
+        let stage = scene.is_study as usize;
+        // Display mapping can reuse the accumulated linear image.
+        let mut previous = before.scene.clone();
+        previous.display = scene.display;
+        previous.is_greyscale = scene.is_greyscale;
+        previous != *scene || before.editors[stage].shapes() != editors[stage].shapes()
+    }
+
     fn finish(&mut self, after: &Edit) {
         if let Some(before) = self.before.take()
             && before.is_changed(after)
@@ -139,6 +151,26 @@ mod tests {
             views: vec![],
         }
     }
+    #[test]
+    fn preview_requires_a_change_to_rendered_content() {
+        let h = History {
+            before: Some(edit()),
+            ..Default::default()
+        };
+        let mut after = edit();
+        assert!(!h.changes_render(&after.scene, &after.editors));
+        after.scene.display.stops = 1.;
+        after.scene.is_greyscale = true;
+        assert!(!h.changes_render(&after.scene, &after.editors));
+        after.scene.lighting.lamps[0].position.x += 1.;
+        assert!(h.changes_render(&after.scene, &after.editors));
+
+        let mut after = edit();
+        let stage = after.scene.is_study as usize;
+        after.editors[stage] = Editor::from_shapes(vec![Shape::new(Kind::Sphere, 0)]);
+        assert!(h.changes_render(&after.scene, &after.editors));
+    }
+
     #[test]
     fn exposure_and_gel_undo_together_without_camera_movement() {
         let mut h = History {
