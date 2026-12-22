@@ -35,17 +35,28 @@ pub fn material_help(ui: &mut Ui, section: &str, key: &str) {
     popup(ui, &format!("{section} · {key}"), text);
 }
 pub fn popup(ui: &mut Ui, title: &str, text: &str) {
-    let button = ui
-        .add(
-            egui::Button::new("?")
-                .corner_radius(10)
-                .min_size(egui::vec2(18., 18.)),
-        )
-        .on_hover_text(title);
+    let (rect, button) = ui.allocate_exact_size(egui::vec2(17., 20.), egui::Sense::click());
+    let button = button
+        .on_hover_text(title)
+        .on_hover_cursor(egui::CursorIcon::Help);
+    let hot = button.hovered() || button.has_focus();
+    let ink = if hot {
+        crate::GOLD
+    } else {
+        egui::Color32::from_gray(184)
+    };
+    ui.painter().circle_stroke(rect.center(), 7.3, (1., ink));
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        "?",
+        egui::FontId::proportional(12.),
+        ink,
+    );
     egui::Popup::from_toggle_button_response(&button).show(|ui| {
         ui.set_width(226.);
         ui.horizontal(|ui| {
-            ui.strong(title);
+            ui.colored_label(crate::GOLD, title);
             if ui.small_button("×").clicked() {
                 ui.close();
             }
@@ -75,7 +86,7 @@ pub fn exposure(ui: &mut Ui, d: &mut Display) {
     ui.separator();
     ui.strong("Exposure and colour");
     ui.horizontal(|ui| {
-        ui.checkbox(&mut d.is_auto, "Auto exposure");
+        crate::controls::switch(ui, &mut d.is_auto, "Auto exposure");
         help(ui, CAMERA, "Auto exposure");
     });
     for (key, value, range, unit) in [
@@ -83,11 +94,17 @@ pub fn exposure(ui: &mut Ui, d: &mut Display) {
         ("White balance", &mut d.kelvin, 2000.0..=12000., " K"),
         ("White balance tint", &mut d.tint, -1.0..=1., ""),
     ] {
-        ui.horizontal(|ui| {
-            ui.label(key);
-            help(ui, CAMERA, key);
-        });
-        ui.add(
+        let short = match key {
+            "Exposure compensation" => "Compensation",
+            "White balance tint" => "Tint",
+            _ => key,
+        };
+        crate::controls::slider_row(
+            ui,
+            |ui| {
+                ui.label(short);
+                help(ui, CAMERA, key);
+            },
             egui::Slider::new(value, range)
                 .clamping(egui::SliderClamping::Edits)
                 .suffix(unit),
@@ -104,7 +121,7 @@ pub fn exposure(ui: &mut Ui, d: &mut Display) {
         help(ui, CAMERA, "Tone mapping");
     });
     ui.horizontal(|ui| {
-        ui.checkbox(&mut d.is_clipping_visible, "Highlight clipping");
+        crate::controls::switch(ui, &mut d.is_clipping_visible, "Highlight clipping");
         help(ui, CAMERA, "Highlight clipping");
     });
     if ui.button("Reset exposure and colour").clicked() {
@@ -120,4 +137,25 @@ pub fn parse_cm(text: &str) -> Option<f64> {
         .parse::<f64>()
         .ok()
         .map(|n| n / crate::scene::CM_PER_UNIT)
+}
+
+pub fn metres(value: f64, _: std::ops::RangeInclusive<usize>) -> String {
+    format!("{:.2}", value * crate::scene::CM_PER_UNIT / 100.)
+}
+pub fn parse_metres(text: &str) -> Option<f64> {
+    parse_cm(text.trim().trim_end_matches('m'))
+        .filter(|n| n.is_finite())
+        .map(|n| n * 100.)
+}
+
+#[test]
+fn metre_fields_round_trip_physical_lengths() {
+    for (text, units) in [
+        ("1.90 m", 2.12),
+        ("0.50 m", 50. / crate::scene::CM_PER_UNIT),
+        ("2.35 m", 235. / crate::scene::CM_PER_UNIT),
+    ] {
+        assert!((parse_metres(text).unwrap() - units).abs() < 1e-6);
+        assert_eq!(format!("{} m", metres(units, 0..=2)), text);
+    }
 }

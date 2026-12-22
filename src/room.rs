@@ -1,10 +1,14 @@
 use crate::{
     material::Material,
+    scene::METRES_PER_UNIT,
     shapes::{Kind, Shape},
 };
 use glam::{Vec2, vec3};
 use serde::{Deserialize, Serialize};
 
+const INCH: f32 = 0.0254 / METRES_PER_UNIT;
+const TRIM: f32 = 0.055;
+pub const DOOR_PANEL: Vec2 = Vec2::new(32. * INCH, 80. * INCH);
 pub const MAX_CORNERS: usize = 128;
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -23,10 +27,10 @@ impl Default for Room {
         Self {
             outline: vec![],
             walls: vec![],
-            wall_height: 3.,
+            wall_height: 96. * INCH,
             is_outside: false,
             has_ceiling: false,
-            grid: 0.5,
+            grid: 0.5 / METRES_PER_UNIT,
             angle: 15.,
             is_snapping: true,
         }
@@ -43,8 +47,127 @@ pub struct Opening {
     pub min: Vec2,
     pub max: Vec2,
     pub is_door: bool,
+    #[serde(default = "glass", skip_serializing_if = "is_glass")]
+    pub pane: Material,
+    #[serde(default)]
+    pub is_open: bool,
+}
+pub const fn glass() -> Material {
+    Material {
+        roughness: 0.01,
+        translucency: 1.,
+        scatter_intensity: 0.,
+        ..Material::new([1.; 3])
+    }
+}
+fn is_glass(m: &Material) -> bool {
+    *m == glass()
+}
+
+pub type PaneId = (usize, usize);
+
+fn frame_width(size: Vec2) -> f32 {
+    TRIM.min(size.min_element() * 0.12)
+}
+
+impl Opening {
+    pub fn door_panel_size(&self, wall_size: Vec2) -> Vec2 {
+        let size = (self.max - self.min) * wall_size;
+        size - Vec2::new(2., 1.) * frame_width(size)
+    }
 }
 impl Wall {
+    pub fn standard_door(&self, height: f32, center: f32) -> Option<Opening> {
+        let size = (DOOR_PANEL + Vec2::new(2., 1.) * TRIM)
+            / Vec2::new(self.start.distance(self.end), height);
+        if size.max_element() > 1. || self.openings.len() >= 32 {
+            return None;
+        }
+        let left = (center / self.start.distance(self.end) - size.x * 0.5).clamp(0., 1. - size.x);
+        let min = Vec2::new(left, 0.);
+        let door = Opening {
+            min,
+            max: min + size,
+            is_door: true,
+            pane: glass(),
+            is_open: false,
+        };
+        self.fits(door, None).then_some(door)
+    }
+
+    fn model(&self, o: &Opening, height: f32, out: &mut Vec<Shape>) -> Option<Shape> {
+        let axis = self.end - self.start;
+        let (w, h) = (
+            (o.max.x - o.min.x) * axis.length(),
+            (o.max.y - o.min.y) * height,
+        );
+        let trim = frame_width(Vec2::new(w, h));
+        let origin = self.start.lerp(self.end, (o.min.x + o.max.x) * 0.5);
+        let tangent = axis.normalize();
+        let block = |x: f32, y: f32, z: f32, size, material| {
+            let p = origin + tangent * x + tangent.perp() * z;
+            let mut shape = Shape::new(Kind::Block, 0);
+            shape.center = vec3(p.x, o.min.y * height + y, p.y);
+            shape.size = size;
+            shape.rotation.y = -axis.to_angle().to_degrees();
+            shape.material = material;
+            shape
+        };
+        let frame = Material::new([0.77, 0.73, 0.65]);
+        let span = w - 2. * trim;
+        for sign in [-1., 1.] {
+            out.push(block(
+                sign * (w - trim) * 0.5,
+                h * 0.5,
+                0.,
+                vec3(trim, h, 0.105),
+                frame,
+            ));
+        }
+        out.push(block(
+            0.,
+            h - trim * 0.5,
+            0.,
+            vec3(span, trim, 0.105),
+            frame,
+        ));
+        if !o.is_door {
+            out.push(block(0., trim * 0.5, 0., vec3(span, trim, 0.18), frame));
+            return Some(block(
+                0.,
+                h * 0.5,
+                0.,
+                vec3(span, h - 2. * trim, 0.006),
+                o.pane,
+            ));
+        }
+        if !o.is_open {
+            let leaf = h - trim;
+            out.push(block(
+                0.,
+                leaf * 0.5,
+                0.,
+                vec3(span, leaf, 0.042),
+                Material::new([0.38, 0.19, 0.085]),
+            ));
+            let brass = Material {
+                reflectivity: 0.8,
+                roughness: 0.28,
+                ..Material::new([0.85, 0.54, 0.2])
+            };
+            for sign in [-1., 1.] {
+                out.push(block(
+                    span * 0.35,
+                    leaf * 0.48,
+                    sign * 0.041,
+                    vec3(0.13_f32.min(span * 0.24), trim * 0.5, 0.04),
+                    brass,
+                ));
+            }
+        }
+        None
+    }
+
     pub fn fits(&self, o: Opening, skip: Option<usize>) -> bool {
         o.min.cmpge(Vec2::ZERO).all()
             && o.max.cmple(Vec2::ONE).all()
@@ -160,7 +283,7 @@ impl Room {
     pub fn valid(&self) -> bool {
         (self.outline.is_empty() || simple(&self.outline))
             && (0.5..=20.).contains(&self.wall_height)
-            && (0.05..=2.).contains(&self.grid)
+            && (0.05..=2. / METRES_PER_UNIT).contains(&self.grid)
             && (0.0..=90.).contains(&self.angle)
             && self.walls.len() <= 128
             && self.walls.iter().all(|w| {
@@ -170,7 +293,7 @@ impl Room {
                     && w.openings
                         .iter()
                         .enumerate()
-                        .all(|(i, &o)| w.fits(o, Some(i)))
+                        .all(|(i, &o)| w.fits(o, Some(i)) && o.pane.is_valid())
             })
     }
     pub fn snap(&self, p: Vec2) -> Vec2 {
@@ -180,14 +303,50 @@ impl Room {
             p
         }
     }
+    pub fn pick_pane(
+        &self,
+        geometry: &[Shape],
+        (origin, dir): (glam::Vec3, glam::Vec3),
+    ) -> Option<PaneId> {
+        let first = geometry.len().checked_sub(self.panes().count())?;
+        let (index, _) = geometry
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| s.hit(origin, dir).map(|t| (i, t)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+        self.panes()
+            .nth(index.checked_sub(first)?)
+            .map(|(id, _)| id)
+    }
+    pub fn panes(&self) -> impl Iterator<Item = (PaneId, &Opening)> {
+        self.walls
+            .iter()
+            .enumerate()
+            .filter(|_| !self.is_outside)
+            .flat_map(|(i, w)| {
+                w.openings
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, o)| !o.is_door)
+                    .map(move |(j, o)| ((i, j), o))
+            })
+    }
     pub fn geometry<'a>(&self, objects: &'a [Shape]) -> std::borrow::Cow<'a, [Shape]> {
         if self.is_outside || self.walls.is_empty() {
             return objects.into();
         }
         let mut out = objects.to_vec();
+        let mut panes = vec![];
         for w in &self.walls {
             w.panels(self.wall_height, &mut out);
+            for o in &w.openings {
+                if let Some(pane) = w.model(o, self.wall_height, &mut out) {
+                    panes.push(pane);
+                }
+            }
         }
+        // Keep the pane suffix in panes() order for viewport picking.
+        out.extend(panes);
         std::borrow::Cow::Owned(out)
     }
 }
@@ -203,8 +362,33 @@ mod tests {
         assert!(!simple(&p));
     }
     #[test]
+    fn standard_door_keeps_panel_size_at_wall_edges_and_rejects_obstructions() {
+        let height = Room::default().wall_height;
+        assert!((height * METRES_PER_UNIT - 2.4384).abs() < 1e-6);
+        let mut wall = Wall {
+            start: Vec2::ZERO,
+            end: Vec2::X * 4.,
+            openings: vec![],
+        };
+        for x in [0., 4.] {
+            let door = wall.standard_door(height, x).unwrap();
+            let mut parts = vec![];
+            wall.model(&door, height, &mut parts);
+            assert!(parts.iter().any(|part| {
+                (part.size.truncate() * METRES_PER_UNIT).abs_diff_eq(vec2(0.8128, 2.032), 1e-6)
+            }));
+            assert_eq!(door.min.y, 0.);
+            wall.openings.push(door);
+            assert!(wall.standard_door(height, x).is_none());
+        }
+        assert!(wall.standard_door(2., 2.).is_none());
+    }
+    #[test]
     fn opening_height_changes_only_to_fit_a_lower_ceiling() {
-        let mut room = Room::default();
+        let mut room = Room {
+            wall_height: 3.,
+            ..Room::default()
+        };
         room.walls.push(Wall {
             start: Vec2::ZERO,
             end: Vec2::X,
@@ -212,6 +396,8 @@ mod tests {
                 min: vec2(0.1, 0.25),
                 max: vec2(0.6, 0.75),
                 is_door: false,
+                pane: glass(),
+                is_open: false,
             }],
         });
         for (height, bottom, top) in [(4., 0.75, 2.25), (2.5, 0.75, 2.25), (1.5, 0.5, 1.5)] {
@@ -227,6 +413,10 @@ mod tests {
     fn snapping_preserves_free_placement_when_disabled() {
         let mut room = Room::default();
         let p = vec2(-0.74, 1.76);
+        assert!(
+            (room.snap(p / METRES_PER_UNIT) * METRES_PER_UNIT).abs_diff_eq(vec2(-0.5, 2.), 1e-6)
+        );
+        room.grid = 0.5;
         assert_eq!(room.snap(p), vec2(-0.5, 2.));
         room.grid = 0.25;
         assert_eq!(room.snap(p), vec2(-0.75, 1.75));
@@ -244,6 +434,8 @@ mod tests {
             min: vec2(0.1, 0.),
             max: vec2(0.4, 0.8),
             is_door: true,
+            pane: glass(),
+            is_open: false,
         };
         w.openings.push(door);
         assert!(!w.fits(door, None));
@@ -251,6 +443,8 @@ mod tests {
             min: vec2(0.5, 0.4),
             max: vec2(0.9, 0.7),
             is_door: false,
+            pane: glass(),
+            is_open: false,
         };
         assert!(w.fits(window, None));
         w.openings.push(window);
@@ -263,5 +457,65 @@ mod tests {
         };
         assert!(!blocked(1., 1.) && !blocked(3., 1.5));
         assert!(blocked(3., 0.5) && blocked(1., 2.8));
+    }
+    #[test]
+    fn pane_picking_respects_rotated_frames_and_nearer_objects() {
+        let mut room = Room::default();
+        let mut wall = Wall {
+            start: Vec2::ZERO,
+            end: vec2(0., 4.),
+            openings: vec![],
+        };
+        for (x, roughness) in [(0., 0.01), (0.5, 0.7)] {
+            wall.openings.push(Opening {
+                min: vec2(x, 0.2),
+                max: vec2(x + 0.5, 0.8),
+                is_door: false,
+                is_open: false,
+                pane: Material {
+                    roughness,
+                    ..glass()
+                },
+            });
+        }
+        room.walls.push(wall);
+        let mut block = Shape::new(Kind::Block, 0);
+        block.center = vec3(1., 1.5, 1.);
+        let objects = [block];
+        let shapes = room.geometry(&objects);
+        for (z, id) in [
+            (0.01, None),
+            (1., None),
+            (1.5, Some((0, 0))),
+            (3., Some((0, 1))),
+        ] {
+            assert_eq!(
+                room.pick_pane(&shapes, (vec3(2., 1.5, z), -glam::Vec3::X)),
+                id
+            );
+        }
+        assert_eq!(shapes.last().unwrap().material.roughness, 0.7);
+    }
+    #[test]
+    fn door_opens_inside_its_frame() {
+        let mut room = Room::default();
+        let door: Opening =
+            serde_json::from_str(r#"{"min":[0,0],"max":[1,0.8],"is_door":true}"#).unwrap();
+        room.walls.push(Wall {
+            start: Vec2::ZERO,
+            end: Vec2::X,
+            openings: vec![door],
+        });
+        for is_open in [false, true] {
+            room.walls[0].openings[0].is_open = is_open;
+            let shapes = room.geometry(&[]);
+            let blocked = |x| {
+                shapes
+                    .iter()
+                    .any(|s| s.hit(vec3(x, 1., 1.), -glam::Vec3::Z).is_some())
+            };
+            assert_eq!(blocked(0.5), !is_open);
+            assert!(blocked(0.02));
+        }
     }
 }

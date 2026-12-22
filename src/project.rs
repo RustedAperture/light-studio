@@ -415,7 +415,11 @@ impl Project {
         }
         app.selected = 0;
         app.history = Default::default();
+        app.windows.pane = None;
         app.r.install(models);
+        for figure in &mut self.scene.figures {
+            figure.constrain_ground(app.r.rig_for(&figure.model));
+        }
         app.s = self.scene;
         app.editors = self.stages.map(Editor::from_shapes);
         app.nav = Default::default();
@@ -505,8 +509,24 @@ mod tests {
                 min: vec2(0.1, 0.),
                 max: vec2(0.3, 0.8),
                 is_door: true,
+                pane: crate::room::glass(),
+                is_open: false,
             }],
         });
+        for (x, roughness) in [(0.4, 0.01), (0.7, 0.42)] {
+            project.scene.room.walls[0]
+                .openings
+                .push(crate::room::Opening {
+                    min: vec2(x, 0.25),
+                    max: vec2(x + 0.2, 0.7),
+                    is_door: false,
+                    is_open: false,
+                    pane: Material {
+                        roughness,
+                        ..crate::room::glass()
+                    },
+                });
+        }
         project.scene.floor = Material::new([0.8, 0.05, 0.05]);
         project.scene.figure_position = vec3(0.2, 0.1, -0.3);
         project.scene.camera.orbit_point = Some(vec3(0.2, 1.55, -0.5));

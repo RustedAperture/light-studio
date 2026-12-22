@@ -32,17 +32,23 @@ impl Default for LightEditor {
     }
 }
 
-fn row(ui: &mut Ui, selected: &mut Selection, id: Selection, name: &str, source: &mut Source) {
+fn row(
+    ui: &mut Ui,
+    selected: &mut Option<Selection>,
+    id: Selection,
+    name: &str,
+    source: &mut Source,
+) {
     ui.horizontal(|ui| {
-        ui.checkbox(&mut source.is_enabled, "")
+        crate::controls::switch(ui, &mut source.is_enabled, "")
             .on_hover_text("Switch light on or off");
         let [r, g, b] = source.tint().sqrt().to_array().map(|c| (c * 255.) as u8);
         let (rect, _) = ui.allocate_exact_size(vec2(14., 14.), egui::Sense::hover());
         ui.painter()
             .circle_filled(rect.center(), 6., Color32::from_rgb(r, g, b));
-        let button = egui::Button::selectable(*selected == id, name);
+        let button = egui::Button::selectable(*selected == Some(id), name);
         if ui.add_sized([95., 23.], button).clicked() {
-            *selected = id;
+            *selected = Some(id);
         }
         if source.is_rgb() {
             ui.small("RGB");
@@ -59,34 +65,32 @@ fn slider(
     range: std::ops::RangeInclusive<f32>,
     suffix: &str,
 ) {
-    ui.horizontal(|ui| {
-        let length = matches!(
-            name,
-            "Distance" | "Source radius" | "Diameter" | "Width" | "Height"
-        );
-        ui.label(name);
-        crate::inspector::help(ui, crate::inspector::LIGHT, name);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let slider =
-                egui::Slider::new(value, range.clone()).clamping(egui::SliderClamping::Edits);
-            if length {
-                ui.add(
-                    slider
-                        .custom_formatter(crate::inspector::cm)
-                        .custom_parser(crate::inspector::parse_cm)
-                        .suffix(" cm"),
-                );
+    let slider = egui::Slider::new(value, range.clone()).clamping(egui::SliderClamping::Edits);
+    let slider = if matches!(
+        name,
+        "Distance" | "Source radius" | "Diameter" | "Width" | "Height"
+    ) {
+        slider
+            .custom_formatter(crate::inspector::cm)
+            .custom_parser(crate::inspector::parse_cm)
+            .suffix(" cm")
+    } else {
+        slider
+            .suffix(suffix)
+            .fixed_decimals(if suffix.is_empty() || *range.end() < 20. {
+                2
             } else {
-                ui.add(slider.suffix(suffix).fixed_decimals(
-                    if suffix.is_empty() || *range.end() < 20. {
-                        2
-                    } else {
-                        0
-                    },
-                ));
-            }
-        });
-    });
+                0
+            })
+    };
+    crate::controls::slider_row(
+        ui,
+        |ui| {
+            ui.label(name);
+            crate::inspector::help(ui, crate::inspector::LIGHT, name);
+        },
+        slider,
+    );
 }
 
 fn coordinates(ui: &mut Ui, v: &mut Vec3) {
@@ -190,7 +194,7 @@ impl LightEditor {
         self.orbit = Some(orbit);
     }
 
-    pub fn list(&mut self, ui: &mut Ui, lights: &mut Lighting) {
+    pub fn list(&mut self, ui: &mut Ui, lights: &mut Lighting, is_active: bool) {
         ui.horizontal(|ui| {
             ui.add_enabled_ui(lights.lamps.len() < MAX_LAMPS, |ui| {
                 if ui.button("+ Spot").clicked() {
@@ -207,7 +211,7 @@ impl LightEditor {
         if lights.lamps.len() == MAX_LAMPS {
             ui.small("8 local lights in use");
         }
-        let mut selected = self.selected;
+        let mut selected = is_active.then_some(self.selected);
         row(ui, &mut selected, Selection::Sun, "Sun", &mut lights.sun);
         row(ui, &mut selected, Selection::Sky, "Sky", &mut lights.sky);
         for (i, lamp) in lights.lamps.iter_mut().enumerate() {
@@ -224,7 +228,9 @@ impl LightEditor {
                 &mut lamp.source,
             );
         }
-        self.select(selected);
+        if let Some(id) = selected {
+            self.select(id);
+        }
     }
     pub fn controls(
         &mut self,
@@ -234,7 +240,7 @@ impl LightEditor {
     ) {
         let lights = &mut scene.lighting;
         ui.spacing_mut().item_spacing = vec2(6., 7.);
-        ui.spacing_mut().slider_width = 79.;
+        ui.spacing_mut().slider_width = 104.;
         if !self.error.is_empty() {
             ui.colored_label(GOLD, &self.error);
         }
@@ -255,11 +261,12 @@ impl LightEditor {
             Selection::Sky => &mut lights.sky,
             Selection::Lamp(i) => &mut lights.lamps[i].source,
         };
-        ui.horizontal(|ui| {
-            ui.label(key);
-            crate::inspector::help(ui, crate::inspector::LIGHT, key);
-        });
-        ui.add(
+        crate::controls::slider_row(
+            ui,
+            |ui| {
+                ui.label(key);
+                crate::inspector::help(ui, crate::inspector::LIGHT, key);
+            },
             egui::Slider::new(&mut source.intensity, 0.0..=1e8)
                 .logarithmic(true)
                 .suffix(unit),
@@ -297,7 +304,7 @@ impl LightEditor {
         }
         let mut enabled = source.gel.is_some() && !source.is_gel_bypassed;
         ui.horizontal(|ui| {
-            if ui.checkbox(&mut enabled, "Gel").changed() {
+            if crate::controls::switch(ui, &mut enabled, "Gel").changed() {
                 source.is_gel_bypassed = !enabled;
                 if enabled {
                     source.gel.get_or_insert([0.5, 0.75, 1.]);
@@ -406,14 +413,14 @@ impl LightEditor {
                     if lamp.target != aim {
                         lamp.follow = None;
                     }
-                    ui.checkbox(&mut self.is_aiming, "Show aim handle");
+                    crate::controls::switch(ui, &mut self.is_aiming, "Show aim handle");
                     if lamp.position.distance(lamp.target) < 0.001 {
                         ui.colored_label(GOLD, "Move the target away from the light.");
                     }
                     self.orbit_controls(ui, lamp);
                 }
                 ui.separator();
-                ui.checkbox(&mut lamp.is_source_visible, "Show source")
+                crate::controls::switch(ui, &mut lamp.is_source_visible, "Show source")
                     .on_hover_text(
                         "Show the emitting face directly in the camera. Reflections stay lit.",
                     );
@@ -431,8 +438,8 @@ impl LightEditor {
                         falloff,
                     } => {
                         ui.small("Higher sharpness narrows the beam.");
-                        ui.checkbox(&mut lamp.is_two_sided, "Two-sided emission");
-                        ui.checkbox(&mut lamp.is_luminance, "Fixed luminance");
+                        crate::controls::switch(ui, &mut lamp.is_two_sided, "Two-sided emission");
+                        crate::controls::switch(ui, &mut lamp.is_luminance, "Fixed luminance");
                         ui.horizontal(|ui| {
                             if ui.selectable_label(!*is_ring, "Rectangle").clicked() {
                                 *is_ring = false;
@@ -478,7 +485,7 @@ impl LightEditor {
                         ui.separator();
                         if let Some(mask) = stencil {
                             ui.horizontal(|ui| {
-                                ui.checkbox(&mut mask.is_enabled, "Stencil");
+                                crate::controls::switch(ui, &mut mask.is_enabled, "Stencil");
                                 ui.add(egui::Label::new(&mask.name).truncate())
                                     .on_hover_text(&mask.name);
                             });
@@ -514,12 +521,13 @@ impl LightEditor {
         camera: Camera,
         lights: &mut Lighting,
         tab: &mut Tab,
+        pane: &mut Option<crate::room::PaneId>,
     ) -> bool {
         let painter = ui.painter().with_clip_rect(view);
         let mut moving = false;
         for (i, lamp) in lights.lamps.iter_mut().enumerate() {
             let id = Selection::Lamp(i);
-            let is_selected = self.selected == id;
+            let is_selected = pane.is_none() && self.selected == id;
             let color = if !lamp.source.is_enabled {
                 Color32::GRAY
             } else if is_selected {
@@ -573,6 +581,7 @@ impl LightEditor {
                     )
                     .on_hover_cursor(egui::CursorIcon::Grab);
                 if handle.clicked() || handle.dragged() {
+                    *pane = None;
                     *tab = Tab::Lighting;
                     self.select(id);
                     if handle.dragged() {
@@ -693,7 +702,7 @@ fn dragging_the_second_lamp_and_its_aim_keeps_the_first_fixed() {
                     ..Default::default()
                 },
                 |ui| {
-                    editor.overlay(ui, view, camera, &mut lights, &mut tab);
+                    editor.overlay(ui, view, camera, &mut lights, &mut tab, &mut None);
                 },
             );
         }

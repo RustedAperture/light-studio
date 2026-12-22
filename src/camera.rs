@@ -270,8 +270,7 @@ impl Navigation {
 
     pub fn controls(&mut self, ui: &mut Ui, camera: &mut Camera, selection: Vec3) {
         ui.horizontal(|ui| {
-            ui.strong("Camera");
-            ui.checkbox(&mut self.is_locked, "Lock");
+            crate::controls::switch(ui, &mut self.is_locked, "Lock");
             crate::inspector::help(ui, crate::inspector::CAMERA, "Lock");
             if ui
                 .add_enabled(!self.is_locked, egui::Button::new("Home"))
@@ -323,19 +322,25 @@ impl Navigation {
                 });
                 ui.small("Pivot · cm");
             }
-            ui.small("Left-drag empty space to orbit.");
         });
-        ui.small("Hold right-click to look · WASD to fly");
-        ui.small("Space up · Ctrl down · Wheel to zoom");
+        ui.collapsing("Navigation shortcuts", |ui| {
+            ui.label("Left-drag empty space to orbit.");
+            ui.label("Hold right-click to look · WASD to fly");
+            ui.label("Space up · Ctrl down · Wheel to zoom");
+        });
+        ui.separator();
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 6.;
-            ui.spacing_mut().slider_width = 105.;
-            ui.add(
+
+            crate::controls::slider_row(
+                ui,
+                |ui| {
+                    ui.label("Fly speed · cm/s");
+                },
                 egui::Slider::new(&mut self.speed, 0.1..=15.)
                     .logarithmic(true)
                     .custom_formatter(crate::inspector::cm)
-                    .custom_parser(crate::inspector::parse_cm)
-                    .text("Fly cm/s"),
+                    .custom_parser(crate::inspector::parse_cm),
             );
             ui.add_enabled_ui(!self.is_locked, |ui| {
                 ui.horizontal(|ui| {
@@ -344,20 +349,27 @@ impl Navigation {
                     crate::inspector::help(ui, crate::inspector::CAMERA, "Projection");
                 });
                 if camera.is_ortho {
-                    ui.add(
+                    crate::controls::slider_row(
+                        ui,
+                        |ui| {
+                            ui.label("Height");
+                        },
                         egui::Slider::new(&mut camera.height, 0.25..=16.)
                             .logarithmic(true)
                             .custom_formatter(crate::inspector::cm)
                             .custom_parser(crate::inspector::parse_cm)
-                            .text("Height cm"),
+                            .suffix(" cm"),
                     );
                 } else {
-                    ui.add(
+                    crate::controls::slider_row(
+                        ui,
+                        |ui| {
+                            ui.label("Field of view");
+                        },
                         egui::Slider::new(&mut camera.fov, 10.0..=110.)
                             .clamping(egui::SliderClamping::Edits)
                             .fixed_decimals(1)
-                            .suffix("°")
-                            .text("FOV"),
+                            .suffix("°"),
                     );
                 }
             });

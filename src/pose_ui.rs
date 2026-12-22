@@ -93,7 +93,7 @@ impl Rig {
                 }
             }
         });
-        ui.checkbox(&mut self.editing, "Pose joints");
+        crate::controls::switch(ui, &mut self.editing, "Pose joints");
         if !self.editing {
             return;
         }
@@ -137,7 +137,7 @@ impl Rig {
                 self.set_angle(angle);
             }
         }
-        ui.checkbox(&mut self.limits, "Joint limits");
+        crate::controls::switch(ui, &mut self.limits, "Joint limits");
         ui.horizontal(|ui| {
             if ui.button("Reset joint").clicked() {
                 self.reset_joint(self.selected);

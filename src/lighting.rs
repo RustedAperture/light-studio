@@ -2,7 +2,7 @@ use glam::{Vec2, Vec3, vec3};
 use std::{f32::consts::PI, sync::Arc};
 
 pub const LUMA: Vec3 = vec3(0.2126, 0.7152, 0.0722);
-const METRES_PER_UNIT: f32 = crate::scene::CM_PER_UNIT as f32 / 100.;
+use crate::scene::METRES_PER_UNIT;
 
 pub const MAX_LAMPS: usize = 8;
 pub const LAMP_FLOATS: usize = 28;

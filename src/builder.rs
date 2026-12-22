@@ -1,6 +1,7 @@
 use crate::{
     App, GOLD, Tab,
     room::{Opening, Room, Wall, simple},
+    scene::{METRES_PER_UNIT, STANDING_METRES},
     shapes::{Kind, Shape},
 };
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke, Ui, vec2};
@@ -92,9 +93,6 @@ impl Builder {
     }
     fn toolbar(&mut self, ui: &mut Ui, room: &mut Room) {
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Return to scene").clicked() {
-                self.is_open = false;
-            }
             if self.detail.is_some() {
                 if ui.button("Done").clicked() {
                     self.detail = None;
@@ -106,54 +104,76 @@ impl Builder {
             }
             ui.selectable_value(&mut self.is_plan, false, "Isometric");
             ui.selectable_value(&mut self.is_plan, true, "Plan");
-            ui.selectable_value(&mut room.is_outside, false, "Indoor");
-            if ui
-                .selectable_value(&mut room.is_outside, true, "Outdoor")
-                .clicked()
-            {
-                self.wall = None;
-                self.tool = Tool::Object;
-            }
-            if !room.is_outside {
-                ui.label("Wall height");
-                let mut height = room.wall_height;
-                if ui
-                    .add(
-                        egui::DragValue::new(&mut height)
-                            .speed(0.05)
-                            .range(0.5..=20.),
-                    )
-                    .changed()
-                {
-                    room.resize_height(height);
-                }
-                ui.checkbox(&mut room.has_ceiling, "Ceiling");
-            }
         });
-        ui.horizontal_wrapped(|ui| {
-            ui.toggle_value(&mut room.is_snapping, "Snap");
-            ui.menu_button(format!("{} · {}° ▾", room.grid, room.angle), |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Grid size");
-                    for step in [0.05, 0.1, 0.25, 0.5, 1., 2.] {
-                        ui.selectable_value(&mut room.grid, step, step.to_string());
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Rotation");
-                    for step in [0., 1., 5., 15., 30., 45., 90.] {
-                        ui.selectable_value(
-                            &mut room.angle,
-                            step,
-                            if step == 0. {
-                                "Free".into()
-                            } else {
-                                format!("{step}°")
-                            },
-                        );
-                    }
-                });
+        if self.detail == Some(true) {
+            let d = crate::room::DOOR_PANEL * METRES_PER_UNIT;
+            ui.label(format!("Door · {:.3} × {:.3} m", d.x, d.y))
+                .on_hover_text("Click to place · Drag for a custom size");
+        }
+        if self.detail.is_none() {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut room.is_outside, false, "Indoor");
+                if ui
+                    .selectable_value(&mut room.is_outside, true, "Outdoor")
+                    .clicked()
+                {
+                    self.wall = None;
+                    self.tool = Tool::Object;
+                }
             });
+            if !room.is_outside {
+                ui.horizontal(|ui| {
+                    ui.label("Wall height");
+                    let mut height = room.wall_height;
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut height)
+                                .speed(0.01 / METRES_PER_UNIT)
+                                .custom_formatter(crate::inspector::metres)
+                                .custom_parser(crate::inspector::parse_metres)
+                                .suffix(" m")
+                                .range(0.5..=20.),
+                        )
+                        .changed()
+                    {
+                        room.resize_height(height);
+                    }
+                });
+                crate::controls::switch(ui, &mut room.has_ceiling, "Ceiling");
+            }
+        }
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            crate::controls::switch(ui, &mut room.is_snapping, "Snap");
+            ui.menu_button(
+                format!("{:.2} m · {}°", room.grid * METRES_PER_UNIT, room.angle),
+                |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Grid (m)");
+                        for step in [0.05, 0.1, 0.25, 0.5, 1., 2.] {
+                            ui.selectable_value(
+                                &mut room.grid,
+                                step / METRES_PER_UNIT,
+                                step.to_string(),
+                            );
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Rotation");
+                        for step in [0., 1., 5., 15., 30., 45., 90.] {
+                            ui.selectable_value(
+                                &mut room.angle,
+                                step,
+                                if step == 0. {
+                                    "Free".into()
+                                } else {
+                                    format!("{step}°")
+                                },
+                            );
+                        }
+                    });
+                },
+            );
             if self.tool == Tool::Floor {
                 if ui.button("New outline").clicked() {
                     self.draft = Some(vec![]);
@@ -176,7 +196,11 @@ impl Builder {
                 && let Some(i) = self.wall.filter(|&i| i < room.walls.len())
             {
                 let w = &room.walls[i];
-                ui.label(format!("Wall {} · {:.2}", i + 1, w.start.distance(w.end)));
+                ui.label(format!(
+                    "Wall {} · {:.2} m",
+                    i + 1,
+                    w.start.distance(w.end) * METRES_PER_UNIT
+                ));
                 if ui.button("Wall detail").clicked() {
                     self.detail = Some(false);
                     self.opening = None;
@@ -214,7 +238,10 @@ impl Builder {
         let painter = ui.painter();
         painter.rect_filled(face, 2., Color32::from_rgb(155, 140, 125));
         let r = ui.interact(face, ui.id().with("detail"), egui::Sense::click_and_drag());
-        let pointer = r.interact_pointer_pos().unwrap_or_default();
+        let pointer = r
+            .interact_pointer_pos()
+            .or(r.hover_pos())
+            .unwrap_or_default();
         let start = ui.input(|i| i.pointer.press_origin()).unwrap_or(pointer);
         let mut hit = None;
         for (j, o) in wall.openings.iter().enumerate() {
@@ -235,8 +262,12 @@ impl Builder {
                 Stroke::new(2_f32, if selected { GOLD } else { Color32::WHITE }),
                 egui::StrokeKind::Inside,
             );
-            let d = (o.max - o.min) * size;
-            label(ui, bounds.center(), &format!("{:.2} × {:.2}", d.x, d.y));
+            let d = if o.is_door {
+                o.door_panel_size(size)
+            } else {
+                (o.max - o.min) * size
+            } * METRES_PER_UNIT;
+            label(ui, bounds.center(), &format!("{:.3} × {:.3} m", d.x, d.y));
             if bounds.contains(start) {
                 hit = Some(Drag::Opening(Some(j), from(start) - o.min * size, None));
             }
@@ -262,6 +293,25 @@ impl Builder {
                 _ => None,
             };
         }
+        let mut placement = None;
+        if self.detail == Some(true)
+            && self.drag.is_none()
+            && hit.is_none()
+            && !r.drag_started()
+            && let Some(pos) = r.hover_pos().or(r.interact_pointer_pos())
+        {
+            let center = room.snap(from(pos)).x;
+            if let Some(door) = wall.standard_door(room.wall_height, center) {
+                let bounds = Rect::from_two_pos(to(door.min * size), to(door.max * size));
+                painter.rect_filled(bounds, 2., GOLD.gamma_multiply(0.18));
+                painter.rect_stroke(bounds, 2., (2., GOLD), egui::StrokeKind::Inside);
+                if r.clicked() {
+                    placement = Some(door);
+                }
+            } else {
+                label(ui, pos - vec2(0., 18.), "No room for a standard door");
+            }
+        }
         if r.drag_started() {
             self.drag = hit.or(Some(Drag::Opening(None, room.snap(from(start)), None)));
         }
@@ -271,17 +321,25 @@ impl Builder {
             let door = old.map_or(self.detail == Some(true), |o| o.is_door);
             let mut o = if let Some(old) = old.filter(|_| corner.is_none()) {
                 let wh = old.max - old.min;
-                let min = (room.snap(from(pointer) - a) / size).clamp(Vec2::ZERO, Vec2::ONE - wh);
+                let offset = if old.is_door {
+                    Vec2::new(wh.x * size.x * 0.5, 0.)
+                } else {
+                    Vec2::ZERO
+                };
+                let min = ((room.snap(from(pointer) - a + offset) - offset) / size)
+                    .clamp(Vec2::ZERO, Vec2::ONE - wh);
                 Opening {
                     min,
                     max: min + wh,
-                    is_door: door,
+                    ..old
                 }
             } else {
                 Opening {
                     min: a.min(b) / size,
                     max: a.max(b) / size,
                     is_door: door,
+                    pane: old.map_or_else(crate::room::glass, |o| o.pane),
+                    is_open: old.is_some_and(|o| o.is_open),
                 }
             };
             if door {
@@ -309,18 +367,44 @@ impl Builder {
                 }
             }
         }
+        if let Some(door) = placement {
+            let openings = &mut room.walls[i].openings;
+            self.opening = Some(openings.len());
+            openings.push(door);
+        }
         if r.secondary_clicked() {
             self.menu = Some(pointer);
         }
         if let Some(j) = self.opening.filter(|&j| j < room.walls[i].openings.len()) {
-            let name = if room.walls[i].openings[j].is_door {
+            let is_door = room.walls[i].openings[j].is_door;
+            let name = if is_door {
+                let door = &mut room.walls[i].openings[j];
+                if ui
+                    .put(
+                        Rect::from_center_size(
+                            face.center_bottom() + vec2(-60., 24.),
+                            vec2(112., 25.),
+                        ),
+                        egui::Button::new(if door.is_open {
+                            "Close door"
+                        } else {
+                            "Open door"
+                        }),
+                    )
+                    .clicked()
+                {
+                    door.is_open ^= true;
+                }
                 "Delete door"
             } else {
                 "Delete window"
             };
             if ui
                 .put(
-                    Rect::from_center_size(face.center_bottom() + vec2(0., 24.), vec2(112., 25.)),
+                    Rect::from_center_size(
+                        face.center_bottom() + vec2(if is_door { 60. } else { 0. }, 24.),
+                        vec2(112., 25.),
+                    ),
                     egui::Button::new(name),
                 )
                 .clicked()
@@ -460,9 +544,21 @@ impl Builder {
                             f(o.max.x, o.max.y),
                             f(o.min.x, o.max.y),
                         ],
-                        Color32::from_black_alpha(125),
-                        stroke,
+                        if o.is_door {
+                            if o.is_open {
+                                Color32::from_black_alpha(125)
+                            } else {
+                                Color32::from_rgb(137, 88, 57)
+                            }
+                        } else {
+                            Color32::from_rgba_unmultiplied(129, 197, 230, 104)
+                        },
+                        (3., Color32::from_rgb(232, 222, 203)),
                     ));
+                    if o.is_door && !o.is_open {
+                        let handle = o.min + (o.max - o.min) * Vec2::new(0.82, 0.47);
+                        art.circle_filled(f(handle.x, handle.y), 3., GOLD);
+                    }
                 }
             }
             art.line_segment([a, b], stroke);
@@ -509,7 +605,11 @@ impl Builder {
             Some(Drag::Draw(a)) => {
                 ui.painter()
                     .line_segment([v.at(a, 0.), v.at(q, 0.)], (3., GOLD));
-                label(ui, p - vec2(0., 16.), &format!("{:.2}", a.distance(q)));
+                label(
+                    ui,
+                    p - vec2(0., 16.),
+                    &format!("{:.2} m", a.distance(q) * METRES_PER_UNIT),
+                );
                 if r.drag_stopped() && a.distance(q) > 0.01 && room.walls.len() < 128 {
                     self.wall = Some(room.walls.len());
                     room.walls.push(Wall {
@@ -571,7 +671,9 @@ fn counter(ui: &mut Ui, title: &str, x: &mut f32, step: f32, min: f32, max: f32)
             egui::DragValue::new(x)
                 .range(min..=max)
                 .speed(step * 0.1)
-                .max_decimals(3),
+                .fixed_decimals(2)
+                .suffix(" m")
+                .clamp_existing_to_range(false),
         );
         if ui.small_button("+").clicked() {
             *x = (*x + step).min(max);
@@ -580,10 +682,11 @@ fn counter(ui: &mut Ui, title: &str, x: &mut f32, step: f32, min: f32, max: f32)
 }
 pub fn dimensions(ui: &mut Ui, s: &mut Shape) {
     let old = 2. * s.half_height();
+    let mut size = s.size * METRES_PER_UNIT;
     ui.horizontal(|ui| {
         ui.strong(format!("{:?}", s.kind));
         if ui.button("↺").on_hover_text("Reset size & angle").clicked() {
-            s.size = Shape::new(s.kind, 0).size;
+            size = Shape::new(s.kind, 0).size * METRES_PER_UNIT;
             s.rotation = Vec3::ZERO;
         }
     });
@@ -594,16 +697,33 @@ pub fn dimensions(ui: &mut Ui, s: &mut Shape) {
         } else {
             "Width"
         },
-        &mut s.size.x,
+        &mut size.x,
         0.1,
-        0.02,
-        5.,
+        0.02 * METRES_PER_UNIT,
+        5. * METRES_PER_UNIT,
     );
     if s.kind != Kind::Sphere {
-        counter(ui, "Height", &mut s.size.y, 0.1, 0.02, 5.);
+        counter(
+            ui,
+            "Height",
+            &mut size.y,
+            0.1,
+            0.02 * METRES_PER_UNIT,
+            5. * METRES_PER_UNIT,
+        );
     }
     if s.kind == Kind::Block {
-        counter(ui, "Depth", &mut s.size.z, 0.1, 0.02, 5.);
+        counter(
+            ui,
+            "Depth",
+            &mut size.z,
+            0.1,
+            0.02 * METRES_PER_UNIT,
+            5. * METRES_PER_UNIT,
+        );
+    }
+    if size != s.size * METRES_PER_UNIT {
+        s.size = size / METRES_PER_UNIT;
     }
     s.resize_from_base(old);
 }
@@ -881,9 +1001,7 @@ impl Builder {
                 &mut angles,
             );
             f.pose_mut().angles[0] = angles;
-            if !f.is_ground_ignored {
-                f.position.y = f.position.y.max(0.);
-            }
+            f.constrain_ground(app.r.rig_for(&f.model));
         }
         // Resolve handles against the old selection before retargeting a body drag.
         if r.drag_started()
@@ -944,7 +1062,7 @@ impl Builder {
             });
             return;
         }
-        ui.set_width(176.);
+        ui.set_width(196.);
         ui.spacing_mut().item_spacing = vec2(4., 4.);
         if let Some(i) = ed.objects.selected {
             dimensions(ui, &mut ed.objects.items[i]);
@@ -953,15 +1071,14 @@ impl Builder {
             ui.horizontal(|ui| {
                 ui.strong(&f.model);
                 if ui.button("↺").on_hover_text("Reset size & angle").clicked() {
-                    f.scale = 1.;
+                    f.resize(1., app.r.rig_for(&f.model));
                     f.pose_mut().angles[0] = Vec3::ZERO;
                 }
             });
-            let initial = f.scale * 100.;
-            let mut scale = initial;
-            counter(ui, "Scale %", &mut scale, 5., 10., 300.);
-            if scale != initial {
-                f.scale = scale / 100.;
+            let mut height = f.scale * STANDING_METRES;
+            counter(ui, "Height", &mut height, 0.05, 0.19, 5.7);
+            if height != f.scale * STANDING_METRES {
+                f.resize(height / STANDING_METRES, app.r.rig_for(&f.model));
             }
         }
         ui.separator();
@@ -1177,13 +1294,19 @@ impl App {
     }
     pub fn build_controls(&mut self, ui: &mut Ui) {
         if ui
-            .toggle_value(&mut self.builder.is_open, "Build room")
+            .button(if self.builder.is_open {
+                "Return to scene"
+            } else {
+                "Build room"
+            })
             .clicked()
         {
+            self.builder.is_open ^= true;
             self.builder.menu = None;
         }
         if self.building() {
             self.builder.toolbar(ui, &mut self.s.room);
+            ui.separator();
         }
     }
 }
