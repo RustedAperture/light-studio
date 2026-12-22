@@ -60,18 +60,31 @@ fn slider(
     suffix: &str,
 ) {
     ui.horizontal(|ui| {
+        let length = matches!(
+            name,
+            "Distance" | "Source radius" | "Diameter" | "Width" | "Height"
+        );
         ui.label(name);
+        crate::inspector::help(ui, crate::inspector::LIGHT, name);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add(
-                egui::Slider::new(value, range.clone())
-                    .clamping(egui::SliderClamping::Edits)
-                    .suffix(suffix)
-                    .fixed_decimals(if suffix.is_empty() || *range.end() < 20. {
+            let slider =
+                egui::Slider::new(value, range.clone()).clamping(egui::SliderClamping::Edits);
+            if length {
+                ui.add(
+                    slider
+                        .custom_formatter(crate::inspector::cm)
+                        .custom_parser(crate::inspector::parse_cm)
+                        .suffix(" cm"),
+                );
+            } else {
+                ui.add(slider.suffix(suffix).fixed_decimals(
+                    if suffix.is_empty() || *range.end() < 20. {
                         2
                     } else {
                         0
-                    }),
-            );
+                    },
+                ));
+            }
         });
     });
 }
@@ -82,6 +95,8 @@ fn coordinates(ui: &mut Ui, v: &mut Vec3) {
         for (i, c) in ["X", "Y", "Z"].into_iter().enumerate() {
             ui.add(
                 egui::DragValue::new(&mut v[i])
+                    .custom_formatter(crate::inspector::cm)
+                    .custom_parser(crate::inspector::parse_cm)
                     .prefix(format!("{c} "))
                     .speed(0.01)
                     .fixed_decimals(2),
@@ -220,19 +235,35 @@ impl LightEditor {
         let lights = &mut scene.lighting;
         ui.spacing_mut().item_spacing = vec2(6., 7.);
         ui.spacing_mut().slider_width = 79.;
-        slider(ui, "AO intensity", &mut lights.ao_intensity, 0.0..=4.0, "");
-        ui.small("Adds contact shading to ambient light.");
-        ui.separator();
-
         if !self.error.is_empty() {
             ui.colored_label(GOLD, &self.error);
         }
+        let (key, unit) = match self.selected {
+            Selection::Sun => ("Illuminance", " lx"),
+            Selection::Sky if lights.environment.sky != crate::picture::Sky::Studio => {
+                ("Sky multiplier", "×")
+            }
+            Selection::Sky => ("Sky luminance", " cd/m²"),
+            Selection::Lamp(i) => match lights.lamps[i].emitter {
+                Emitter::Spot { .. } => ("Centre intensity", " cd"),
+                Emitter::Area { .. } if lights.lamps[i].is_luminance => ("Luminance", " cd/m²"),
+                _ => ("Luminous flux", " lm"),
+            },
+        };
         let source = match self.selected {
             Selection::Sun => &mut lights.sun,
             Selection::Sky => &mut lights.sky,
             Selection::Lamp(i) => &mut lights.lamps[i].source,
         };
-        slider(ui, "Intensity", &mut source.intensity, 0.0..=5.0, "");
+        ui.horizontal(|ui| {
+            ui.label(key);
+            crate::inspector::help(ui, crate::inspector::LIGHT, key);
+        });
+        ui.add(
+            egui::Slider::new(&mut source.intensity, 0.0..=1e8)
+                .logarithmic(true)
+                .suffix(unit),
+        );
         ui.horizontal(|ui| {
             if ui
                 .selectable_label(!source.is_rgb(), "Temperature")
@@ -240,7 +271,7 @@ impl LightEditor {
             {
                 source.is_temperature = true;
             }
-            if ui.selectable_label(source.is_rgb(), "RGB").clicked() {
+            if ui.selectable_label(source.is_rgb(), "Custom").clicked() {
                 source.is_temperature = false;
                 source.colour = Some(source.tint().to_array());
             }
@@ -251,13 +282,65 @@ impl LightEditor {
             }
         });
         if !source.is_rgb() {
-            slider(ui, "Colour", &mut source.kelvin, 2000.0..=12000.0, " K");
+            slider(
+                ui,
+                "Temperature",
+                &mut source.kelvin,
+                2000.0..=12000.0,
+                " K",
+            );
+        }
+        if source.is_rgb()
+            && let Some(colour) = &mut source.colour
+        {
+            palette(ui, colour, "source");
+        }
+        let mut enabled = source.gel.is_some() && !source.is_gel_bypassed;
+        ui.horizontal(|ui| {
+            if ui.checkbox(&mut enabled, "Gel").changed() {
+                source.is_gel_bypassed = !enabled;
+                if enabled {
+                    source.gel.get_or_insert([0.5, 0.75, 1.]);
+                }
+                if enabled && source.gel_strength == 0. {
+                    source.gel_strength = 1.;
+                }
+            }
+            crate::inspector::help(ui, crate::inspector::LIGHT, "Gel");
+        });
+        if enabled && let Some(gel) = &mut source.gel {
+            ui.horizontal(|ui| {
+                crate::material::colour_button(ui, gel);
+                ui.label("Gel colour");
+                crate::inspector::help(ui, crate::inspector::LIGHT, "Gel colour");
+            });
+            palette(ui, gel, "filter");
+            slider(ui, "Gel strength", &mut source.gel_strength, 0.0..=1., "");
+            let result = source.tint()
+                * Vec3::ONE.lerp(Vec3::from_array(source.gel.unwrap()), source.gel_strength);
+            ui.horizontal(|ui| {
+                ui.label("Resulting colour");
+                let (r, _) = ui.allocate_exact_size(egui::vec2(46., 16.), egui::Sense::hover());
+                ui.painter()
+                    .rect_filled(r, 4., egui::Rgba::from_rgb(result.x, result.y, result.z));
+                if ui.button("Reset gel").clicked() {
+                    source.gel = None;
+                    source.is_gel_bypassed = false;
+                    source.gel_strength = 0.;
+                }
+            });
         }
         match self.selected {
             Selection::Sun => {
                 slider(ui, "Azimuth", &mut lights.azimuth, -180.0..=180.0, "°");
                 slider(ui, "Elevation", &mut lights.elevation, 0.0..=90.0, "°");
-                slider(ui, "Softness", &mut lights.softness, 0.0..=15.0, "°");
+                slider(
+                    ui,
+                    "Angular diameter",
+                    &mut lights.softness,
+                    0.0..=15.0,
+                    "°",
+                );
                 ui.small("A larger sun softens shadow edges.");
             }
             Selection::Sky => {
@@ -266,11 +349,11 @@ impl LightEditor {
             Selection::Lamp(i) => {
                 let lamp = &mut lights.lamps[i];
                 ui.separator();
-                ui.strong("Position");
+                ui.strong("Position · cm");
                 coordinates(ui, &mut lamp.position);
                 if !matches!(lamp.emitter, Emitter::Point) {
                     ui.horizontal(|ui| {
-                        ui.strong("Aim target");
+                        ui.strong("Aim target · cm");
                         if ui.button("Reset aim").clicked() {
                             lamp.follow = None;
                             lamp.target = Vec3::Y;
@@ -348,10 +431,34 @@ impl LightEditor {
                         falloff,
                     } => {
                         ui.small("Higher sharpness narrows the beam.");
-                        ui.checkbox(is_ring, "Ring stencil");
+                        ui.checkbox(&mut lamp.is_two_sided, "Two-sided emission");
+                        ui.checkbox(&mut lamp.is_luminance, "Fixed luminance");
+                        ui.horizontal(|ui| {
+                            if ui.selectable_label(!*is_ring, "Rectangle").clicked() {
+                                *is_ring = false;
+                            }
+                            if ui
+                                .selectable_label(*is_ring && *ring_width == 1., "Disc")
+                                .clicked()
+                            {
+                                *is_ring = true;
+                                *ring_width = 1.;
+                            }
+                            if ui
+                                .selectable_label(*is_ring && *ring_width < 1., "Ring")
+                                .clicked()
+                            {
+                                *is_ring = true;
+                                if *ring_width == 1. {
+                                    *ring_width = 0.25;
+                                }
+                            }
+                        });
                         if *is_ring {
                             slider(ui, "Diameter", &mut size.x, 0.05..=5., "");
-                            slider(ui, "Ring width", ring_width, 0.02..=0.98, "");
+                            if *ring_width < 1. {
+                                slider(ui, "Ring width", ring_width, 0.02..=0.99, "");
+                            }
                         } else {
                             slider(ui, "Width", &mut size.x, 0.05..=5., "");
                             slider(ui, "Height", &mut size.y, 0.05..=5., "");
@@ -360,7 +467,7 @@ impl LightEditor {
                         slider(ui, "Edge falloff", falloff, 0.0..=1., "");
                     }
                     Emitter::Spot { spread, stencil } => {
-                        slider(ui, "Spread", spread, 5.0..=150.0, "°");
+                        slider(ui, "Beam angle", spread, 5.0..=150.0, "°");
                         slider(ui, "Source radius", &mut lamp.radius, 0.0..=1., "");
                         ui.small(format!(
                             "Beam at target · {:.2} units across",
@@ -395,6 +502,9 @@ impl LightEditor {
                 }
             }
         }
+        ui.collapsing("Artistic override", |ui| {
+            slider(ui, "AO intensity", &mut lights.ao_intensity, 0.0..=4.0, "");
+        });
     }
 
     pub fn overlay(
@@ -597,4 +707,42 @@ fn dragging_the_second_lamp_and_its_aim_keeps_the_first_fixed() {
         };
         assert!(camera.project(view, changed).unwrap().0.distance(q) < 0.01);
     }
+}
+
+fn palette(ui: &mut Ui, value: &mut [f32; 3], key: &str) {
+    let rgb = Color32::from(egui::Rgba::from_rgb(value[0], value[1], value[2]));
+    let id = ui.make_persistent_id((key, "hex"));
+    let mut hex = ui
+        .data(|d| d.get_temp::<String>(id))
+        .unwrap_or_else(|| format!("#{:02X}{:02X}{:02X}", rgb.r(), rgb.g(), rgb.b()));
+    ui.horizontal(|ui| {
+        let entry = ui.add(egui::TextEdit::singleline(&mut hex).desired_width(70.));
+        if entry.has_focus() {
+            ui.data_mut(|d| d.insert_temp(id, hex.clone()));
+        }
+        if entry.lost_focus() {
+            ui.data_mut(|d| d.remove::<String>(id));
+            if let Ok(color) = Color32::from_hex(&hex)
+                && hex.trim_start_matches('#').len() == 6
+            {
+                let [r, g, b, _] = egui::Rgba::from(color).to_array();
+                *value = [r, g, b];
+            }
+        }
+        for color in [
+            Color32::WHITE,
+            Color32::from_rgb(255, 193, 123),
+            Color32::from_rgb(247, 115, 121),
+            Color32::from_rgb(142, 191, 255),
+            Color32::from_rgb(91, 219, 202),
+        ] {
+            if ui
+                .add_sized([18., 18.], egui::Button::new("").fill(color))
+                .clicked()
+            {
+                let [r, g, b, _] = egui::Rgba::from(color).to_array();
+                *value = [r, g, b];
+            }
+        }
+    });
 }

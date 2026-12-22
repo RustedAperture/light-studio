@@ -86,6 +86,11 @@ impl App {
             self.history.finish(&after);
         }
     }
+    pub fn undo(&mut self) {
+        if let Some(state) = self.history.step(Edit::capture(self), false) {
+            state.apply(self);
+        }
+    }
     pub fn history_buttons(&mut self, ui: &mut egui::Ui) {
         let shortcut = !self.files.is_busy()
             && !self.nav.is_looking

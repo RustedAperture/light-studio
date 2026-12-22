@@ -1,11 +1,13 @@
 mod albedo;
 mod benchmark;
+mod builder;
 mod camera;
 mod display;
 mod editor;
 mod emitters;
 mod figures;
 mod history;
+mod inspector;
 mod light_ui;
 mod lighting;
 mod mask;
@@ -18,6 +20,7 @@ mod project_ui;
 mod ray_query;
 mod renderer;
 mod rig;
+mod room;
 mod scene;
 mod shapes;
 mod transport_check;
@@ -79,6 +82,7 @@ struct App {
     is_placing: bool,
     tab: Tab,
     windows: workspace::Windows,
+    builder: builder::Builder,
     files: project_ui::Files,
     r: Renderer,
     s: Scene,
@@ -178,6 +182,7 @@ fn main() -> eframe::Result {
                 is_placing: false,
                 tab: Tab::Stage,
                 windows: Default::default(),
+                builder: Default::default(),
                 files: Default::default(),
                 nav: Default::default(),
                 export_message: String::new(),
@@ -196,6 +201,15 @@ fn main() -> eframe::Result {
                 app.tab = Tab::Lighting;
                 app.lights.load(&mut app.s.lighting, pair[1].as_ref());
             }
+            if let Some(arg) = args.windows(2).find(|a| a[0] == "--workspace") {
+                match arg[1].as_str() {
+                    "build" => app.builder.is_open = true,
+                    "camera" => app.tab = Tab::Camera,
+                    "lighting" => app.tab = Tab::Lighting,
+                    "materials" => app.tab = Tab::Materials,
+                    _ => {}
+                }
+            }
             Ok(Box::new(app))
         }),
     )
@@ -206,9 +220,11 @@ impl App {
             Tab::Camera => {
                 let selection = self.orbit_selection();
                 self.nav.controls(ui, &mut self.s.camera, selection);
+                inspector::exposure(ui, &mut self.s.display);
                 ui.separator();
                 ui.checkbox(&mut self.s.is_greyscale, "Greyscale");
                 ui.checkbox(&mut self.nav.is_clean, "Hide guides");
+                inspector::inventory(ui, inspector::CAMERA);
                 return;
             }
             Tab::Stage => self.stage(ui),
@@ -227,6 +243,7 @@ impl App {
                 );
             }
         }
+
         if self.tab == Tab::Lighting && self.lights.is_sky_selected() {
             self.sky_controls(ui);
         } else if self.tab != Tab::Lighting
@@ -236,10 +253,13 @@ impl App {
         {
             self.plane_image_controls(ui);
         }
+        if self.tab == Tab::Lighting {
+            inspector::inventory(ui, inspector::LIGHT);
+        }
     }
     fn project_window(&mut self, ui: &mut egui::Ui) {
         self.project_controls(ui);
-        self.history_buttons(ui);
+
         ui.separator();
         if ui
             .add_enabled(
@@ -328,6 +348,11 @@ impl App {
     }
 
     fn scene_list(&mut self, ui: &mut egui::Ui) {
+        self.build_controls(ui);
+        if self.building() {
+            self.selection_rows(ui);
+            return;
+        }
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.s.is_study, false, " Studio ");
             ui.selectable_value(&mut self.s.is_study, true, " Colour study ");
@@ -351,6 +376,7 @@ impl App {
             });
         }
         self.editors[self.s.is_study as usize].object_list(ui);
+        self.selection_rows(ui);
     }
     fn stage(&mut self, ui: &mut egui::Ui) {
         if self.editors[self.s.is_study as usize]
@@ -406,6 +432,21 @@ impl eframe::App for App {
             .frame(egui::Frame::NONE)
             .show_inside(ui, |ui| {
                 let rect = ui.max_rect();
+                if self.building() {
+                    let mut builder = std::mem::take(&mut self.builder);
+                    builder.show(ui, self);
+                    self.builder = builder;
+                    if self.capture.is_some() {
+                        ctx.request_repaint();
+                    }
+                    if self.capture.is_some() && ctx.cumulative_frame_nr() > 12 {
+                        ctx.send_viewport_cmd(
+                            egui::ViewportCommand::Screenshot(Default::default()),
+                        );
+                        ctx.request_repaint();
+                    }
+                    return;
+                }
                 let h = rect.height().min(rect.width() / 1.49);
                 let view =
                     egui::Rect::from_center_size(rect.center(), vec2(rect.width().min(2.4 * h), h));
@@ -472,7 +513,7 @@ impl eframe::App for App {
                 self.s.lighting.follow_targets(&self.s.figures, stages);
                 let id = self.r.render(
                     &self.s,
-                    stages[self.s.is_study as usize],
+                    &self.s.room.geometry(stages[self.s.is_study as usize]),
                     [size.x as u32, size.y as u32],
                     moving,
                 );

@@ -21,6 +21,8 @@ pub struct Source {
     pub gel: Option<[f32; 3]>,
     #[serde(default)]
     pub gel_strength: f32,
+    #[serde(default)]
+    pub is_gel_bypassed: bool,
 }
 
 fn read_colour<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<[f32; 3]>, D::Error> {
@@ -62,6 +64,7 @@ impl Source {
             is_temperature: false,
             gel: None,
             gel_strength: 0.,
+            is_gel_bypassed: false,
         }
     }
 
@@ -103,7 +106,11 @@ impl Source {
         if y <= 0. {
             return Vec3::ZERO;
         }
-        let gel = self.gel.map(Vec3::from_array).unwrap_or(Vec3::ONE);
+        let gel = self
+            .gel
+            .filter(|_| !self.is_gel_bypassed)
+            .map(Vec3::from_array)
+            .unwrap_or(Vec3::ONE);
         tint / y * self.intensity * Vec3::ONE.lerp(gel, self.gel_strength)
     }
 }
@@ -634,6 +641,10 @@ mod tests {
         s.colour = Some([1.; 3]);
         s.gel = Some([0.5, 1., 1.]);
         s.gel_strength = 0.5;
+        assert_eq!(s.emission(), vec3(75., 100., 100.));
+        s.is_gel_bypassed = true;
+        assert_eq!(s.emission(), Vec3::splat(100.));
+        s.is_gel_bypassed = false;
         assert_eq!(s.emission(), vec3(75., 100., 100.));
         s.gel_strength = 0.;
         for is_temperature in [true, false, true, false] {

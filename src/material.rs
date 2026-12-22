@@ -239,55 +239,100 @@ impl Material {
     }
 
     pub fn controls(&mut self, ui: &mut Ui, initial: Self) {
+        use crate::inspector::{MATERIAL, help};
+        static PRESETS: std::sync::LazyLock<std::collections::BTreeMap<String, Material>> =
+            std::sync::LazyLock::new(|| {
+                let data: serde_json::Value =
+                    serde_json::from_str(include_str!("../docs/material-presets.json")).unwrap();
+                serde_json::from_value(data["presets"].clone()).unwrap()
+            });
+        ui.spacing_mut().item_spacing.y = 5.;
+        ui.horizontal(|ui| {
+            ui.label("Preset");
+            egui::ComboBox::from_id_salt("preset")
+                .selected_text(
+                    PRESETS
+                        .iter()
+                        .find(|(_, m)| *m == self)
+                        .map_or("Custom", |(n, _)| n.as_str()),
+                )
+                .show_ui(ui, |ui| {
+                    for (name, m) in PRESETS.iter() {
+                        ui.selectable_value(self, *m, name);
+                    }
+                });
+            if ui.button("↺").on_hover_text("Reset material").clicked() {
+                *self = initial;
+            }
+        });
         ui.horizontal(|ui| {
             self.colour_control(ui);
-            if ui.button("White").clicked() {
-                self.color = [1.; 3];
-            }
+            help(ui, MATERIAL, "Base colour");
         });
-        ui.spacing_mut().item_spacing.y = 4.;
-        fine_slider(ui, "Roughness", &mut self.roughness, 1.);
-        ui.small("Lower roughness for clear glass or mirror reflections.");
-        fine_slider(ui, "Reflectivity", &mut self.reflectivity, 1.);
-        fine_slider(ui, "Specular strength", &mut self.specular, 1.);
-        ui.small("Zero removes highlights and reflections.");
-        fine_slider(ui, "Translucency", &mut self.translucency, 1.);
-        fine_slider(ui, "Transmission tint", &mut self.tint_strength, 16.);
-        ui.small("0 is clear · 1 is original · higher tints more");
-        index_control(ui, &mut self.ior);
-        fine_slider(ui, "Light absorption", &mut self.light_absorption, 1.);
-        ui.small("Darkens the body. Surface highlights and clear coat stay bright.");
-        ui.separator();
-        ui.strong("Subsurface scattering");
-        fine_slider(ui, "Intensity", &mut self.scatter_intensity, 1.);
-        fine_slider(ui, "Depth", &mut self.scatter_depth, 0.5);
-        ui.small("Zero depth or intensity turns scattering off.");
-        ui.horizontal(|ui| {
-            let mut colour = self.under_colour.unwrap_or(self.color);
-            if colour_button(ui, &mut colour).changed() {
-                self.under_colour = Some(colour);
-            }
-            ui.label("Underlayer");
-            if ui
-                .add_enabled(self.under_colour.is_some(), egui::Button::new("Match base"))
-                .clicked()
-            {
-                self.under_colour = None;
-            }
-        });
-        ui.separator();
-        ui.strong("Clear coat");
-        fine_slider(ui, "Coat strength", &mut self.coat, 1.);
-        fine_slider(ui, "Coat roughness", &mut self.coat_roughness, 1.);
-        ui.small("For glossy latex, try a dark base, full coat and low coat roughness.");
-        if ui.button("Reset material").clicked() {
-            *self = initial;
+        fine_slider(ui, "Metalness", &mut self.reflectivity, 1.);
+        fine_slider(ui, "Surface roughness", &mut self.roughness, 1.);
+        if self.reflectivity < 1. {
+            index_control(ui, &mut self.ior);
         }
+        ui.collapsing("Advanced", |ui| {
+            fine_slider(ui, "Specular weight", &mut self.specular, 1.);
+            fine_slider(ui, "Light absorption", &mut self.light_absorption, 1.);
+        });
+        let group = |ui: &mut Ui, title: &str, active: bool, body: &mut dyn FnMut(&mut Ui)| {
+            egui::CollapsingHeader::new(title)
+                .default_open(active)
+                .show(ui, body);
+        };
+        group(ui, "Transmission", self.translucency > 0., &mut |ui| {
+            fine_slider(ui, "Transmission weight", &mut self.translucency, 1.);
+            fine_slider(ui, "Transmission tint", &mut self.tint_strength, 16.);
+        });
+        group(
+            ui,
+            "Subsurface scattering",
+            self.scatter_intensity > 0.,
+            &mut |ui| {
+                fine_slider(ui, "Weight", &mut self.scatter_intensity, 1.);
+                fine_slider(ui, "Radius", &mut self.scatter_depth, 0.5);
+                ui.horizontal(|ui| {
+                    let mut colour = self.under_colour.unwrap_or(self.color);
+                    if colour_button(ui, &mut colour).changed() {
+                        self.under_colour = Some(colour);
+                    }
+                    ui.label("Underlayer");
+                    help(ui, MATERIAL, "Colour");
+                    if ui.button("Match base").clicked() {
+                        self.under_colour = None;
+                    }
+                });
+            },
+        );
+        group(ui, "Clear coat", self.coat > 0., &mut |ui| {
+            fine_slider(ui, "Coat strength", &mut self.coat, 1.);
+            fine_slider(ui, "Coat roughness", &mut self.coat_roughness, 1.);
+        });
+        group(ui, "Emission", self.luminance > 0., &mut |ui| {
+            ui.horizontal(|ui| {
+                colour_button(ui, &mut self.emission_colour);
+                ui.label("Emission colour");
+                help(ui, crate::inspector::LIGHT, "Emission colour");
+            });
+            ui.add(
+                egui::Slider::new(&mut self.luminance, 0.0..=1e8)
+                    .logarithmic(true)
+                    .suffix(" cd/m²"),
+            );
+            ui.checkbox(&mut self.is_two_sided, "Two-sided");
+        });
+        crate::inspector::inventory(ui, MATERIAL);
     }
 }
 
 fn fine_slider(ui: &mut Ui, label: &str, value: &mut f32, max: f32) {
-    ui.label(label);
+    ui.horizontal(|ui| {
+        ui.label(label);
+        crate::inspector::help(ui, crate::inspector::MATERIAL, label);
+    });
     ui.horizontal(|ui| {
         // A cubic scale gives small values more travel while leaving the upper range usable.
         let mut position = (*value / max).cbrt();

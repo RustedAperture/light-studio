@@ -10,15 +10,15 @@ const AXES: [(&str, Color32); 3] = [
 ];
 
 #[derive(Default, Clone)]
-struct Objects {
-    items: Vec<Shape>,
-    selected: Option<usize>,
+pub(crate) struct Objects {
+    pub(crate) items: Vec<Shape>,
+    pub(crate) selected: Option<usize>,
 }
 
 #[derive(Default, Clone)]
 pub struct Editor {
-    is_floor_selected: bool,
-    objects: Objects,
+    pub(crate) is_floor_selected: bool,
+    pub(crate) objects: Objects,
 }
 
 impl Editor {
@@ -139,14 +139,6 @@ impl Editor {
                 }
             }
         });
-        ui.selectable_value(&mut self.objects.selected, None, "Mannequins");
-        for (i, item) in self.objects.items.iter().enumerate() {
-            ui.selectable_value(
-                &mut self.objects.selected,
-                Some(i),
-                format!("{:?} {}", item.kind, i + 1),
-            );
-        }
     }
     pub fn controls(&mut self, ui: &mut Ui) -> Option<usize> {
         let mut deleted = None;
@@ -155,59 +147,7 @@ impl Editor {
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing = vec2(4., 6.);
                 ui.checkbox(&mut s.is_ground_ignored, "Ignore ground collision");
-                ui.small("Position");
-                ui.horizontal(|ui| {
-                    for (axis, (name, color)) in AXES.into_iter().enumerate() {
-                        ui.colored_label(color, name);
-                        ui.add(
-                            DragValue::new(&mut s.center[axis])
-                                .speed(0.01)
-                                .fixed_decimals(2),
-                        );
-                    }
-                });
-                let old_height = 2. * s.half_height();
-                ui.small(match s.kind {
-                    Kind::Block => "Width  /  Height  /  Depth",
-                    Kind::Sphere => "Diameter",
-                    Kind::Cylinder => "Diameter  /  Height",
-                    Kind::Plane => "Width  /  Height",
-                });
-                ui.horizontal(|ui| {
-                    let dimensions: &[&[usize]] = match s.kind {
-                        Kind::Block => &[&[0], &[1], &[2]],
-                        Kind::Sphere => &[&[0, 1, 2]],
-                        Kind::Cylinder => &[&[0, 2], &[1]],
-                        Kind::Plane => &[&[0], &[1]],
-                    };
-                    for &axes in dimensions {
-                        for &axis in axes {
-                            let (name, color) = AXES[axis];
-                            ui.colored_label(color, name);
-                        }
-                        let axis = axes[0];
-                        ui.add(
-                            DragValue::new(&mut s.size[axis])
-                                .speed(0.01)
-                                .fixed_decimals(2)
-                                .range(0.02..=5.),
-                        );
-                    }
-                });
-                if s.kind == Kind::Plane {
-                    ui.small("Rotation · X / Y / Z");
-                    ui.horizontal(|ui| {
-                        for i in 0..3 {
-                            ui.add(
-                                DragValue::new(&mut s.rotation[i])
-                                    .speed(1.)
-                                    .range(-180.0..=180.)
-                                    .suffix("°"),
-                            );
-                        }
-                    });
-                }
-                s.resize_from_base(old_height);
+                crate::builder::dimensions(ui, s);
                 ui.horizontal(|ui| {
                     s.material.colour_control(ui);
                     if ui.button("Floor").clicked() {

@@ -77,11 +77,15 @@ impl Shape {
         (q * Vec3::X, q * Vec3::Y)
     }
     pub fn half_height(&self) -> f32 {
-        if self.kind != Kind::Plane {
+        if self.kind == Kind::Sphere || self.rotation == Vec3::ZERO {
             return self.size.y * 0.5;
         }
         let (u, v) = self.plane_axes();
-        (u.y.abs() * self.size.x + v.y.abs() * self.size.y) * 0.5
+        let w = u.cross(v);
+        if self.kind == Kind::Cylinder {
+            return (v.y.abs() * self.size.y + u.y.hypot(w.y) * self.size.x) * 0.5;
+        }
+        (u.y.abs() * self.size.x + v.y.abs() * self.size.y + w.y.abs() * self.size.z) * 0.5
     }
     pub fn record(&self) -> [[f32; 4]; 9] {
         let kind = match self.kind {
@@ -105,13 +109,12 @@ impl Shape {
         ]
     }
     pub fn resize_from_base(&mut self, previous_height: f32) {
-        let height = if self.kind == Kind::Plane {
-            2. * self.half_height()
-        } else if self.kind == Kind::Sphere {
-            self.size.x
-        } else {
-            self.size.y
-        };
+        match self.kind {
+            Kind::Cylinder => self.size.z = self.size.x,
+            Kind::Sphere => self.size = Vec3::splat(self.size.x),
+            _ => {}
+        }
+        let height = 2. * self.half_height();
         self.center.y += (height - previous_height) * 0.5;
         self.constrain();
     }
@@ -124,21 +127,18 @@ impl Shape {
             Kind::Cylinder => self.size.z = self.size.x,
             Kind::Plane => {
                 self.size.z = 0.;
-                let (u, v) = self.plane_axes();
-                let depth = (u.z.abs() * self.size.x + v.z.abs() * self.size.y) * 0.5;
+
                 if !self.is_ground_ignored {
                     self.center.y = self.center.y.max(self.floor_height());
                 }
-                self.center.z = self.center.z.clamp(-1.699 + depth, 4.799);
+
                 return;
             }
             Kind::Block => {}
         }
-        let half = self.size * 0.5;
         if !self.is_ground_ignored {
-            self.center.y = self.center.y.max(half.y);
+            self.center.y = self.center.y.max(self.half_height());
         }
-        self.center.z = self.center.z.clamp(-1.7 + half.z, 4.8 - half.z);
     }
     pub fn hit(&self, origin: Vec3, dir: Vec3) -> Option<f32> {
         let p = origin - self.center;
@@ -155,6 +155,9 @@ impl Shape {
             return (t > 0.0001 && q.dot(u).abs() <= half.x && q.dot(v).abs() <= half.y)
                 .then_some(t);
         }
+        let (u, v) = self.plane_axes();
+        let local = glam::Mat3::from_cols(u, v, u.cross(v)).transpose();
+        let (p, dir) = (local * p, local * dir);
         let mut near = f32::NEG_INFINITY;
         let mut far = f32::INFINITY;
         for i in 0..3 {

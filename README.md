@@ -24,6 +24,15 @@ Projects preserve both stages, surface materials, mannequin poses and limits, li
 
 BodyChan and BodyKun travel with the project, including both meshes and their credits. Version 5 projects also embed plane images, imported panoramas and the sample target. Projects have a 64 MiB limit. A failed load keeps the current scene intact.
 
+## Build a room
+
+- Open **Environment → Build room** to work in Isometric or Plan. **Return to scene** restores the camera.
+- Use **Floor** to click a polygon outline. Close it on the first corner. Drag a corner or an edge midpoint to reshape it. Right-click a corner to remove it.
+- Drag each **Wall** separately. Right-click it to edit, add windows or doors, or remove it. In Wall detail, drag across the wall to cut an opening, then drag its corners to resize it.
+- **Outdoor** hides walls and the ceiling. Switching back to Indoor restores them.
+- In **Object**, right-click the grid to add an item. Drag arrows to move, rings to rotate and right-click a selection for size controls.
+- **Snap** shares grid spacing across floor, wall and placement tools. Choose a separate rotation increment in the same menu.
+
 ## Environment objects
 
 - Use **+ Block**, **+ Sphere**, **+ Cylinder** or **+ Plane**. Clear **Mannequins** for a still life.
@@ -173,7 +182,7 @@ Both renderers use the [bundled BodyKun model](#rebuild-the-bundled-models). Run
 
 - Run `cargo run --release --locked -- --transport-check --compute` or use `--ray-query`. The process exits after the checks and writes PNGs and linear RGBA32F samples under `references/<backend>/`. Alpha holds the sample count.
 - Add `--benchmark` to that command to run three render-only passes instead. Matte, optics and frosted glass use the same pose and moving light. Timings include CPU submission and waiting for completion.
-- Project version 11 stores lengths in cm. The internal mesh coordinate basis maps the 2.12-unit reference figure to 190 cm. Older projects retain geometry, poses and materials and reset lighting, camera and saved views. Keep a copy for older builds.
+- Project version 11 stores lengths in cm. The internal mesh coordinate basis maps the 2.12-unit reference figure to 190 cm. Version 10 retains the lighting rig, camera and saved views. Relative light intensities reset to calibrated defaults. Earlier versions reset lighting and framing. Keep a copy for older builds.
 - Linear RGB uses sRGB primaries and luminance weights 0.2126, 0.7152 and 0.0722. Custom colours and gels accept linear triples or sRGB hex strings. Only the source is luminance-normalised. A gel absorbs light.
 - The sun uses direct normal lux and full angular diameter. Points use lumens, spots use on-axis candela and panels use lumens or luminance in cd/m². Surface emission uses cd/m². An uncalibrated HDR sky retains its relative scale. Avoid adding a second sun to an HDR panorama that already contains one.
 - The floor photon pass targets solid glass under the sun and analytic lamps. Sky and glowing surfaces contribute through camera paths. Straight transparent shadows, thin sheets and the floor reconstruction remain approximations.

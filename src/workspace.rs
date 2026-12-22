@@ -5,6 +5,8 @@ pub(super) struct Windows {
     is_list_open: bool,
     is_editor_open: bool,
     is_project_open: bool,
+    is_pinned: bool,
+    is_object: bool,
     layout: u32,
     offset: egui::Vec2,
 }
@@ -15,6 +17,8 @@ impl Default for Windows {
             is_list_open: true,
             is_editor_open: true,
             is_project_open: false,
+            is_pinned: false,
+            is_object: false,
             layout: 0,
             offset: egui::Vec2::ZERO,
         }
@@ -107,6 +111,39 @@ fn icon(ui: &mut Ui, tab: Tab, active: bool, label: &str) -> bool {
 }
 
 impl App {
+    pub fn selection_rows(&mut self, ui: &mut Ui) {
+        let editor = &mut self.editors[self.s.is_study as usize];
+        let mut selection = None;
+        for (i, f) in self.s.figures.iter().enumerate() {
+            let b = ui.selectable_label(
+                editor.objects.selected.is_none() && self.selected == i,
+                format!("{} {}", f.model, i + 1),
+            );
+            if b.clicked() || b.secondary_clicked() {
+                selection = Some((None, i, b));
+            }
+        }
+        for (i, o) in editor.shapes().iter().enumerate() {
+            let b = ui.selectable_label(
+                editor.objects.selected == Some(i),
+                format!("{:?} {}", o.kind, i + 1),
+            );
+            if b.clicked() || b.secondary_clicked() {
+                selection = Some((Some(i), self.selected, b));
+            }
+        }
+        if let Some((item, figure, b)) = selection {
+            editor.objects.selected = item;
+            editor.is_floor_selected = false;
+            self.selected = figure;
+            self.windows.is_object = self.tab == Tab::Lighting;
+            self.windows.is_editor_open = true;
+            if b.secondary_clicked() {
+                self.builder
+                    .edit_at(b.interact_pointer_pos().unwrap_or(b.rect.center()));
+            }
+        }
+    }
     pub(super) fn workspace(&mut self, ctx: &Context) {
         let screen = ctx.content_rect();
         let origin = screen.min + vec2(12., 12.);
@@ -125,11 +162,14 @@ impl App {
                     ] {
                         if icon(ui, tab, self.tab == tab, label) {
                             self.tab = tab;
+                            self.windows.is_object = false;
                             self.windows.is_list_open = true;
                             self.windows.is_editor_open = true;
                         }
                     }
                     ui.separator();
+                    ui.toggle_value(&mut self.windows.is_pinned, "Pin")
+                        .on_hover_text("Pin Scene");
                     ui.toggle_value(&mut self.windows.is_project_open, "File")
                         .on_hover_text("Project, undo, rendering and export");
                     if ui.button("↺").on_hover_text("Reset layout").clicked() {
@@ -139,6 +179,13 @@ impl App {
                         self.windows.is_editor_open = true;
                     }
                 });
+            });
+        egui::Area::new("history".into())
+            .anchor(egui::Align2::CENTER_TOP, vec2(0., 12.))
+            .show(ctx, |ui| {
+                frame(ctx)
+                    .inner_margin(5)
+                    .show(ui, |ui| self.history_buttons(ui));
             });
         let (left, right) = match self.tab {
             Tab::Stage => ("Scene", "Environment"),
@@ -162,6 +209,19 @@ impl App {
                 .auto_shrink([false, true])
                 .show(ui, body);
         };
+        if self.windows.is_pinned && self.tab != Tab::Stage {
+            let mut pinned = true;
+            window("Scene", 185.)
+                .default_pos(pos2(origin.x + 54., screen.bottom() - 195.))
+                .open(&mut pinned)
+                .show(ctx, |ui| {
+                    scroll(ui, &mut |ui| self.selection_rows(ui));
+                });
+            self.windows.is_pinned = pinned;
+            if !pinned {
+                self.windows.is_object = false;
+            }
+        }
         let mut open = self.windows.is_list_open;
         window(left, 216.)
             .default_pos(origin + vec2(53., 0.))
@@ -170,7 +230,19 @@ impl App {
                 ui.spacing_mut().item_spacing = vec2(6., 7.);
                 scroll(ui, &mut |ui| match self.tab {
                     Tab::Stage => self.scene_list(ui),
-                    Tab::Lighting => self.lights.list(ui, &mut self.s.lighting),
+                    Tab::Lighting => {
+                        self.lights.list(ui, &mut self.s.lighting);
+                        if ui.rect_contains_pointer(ui.min_rect())
+                            && ui.input(|i| i.pointer.primary_clicked())
+                        {
+                            self.windows.is_object = false;
+                            self.windows.is_editor_open = true;
+                        }
+                        if ui.button("Emissive surfaces…").clicked() {
+                            self.tab = Tab::Materials;
+                            self.windows.is_editor_open = true;
+                        }
+                    }
                     Tab::Materials => {
                         if self.s.is_figure_visible {
                             self.select_figure(ui);
@@ -187,22 +259,36 @@ impl App {
                 });
             });
         self.windows.is_list_open = open;
+        let object = self.windows.is_object && self.tab == Tab::Lighting;
+        let right = if object { "Object adjustments" } else { right };
         open = self.windows.is_editor_open;
         let corner = pos2(screen.right() - 12., origin.y);
-        if let Some(panel) = window(right, 260.)
-            .pivot(egui::Align2::RIGHT_TOP)
-            .current_pos(corner + self.windows.offset)
-            .open(&mut open)
-            .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing = vec2(6., 8.);
-                ui.spacing_mut().slider_width = 115.;
-                scroll(ui, &mut |ui| self.adjustments(ui));
-            })
+        if !self.building()
+            && let Some(panel) = window(right, 260.)
+                .pivot(egui::Align2::RIGHT_TOP)
+                .current_pos(corner + self.windows.offset)
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    ui.spacing_mut().item_spacing = vec2(6., 8.);
+                    ui.spacing_mut().slider_width = 115.;
+                    scroll(ui, &mut |ui| {
+                        if object {
+                            self.stage(ui);
+                        } else {
+                            self.adjustments(ui);
+                        }
+                    });
+                })
             && panel.response.dragged()
         {
             self.windows.offset = panel.response.rect.right_top() - corner;
         }
         self.windows.is_editor_open = open;
+        if !self.building() {
+            let mut builder = std::mem::take(&mut self.builder);
+            builder.menu(ctx, self, false);
+            self.builder = builder;
+        }
         open = self.windows.is_project_open;
         window("Project", 260.)
             .default_pos(origin + vec2(53., 40.))

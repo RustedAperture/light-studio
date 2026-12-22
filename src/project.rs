@@ -58,7 +58,8 @@ fn scale_lengths(value: &mut serde_json::Value, factor: f64) {
             }
             for (key, v) in map {
                 match key.as_str() {
-                    "position" | "target" | "radius" | "center" | "size" | "floor_size"
+                    "outline" | "wall_height" | "grid" | "start" | "end" | "position"
+                    | "target" | "radius" | "center" | "size" | "floor_size"
                     | "figure_position" | "translation" | "scatter_depth" | "fly_speed"
                     | "orbit_point" => scale(v, factor),
                     "height" if camera => scale(v, factor),
@@ -197,6 +198,9 @@ impl Project {
         {
             return Err("Invalid camera or saved view.".into());
         }
+        if !self.scene.room.valid() {
+            return Err("Invalid room".into());
+        }
         let mut image_bytes = 0;
         for shape in self.stages.iter().flatten() {
             if let Some(image) = &shape.image {
@@ -314,7 +318,36 @@ impl Project {
         if !(1..=VERSION as u64).contains(&version) || !data["scene"].is_object() {
             return Err("Invalid project structure or version".into());
         }
-        if version < VERSION as u64 {
+        if version == 10 {
+            // Relative intensities have no calibrated equivalent. Keep the rig and its framing.
+            let lighting = &mut data["scene"]["lighting"];
+            if !lighting.is_object() {
+                return Err("Missing lighting".into());
+            }
+            let defaults = crate::lighting::Lighting::default();
+            for (key, source) in [("sun", defaults.sun), ("sky", defaults.sky)] {
+                if !lighting[key].is_object() {
+                    return Err("Missing source".into());
+                }
+                lighting[key]["intensity"] = source.intensity.into();
+            }
+            if let Some(lamps) = lighting["lamps"].as_array_mut() {
+                for lamp in lamps {
+                    if !lamp["source"].is_object() {
+                        return Err("Missing lamp source".into());
+                    }
+                    let default = if lamp["emitter"] == "Point" {
+                        crate::lighting::Lamp::point()
+                    } else if lamp["emitter"].get("Area").is_some() {
+                        crate::lighting::Lamp::area()
+                    } else {
+                        crate::lighting::Lamp::spot()
+                    };
+                    lamp["source"]["intensity"] = default.source.intensity.into();
+                }
+            }
+            data["version"] = VERSION.into();
+        } else if version < VERSION as u64 {
             data["scene"]["lighting"] = serde_json::json!(crate::lighting::Lighting::default());
             data["scene"]["camera"] = serde_json::json!(Camera::default());
             data["scene"]["is_greyscale"] = false.into();
@@ -391,6 +424,7 @@ impl Project {
         app.nav.is_clean = self.is_clean;
         app.nav.is_locked = self.is_locked;
         app.is_placing = false;
+        app.builder = Default::default();
         app.tab = crate::Tab::Stage;
         app.lights = crate::light_ui::LightEditor::for_scene(&app.s.lighting);
         app.export_message.clear();
@@ -462,6 +496,17 @@ mod tests {
         let mut project = example();
         project.scene.is_floor_finite = true;
         project.scene.floor_size = vec2(3.4, 2.5);
+        project.scene.room.outline =
+            vec![vec2(-2., -2.), vec2(2., -2.), vec2(2., 2.), vec2(-2., 1.)];
+        project.scene.room.walls.push(crate::room::Wall {
+            start: vec2(-1., -1.),
+            end: vec2(1., -1.),
+            openings: vec![crate::room::Opening {
+                min: vec2(0.1, 0.),
+                max: vec2(0.3, 0.8),
+                is_door: true,
+            }],
+        });
         project.scene.floor = Material::new([0.8, 0.05, 0.05]);
         project.scene.figure_position = vec3(0.2, 0.1, -0.3);
         project.scene.camera.orbit_point = Some(vec3(0.2, 1.55, -0.5));
@@ -544,6 +589,23 @@ mod tests {
         assert_eq!(Project::read(&path).unwrap().scene.depth, 0);
     }
 
+    #[test]
+    fn version_ten_keeps_rig_and_framing_when_output_units_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.lightstudy");
+        let mut original = example();
+        original.version = 10;
+        original.scene.lighting.sun.intensity = 4.7;
+        original.scene.camera.orbit_point = Some(Vec3::X);
+        std::fs::write(&path, serde_json::to_vec(&original).unwrap()).unwrap();
+        let loaded = Project::read(&path).unwrap();
+        assert!(loaded.views == original.views && loaded.scene.camera == original.scene.camera);
+        assert!(loaded.scene.lighting.lamps == original.scene.lighting.lamps);
+        assert_eq!(
+            loaded.scene.lighting.sun.intensity,
+            crate::lighting::Lighting::default().sun.intensity
+        );
+    }
     #[test]
     fn version_one_preserves_the_original_matte_surfaces() {
         let directory = tempfile::tempdir().unwrap();

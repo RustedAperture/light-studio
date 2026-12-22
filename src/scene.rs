@@ -78,6 +78,8 @@ impl Mannequin {
 #[derive(PartialEq, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Scene {
     #[serde(default)]
+    pub room: crate::room::Room,
+    #[serde(default)]
     pub figures: Vec<Mannequin>,
     #[serde(default)]
     pub figure_position: glam::Vec3,
@@ -115,6 +117,7 @@ fn static_materials() -> [Material; 2] {
 impl Default for Scene {
     fn default() -> Self {
         Self {
+            room: Default::default(),
             floor: Material::FLOOR,
             is_floor_finite: false,
             floor_size: default_floor_size(),

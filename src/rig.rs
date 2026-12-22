@@ -4,7 +4,7 @@ mod human;
 use glam::{Vec3, vec3};
 type Record = [f32; 4];
 const N: usize = 15;
-const PARENT: [usize; N] = [0, 0, 1, 1, 3, 4, 0, 6, 7, 1, 9, 10, 0, 12, 13];
+pub(crate) const PARENT: [usize; N] = [0, 0, 1, 1, 3, 4, 0, 6, 7, 1, 9, 10, 0, 12, 13];
 pub const NAMES: [&str; N] = [
     "Pelvis",
     "Spine",

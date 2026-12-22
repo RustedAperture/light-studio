@@ -100,6 +100,13 @@ impl App {
             }
         });
         if environment.sky != Sky::Studio {
+            ui.add(
+                egui::Slider::new(&mut lighting.sky_stops, -16.0..=16.)
+                    .text("Exposure")
+                    .clamping(egui::SliderClamping::Edits),
+            );
+            ui.checkbox(&mut lighting.is_sky_normalized, "Normalise brightness");
+            ui.checkbox(&mut lighting.is_backdrop_hidden, "Hide backdrop");
             ui.label("Rotation");
             ui.add(egui::Slider::new(&mut environment.rotation, -180.0..=180.).suffix("°"));
             ui.horizontal(|ui| {
@@ -232,6 +239,7 @@ impl App {
                 self.editors = [Editor::default(), Editor::study()];
                 self.nav = Default::default();
                 self.is_placing = false;
+                self.builder = Default::default();
                 self.tab = crate::Tab::Stage;
                 self.lights = Default::default();
                 self.export_message.clear();

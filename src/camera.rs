@@ -272,6 +272,7 @@ impl Navigation {
         ui.horizontal(|ui| {
             ui.strong("Camera");
             ui.checkbox(&mut self.is_locked, "Lock");
+            crate::inspector::help(ui, crate::inspector::CAMERA, "Lock");
             if ui
                 .add_enabled(!self.is_locked, egui::Button::new("Home"))
                 .clicked()
@@ -312,13 +313,15 @@ impl Navigation {
                     for (axis, label) in ["X ", "Y ", "Z "].into_iter().enumerate() {
                         ui.add(
                             egui::DragValue::new(&mut p[axis])
+                                .custom_formatter(crate::inspector::cm)
+                                .custom_parser(crate::inspector::parse_cm)
                                 .prefix(label)
                                 .speed(0.01)
                                 .fixed_decimals(2),
                         );
                     }
                 });
-                ui.small("Drag the gold crosshair to move the point.");
+                ui.small("Pivot · cm");
             }
             ui.small("Left-drag empty space to orbit.");
         });
@@ -330,18 +333,23 @@ impl Navigation {
             ui.add(
                 egui::Slider::new(&mut self.speed, 0.1..=15.)
                     .logarithmic(true)
-                    .text("Fly speed"),
+                    .custom_formatter(crate::inspector::cm)
+                    .custom_parser(crate::inspector::parse_cm)
+                    .text("Fly cm/s"),
             );
             ui.add_enabled_ui(!self.is_locked, |ui| {
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut camera.is_ortho, false, "Perspective");
                     ui.selectable_value(&mut camera.is_ortho, true, "Orthographic");
+                    crate::inspector::help(ui, crate::inspector::CAMERA, "Projection");
                 });
                 if camera.is_ortho {
                     ui.add(
                         egui::Slider::new(&mut camera.height, 0.25..=16.)
                             .logarithmic(true)
-                            .text("Height"),
+                            .custom_formatter(crate::inspector::cm)
+                            .custom_parser(crate::inspector::parse_cm)
+                            .text("Height cm"),
                     );
                 } else {
                     ui.add(

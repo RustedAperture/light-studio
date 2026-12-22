@@ -2,7 +2,7 @@ use crate::lighting::{LAMP_FLOATS, MASK_PIXELS, MAX_LAMPS};
 const FIGURE_START: usize = 44 + MAX_LAMPS * LAMP_FLOATS;
 const LAYER_START: usize = FIGURE_START + 12 * crate::scene::MAX_FIGURES;
 const FLOOR_BOUNDS: usize = LAYER_START + 16 * (crate::scene::MAX_FIGURES + 1);
-const UNIFORM_FLOATS: usize = FLOOR_BOUNDS + 4;
+const UNIFORM_FLOATS: usize = FLOOR_BOUNDS + 4 + 4 * crate::room::MAX_CORNERS;
 const SHAPE_BYTES: u64 = std::mem::size_of::<[[f32; 4]; 9]>() as u64;
 use crate::scene::{Figure, Scene};
 use crate::shapes::Shape;
@@ -764,8 +764,18 @@ impl Renderer {
         data[40] = s.floor.kind();
         data[41] = s.floor.ior;
         data[FLOOR_BOUNDS - 16..FLOOR_BOUNDS].copy_from_slice(s.floor.layers().as_flattened());
-        if s.is_floor_finite {
+        let room = &s.room;
+        if !room.outline.is_empty() {
+            data[FLOOR_BOUNDS + 2] = room.outline.len() as f32;
+            for (i, p) in room.outline.iter().enumerate() {
+                let j = FLOOR_BOUNDS + 4 + i * 4;
+                data[j..j + 2].copy_from_slice(&p.to_array());
+            }
+        } else if s.is_floor_finite {
             data[FLOOR_BOUNDS..FLOOR_BOUNDS + 2].copy_from_slice(&(s.floor_size * 0.5).to_array());
+        }
+        if room.has_ceiling && !room.is_outside {
+            data[FLOOR_BOUNDS + 3] = room.wall_height;
         }
         let rays = if moving { 32768u32 } else { 131072 };
         if size_units > 0 {
