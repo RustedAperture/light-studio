@@ -481,6 +481,9 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
+        if let Some(message) = self.r.poll_export() {
+            self.export_message = message;
+        }
         self.workspace(&ctx);
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
@@ -596,10 +599,7 @@ impl eframe::App for App {
                 let id = self
                     .r
                     .render(&self.s, &geometry, [size.x as u32, size.y as u32], moving);
-                if let Some(message) = self.r.export_result.take() {
-                    self.export_message = message;
-                    ctx.request_repaint();
-                } else if !was_complete && self.r.samples == self.s.samples {
+                if !was_complete && self.r.samples == self.s.samples {
                     ctx.request_repaint();
                 }
                 let p = ui.painter();

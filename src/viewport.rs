@@ -53,16 +53,13 @@ impl Request {
 
 enum Job {
     Render(Arc<Request>, Option<Models>),
-    Export,
+    Export(mpsc::Sender<String>),
 }
-enum ResultFrame {
-    Image([u32; 2], Vec<u8>, u32),
-    Export(String),
-}
+struct Image([u32; 2], Vec<u8>, u32);
 
 struct Worker {
     sender: Option<mpsc::SyncSender<Job>>,
-    receiver: mpsc::Receiver<ResultFrame>,
+    receiver: mpsc::Receiver<Image>,
     thread: Option<thread::JoinHandle<()>>,
 }
 
@@ -74,7 +71,7 @@ impl Worker {
             const MAX_BANDS: u32 = 16;
             renderer.camera_bands = MAX_BANDS;
             for job in jobs {
-                let result = match job {
+                match job {
                     Job::Render(req, models) => {
                         if let Some(models) = models {
                             renderer.install(models);
@@ -86,15 +83,17 @@ impl Worker {
                         let (size, pixels) = renderer.pixels(false).expect("Scene readback failed");
                         renderer.camera_bands =
                             (start.elapsed().as_millis() / 12).clamp(1, MAX_BANDS as u128) as u32;
-                        ResultFrame::Image(size, pixels, renderer.samples)
+                        if results.send(Image(size, pixels, renderer.samples)).is_err() {
+                            break;
+                        }
                     }
-                    Job::Export => ResultFrame::Export(match renderer.export() {
-                        Ok(path) => format!("Saved {}", path.display()),
-                        Err(e) => format!("Export failed: {e}"),
-                    }),
-                };
-                if results.send(result).is_err() {
-                    break;
+                    Job::Export(reply) => {
+                        let message = match renderer.export() {
+                            Ok(path) => format!("Saved {}", path.display()),
+                            Err(e) => format!("Export failed: {e}"),
+                        };
+                        let _ = reply.send(message);
+                    }
                 }
                 ctx.request_repaint();
             }
@@ -131,7 +130,7 @@ pub struct Viewport {
     image: Option<(egui::TextureId, Texture)>,
     pub samples: u32,
     pub frames: u64,
-    pub export_result: Option<String>,
+    export_result: Option<mpsc::Receiver<String>>,
 }
 
 impl Viewport {
@@ -201,6 +200,7 @@ impl Viewport {
     }
     pub fn can_export(&self, s: &Scene) -> bool {
         !self.is_busy
+            && self.export_result.is_none()
             && self.samples == s.samples
             && self.request.as_ref().is_some_and(|r| {
                 !r.view.is_moving
@@ -210,10 +210,21 @@ impl Viewport {
             })
     }
     pub fn request_export(&mut self) {
-        self.send(Job::Export);
+        let (tx, rx) = mpsc::channel();
+        self.send(Job::Export(tx));
+        self.export_result = Some(rx);
+    }
+    pub fn poll_export(&mut self) -> Option<String> {
+        let message = match self.export_result.as_ref()?.try_recv() {
+            Ok(message) => message,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => "Export failed: worker stopped".into(),
+        };
+        self.export_result = None;
+        Some(message)
     }
     fn send(&mut self, job: Job) {
-        assert!(!self.is_busy);
+        assert!(!self.is_busy && self.export_result.is_none());
         self.worker
             .as_ref()
             .unwrap()
@@ -222,7 +233,6 @@ impl Viewport {
             .unwrap()
             .try_send(job)
             .unwrap();
-        self.is_busy = true;
     }
     fn upload(&mut self, [width, height]: [u32; 2], pixels: &[u8]) {
         let gpu = &self.ui;
@@ -296,9 +306,12 @@ impl Viewport {
         if !is_current {
             self.samples = 0;
         }
+        if self.export_result.is_some() {
+            return self.image.as_ref().map(|v| v.0);
+        }
         if self.is_busy {
             match self.worker.as_ref().unwrap().receiver.try_recv() {
-                Ok(ResultFrame::Image(extent, pixels, samples)) => {
+                Ok(Image(extent, pixels, samples)) => {
                     self.frames += 1;
                     if state != Match::Obsolete {
                         self.upload(extent, &pixels);
@@ -307,7 +320,6 @@ impl Viewport {
                         self.samples = samples;
                     }
                 }
-                Ok(ResultFrame::Export(message)) => self.export_result = Some(message),
                 Err(mpsc::TryRecvError::Empty) => return self.image.as_ref().map(|v| v.0),
                 Err(mpsc::TryRecvError::Disconnected) => panic!("Scene worker stopped"),
             }
@@ -324,6 +336,7 @@ impl Viewport {
         if self.samples < s.samples {
             let models = self.pending_models.take();
             self.send(Job::Render(self.request.clone().unwrap(), models));
+            self.is_busy = true;
         }
         self.image.as_ref().map(|v| v.0)
     }
