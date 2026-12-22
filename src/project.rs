@@ -76,7 +76,7 @@ fn scale_lengths(value: &mut serde_json::Value, factor: f64) {
     }
 }
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
-const BODY_CREDITS: &str = "BodyChan - BodyKun Posable Drawing Figures, supplied as CC0 1.0 https://creativecommons.org/publicdomain/zero/1.0/ . Converted to a T-pose and mapped to Light Study pose controls.";
+const BODY_CREDITS: &str = "BodyChan - BodyKun Posable Drawing Figures, supplied as CC0 1.0 https://creativecommons.org/publicdomain/zero/1.0/ . Converted to a T-pose and mapped to Light Studio pose controls.";
 
 #[derive(Serialize, Deserialize, PartialEq)]
 pub struct Project {

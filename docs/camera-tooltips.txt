@@ -1,4 +1,4 @@
-Light Study — Camera inspector and help text
+Light Studio — Camera inspector and help text
 
 [ ] Show projection, framing, lock and saved views first.
 [ ] Show only the framing adjustment for the selected projection.

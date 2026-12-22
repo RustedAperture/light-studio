@@ -1,5 +1,5 @@
 {
-  description = "Light Study desktop development environment";
+  description = "Light Studio desktop development environment";
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
   outputs = { nixpkgs, ... }: {

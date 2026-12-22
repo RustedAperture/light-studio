@@ -1314,7 +1314,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "light-study"
+name = "light-studio"
 version = "0.1.0"
 dependencies = [
  "base64",

@@ -64,10 +64,10 @@ impl Files {
             .default_size([640., 400.])
             .min_size([400., 280.])
             .allow_file_overwrite(true)
-            .add_file_filter_extensions("Light Study", vec![EXT])
-            .default_file_filter("Light Study")
-            .add_save_extension("Light Study", EXT)
-            .default_save_extension("Light Study")
+            .add_file_filter_extensions("Light Studio", vec![EXT])
+            .default_file_filter("Light Studio")
+            .add_save_extension("Light Studio", EXT)
+            .default_save_extension("Light Studio")
             .default_file_name(
                 self.path
                     .as_deref()

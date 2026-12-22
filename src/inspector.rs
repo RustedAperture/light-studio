@@ -72,7 +72,7 @@ pub fn inventory(ui: &mut Ui, doc: &str) {
                 section = line.trim_matches(['[', ']']).split(" |").next().unwrap();
                 ui.strong(section);
             } else if let Some((label, text)) = line.split_once(" — ")
-                && label != "Light Study"
+                && label != "Light Studio"
             {
                 ui.horizontal(|ui| {
                     popup(ui, &format!("{section} · {label}"), text);

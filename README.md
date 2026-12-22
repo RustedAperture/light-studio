@@ -1,4 +1,4 @@
-# Light Study
+# Light Studio
 
 A desktop lighting reference for 2D artists. Pose a mannequin and study how the lighting changes as you move a spotlight.
 
@@ -112,13 +112,13 @@ cargo run --release -- --benchmark --compute
 cargo run --release -- --benchmark --ray-query
 ```
 
-On Windows, install stable Rust with the Visual Studio C++ build tools and a current GPU driver, then run `cargo build --locked --release`. Launch `target\release\light-study.exe` from the project root.
+On Windows, install stable Rust with the Visual Studio C++ build tools and a current GPU driver, then run `cargo build --locked --release`. Launch `target\release\light-studio.exe` from the project root.
 
 Open the folder icon and choose **Project → Rendering**. Turn **Path tracing** off for direct light with reflections and glass. Turn it on to restore the last diffuse bounce count. The project stores zero bounces when off. **Standard** is the default. The renderer choice and the previous nonzero bounce count last for the session.
 
 **ReSTIR PT** reuses paths from neighbouring pixels. **ReSTIR BDPT** also traces caustics onto visible surfaces. Both are experimental and can use more time and GPU memory. Launch with `--restir-pt` or `--restir-bdpt` to select one. Use `--workspace project` to open the rendering controls.
 
-**Hardware ray tracing** selects the mannequin intersection backend independently. Switching restarts sample accumulation and keeps the scene and camera intact. The choice stays active across projects until you quit. Hardware ray tracing starts on when the adapter supports it. Otherwise Light Study uses compute. Pass `--compute` to start with it off or `--ray-query` to require Vulkan ray queries.
+**Hardware ray tracing** selects the mannequin intersection backend independently. Switching restarts sample accumulation and keeps the scene and camera intact. The choice stays active across projects until you quit. Hardware ray tracing starts on when the adapter supports it. Otherwise Light Studio uses compute. Pass `--compute` to start with it off or `--ray-query` to require Vulkan ray queries.
 
 **Show FPS** displays the viewport frame rate beside the sample count or Preview label. It starts off each launch. At the sample target the renderer stops and the counter keeps the last active reading. Hide guides hides both counters.
 
@@ -162,7 +162,7 @@ The source is *BodyChan - BodyKun Posable Drawing Figures*, supplied as [CC0 1.0
 blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P tools/bake_humans.py -- "/path/to/BodyChan - BodyKun Posable Drawing Figures.blend"
 ```
 
-The converter writes `assets/bodychan.lsh` and `assets/bodykun.lsh`. It maps the deform bones and skin weights to the 15 pose controls and two collarbones, straightens the arms into a T-pose and blends the segmented waist and hip seams. Fingers and toes follow their hands and feet. Blender’s IK controls and scripts stay in the source file. Recompile Light Study to use the new files.
+The converter writes `assets/bodychan.lsh` and `assets/bodykun.lsh`. It maps the deform bones and skin weights to the 15 pose controls and two collarbones, straightens the arms into a T-pose and blends the segmented waist and hip seams. Fingers and toes follow their hands and feet. Blender’s IK controls and scripts stay in the source file. Recompile Light Studio to use the new files.
 
 ### Pose a mannequin
 
@@ -208,4 +208,4 @@ Tested on Linux Wayland with an RX 9070 XT, Mesa 26.3.2 RADV and Vulkan. The dri
 
 Render times include submission and waiting for GPU completion. Window intervals include presentation. The Windows x64 executable opened a multi-figure project under Wine. Native Windows, RTX 3070 and entry-level GPU measurements remain open.
 
-[Design](docs/superpowers/specs/2026-12-20-light-study-design.md) · [GNU GPL v3.0](LICENSE)
+[UI design and mockups](docs/ui/design.md) · [Original design](docs/superpowers/specs/2026-12-20-light-study-design.md) · [GNU GPL v3.0](LICENSE)

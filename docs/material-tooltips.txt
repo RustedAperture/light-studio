@@ -1,4 +1,4 @@
-Light Study — proposed material tooltips
+Light Studio — proposed material tooltips
 
 [Base]
 Base colour — Sets the body colour of non-metals and the reflection colour of metals.

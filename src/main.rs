@@ -110,7 +110,7 @@ fn main() -> eframe::Result {
     let is_hardware_preferred = is_ray_query || !args.iter().any(|a| a == "--compute");
     ray_query::configure(&mut options, is_ray_query);
     eframe::run_native(
-        "Light Study",
+        "Light Studio",
         options,
         Box::new(move |cc| {
             cc.egui_ctx.set_theme(egui::Theme::Dark);

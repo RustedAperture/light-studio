@@ -563,7 +563,7 @@ impl Renderer {
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_millis();
-        let path = folder.join(format!("light-study-{stamp}.png"));
+        let path = folder.join(format!("light-studio-{stamp}.png"));
         let file = std::fs::File::create_new(&path)?;
         let mut writer = std::io::BufWriter::new(file);
         image::write_buffer_with_format(

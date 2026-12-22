@@ -1,4 +1,4 @@
-Light Study — Lighting inspector and help text
+Light Studio — Lighting inspector and help text
 
 [ ] Pick a source and show its output, colour and placement first.
 [ ] Show shape, beam and stencil controls only where they apply.
