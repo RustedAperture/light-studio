@@ -98,7 +98,7 @@ fn photons(@builtin(global_invocation_id) id:vec3u){
     if all(power==vec3f(0.)){return;}
     power*=f32(lights)*cfg.finishes.w*(CELLS_PER_UNIT*CELLS_PER_UNIT)/cfg.finishes.z;
     var media:Media;
-    media.current=AIR;
+    initialize_media(&media,origin,ray);
     var first=true;
     for(var depth=0u;depth<MAX_STEPS;depth++){
         var h=trace(origin,ray);

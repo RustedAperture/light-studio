@@ -58,6 +58,7 @@ pub fn run(r: &mut Renderer) -> Result<()> {
             return Err(format!("linear sky: {px:?}").into());
         }
     }
+    check_boundaries(r, s.clone(), &dir)?;
     check_interfaces(r, s.clone())?;
     s.lighting.sky_stops = 1.;
     if render(r, &s, &[], [8, 8])?
@@ -535,5 +536,106 @@ fn measure_noise(r: &mut Renderer, scene: &mut Scene, dir: &std::path::Path) -> 
         (squared / timed.len() as f64).sqrt()
     );
     std::fs::rename(r.export()?, dir.join("converged.png"))?;
+    Ok(())
+}
+
+fn check_boundaries(r: &mut Renderer, mut s: Scene, dir: &std::path::Path) -> Result<()> {
+    s.lighting.sky.colour = Some([1.; 3]);
+    s.lighting.sky.intensity = 1.;
+    s.lighting.sun.is_enabled = false;
+    s.lighting.environment.image = Some(Picture::panorama(
+        "uniform".into(),
+        image::DynamicImage::ImageRgb32F(image::Rgb32FImage::from_pixel(
+            128,
+            64,
+            image::Rgb([1.; 3]),
+        )),
+    )?);
+    s.caustic_size = 2;
+    s.samples = 16;
+    let mut shell = Shape::new(Kind::Sphere, 0);
+    shell.center = vec3(0., 1.14, 5.);
+    shell.size = Vec3::splat(2.);
+    shell.material = Material {
+        ior: 1.,
+        roughness: 0.,
+        translucency: 1.,
+        light_absorption: 0.5,
+        ..Material::new([1.; 3])
+    };
+    let mut tinted = shell.clone();
+    tinted.center.x += 0.55;
+    tinted.material = Material {
+        ior: 1.,
+        roughness: 0.,
+        translucency: 1.,
+        light_absorption: 0.25,
+        ..Material::new([0.08, 0.52, 0.95])
+    };
+    render(r, &s, &[tinted], [384, 216])?;
+    std::fs::rename(r.export()?, dir.join("interior.png"))?;
+    let mut bubble = shell.clone();
+    bubble.size = Vec3::ONE;
+    bubble.material.light_absorption = 0.;
+    let mut valid = true;
+    for (objects, distance) in [(vec![shell.clone()], 1_f32), (vec![bubble, shell], 0.4995)] {
+        let pixel = render(r, &s, &objects, [8, 8])?[36][0];
+        println!("Interior: {pixel} expected {}", (-distance).exp());
+        valid &= (pixel - (-distance).exp()).abs() < 1e-5;
+    }
+    let mut wall = Shape::new(Kind::Plane, 0);
+    wall.center = vec3(0., 1.14, 0.);
+    wall.size = vec3(4., 4., 0.);
+    wall.material = Material {
+        specular: 0.,
+        ..Material::new([1.; 3])
+    };
+    let mut sheet = wall.clone();
+    sheet.center.z = 0.02;
+    sheet.material = Material {
+        ior: 1.,
+        roughness: 0.,
+        translucency: 1.,
+        ..Material::new([1.; 3])
+    };
+    s.samples = 64;
+    for depth in [0, 1] {
+        s.depth = depth;
+        for objects in [vec![wall.clone()], vec![wall.clone(), sheet.clone()]] {
+            let pixels = render(r, &s, &objects, [64, 64])?;
+            let mean = pixels.iter().map(|p| p[0] as f64).sum::<f64>() / pixels.len() as f64;
+            println!("Sky depth={depth} surfaces={} mean={mean}", objects.len());
+            valid &= (mean - 1.).abs() < 0.005;
+        }
+    }
+    for angle in [40_f32, 45.] {
+        let cases = [0., 0.5, 1.].map(|strength| [strength, angle.to_radians(), 0., -1.]);
+        let rows = r.probe(&cases, 64)?;
+        for (i, case) in cases.iter().enumerate() {
+            let samples = &rows[3 + i * 64..3 + (i + 1) * 64];
+            let theta = f64::from(angle).to_radians();
+            let c = theta.cos();
+            let f = reference::fresnel(c, 1.5);
+            let branch = if f == 1. { 1. } else { f * f64::from(case[0]) };
+            let alpha = 0.25;
+            let g = 2. / (1. + (1. + (alpha * theta.tan()).powi(2)).sqrt());
+            let pdf = branch * g / (4. * c * std::f64::consts::PI * alpha * alpha);
+            let value = pdf * g / c;
+            println!(
+                "Reflection angle={angle} strength={} actual={:?} expected={pdf},{value}",
+                case[0], samples[0]
+            );
+            valid &= (f64::from(samples[0][0]) - pdf).abs() < 1e-5
+                && (f64::from(samples[0][1]) - value).abs() < 1e-5;
+            if f == 1. {
+                valid &= samples
+                    .iter()
+                    .all(|v| v[2] == 0. && (v[3] - 1.).abs() < 1e-5);
+            }
+        }
+    }
+    if !valid {
+        return Err("Boundary regression".into());
+    }
     Ok(())
 }

@@ -1,6 +1,6 @@
 use std::f64::consts::PI;
 
-fn fresnel(c: f64, eta: f64) -> f64 {
+pub(super) fn fresnel(c: f64, eta: f64) -> f64 {
     if eta == 1. {
         return 0.;
     }

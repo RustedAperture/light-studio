@@ -222,6 +222,51 @@ fn glass(id:u32)->vec4f{
     return vec4f(log_filter(shape.color.rgb,shape.layer.tint_strength,shape.layer.absorption),shape.u.w);
 }
 
+// Trace backwards from the actual ray origin, including orthographic offsets.
+// A back-facing first crossing means the origin is inside that solid. Replay
+// those entries from farthest to nearest so inner media take precedence.
+fn initialize_media(media:ptr<function,Media>,start:vec3f,ray:vec3f){
+    (*media).current=AIR;
+    var distances:array<f32,MAX_STEPS>;
+    for(var id=2u;id<figure_id(u32(cfg.figure_count));id++){
+        o=start;
+        d=-ray;
+        hit.t=1000.;
+        var normal=vec3f(0.);
+        if id>=figure_id(0u){
+            let figure=cfg.figures[id-figure_id(0u)];
+            if figure.finish!=2.{continue;}
+            o=(start-figure.placement.xyz)/figure.placement.w;
+            let root=u32(figure.root);
+            if any(o<mannequin[root].xyz) || any(o>mannequin[root+1u].xyz){continue;}
+            d=-ray/figure.placement.w;
+            trace_mesh(figure);
+            normal=face;
+        }else if id==2u+u32(cfg.count){
+            if cfg.optics==0.{continue;}
+            ball(vec3f(.85,.365,.51),.365,vec4f(.98,1,1,0),2u,cfg.demo_ior);
+            normal=hit.n;
+        }else{
+            let shape=shapes[id-2u];
+            if shape.finish!=2. || shape.kind==3. || any(abs(start-shape.center)>shape.half_size){continue;}
+            primitive(shape);
+            normal=hit.n;
+        }
+        if hit.t>=1000. || dot(normal,d)<=0.{continue;}
+        var j=(*media).count;
+        if j==MAX_STEPS{break;}
+        while j>0u && distances[j-1u]<hit.t{
+            distances[j]=distances[j-1u];
+            (*media).ids[j]=(*media).ids[j-1u];
+            j--;
+        }
+        distances[j]=hit.t;
+        (*media).ids[j]=id;
+        (*media).count++;
+    }
+    if (*media).count>0u{(*media).current=glass((*media).ids[(*media).count-1u]);}
+}
+
 // The most recently entered solid takes precedence in an overlap.
 // Compute the transition before lighting() traces its own shadow rays,
 // but only commit it if the ray actually crosses the surface.
@@ -240,11 +285,12 @@ fn boundary(media:ptr<function,Media>,h:Hit,id:u32,entering:bool)->Boundary{
         if slot>0u{next=glass((*media).ids[slot-1u]);}
         return Boundary(current.w/next.w,next,slot);
     }
-    // The ray may have started inside this object.
+    // An unmatched exit can occur at open seams.
     return Boundary(h.ior/current.w,current,count);
 }
 fn cross_surface(media:ptr<function,Media>,b:Boundary,id:u32,entering:bool){
     if entering{
+        if b.slot>=MAX_STEPS{return;}
         (*media).ids[b.slot]=id;
         (*media).count++;
     }else if b.slot<(*media).count{
@@ -312,11 +358,11 @@ fn visibility(p:vec3f,dir:vec3f,distance:f32,focus:bool)->vec3f{
         if h.kind==3u{
             let eta=media.current.w/h.ior;
             let f=fresnel(abs(cosine),eta);
-            transmission*=sheet_filter(h,layer,cosine,eta)*(1.-strength*2.*f/(1.+f));
+            transmission*=sheet_filter(h,layer,cosine,eta)*(1.-reflection_probability(f,strength,true));
         }else{
             let b=boundary(&media,h,object_id,cosine<0.);
             // Straight shadow rays approximate the angle on the low-index side.
-            transmission*=1.-strength*fresnel(abs(cosine),min(b.eta,1./b.eta));
+            transmission*=1.-reflection_probability(fresnel(abs(cosine),min(b.eta,1./b.eta)),strength,false);
             cross_surface(&media,b,object_id,cosine<0.);
         }
         travelled+=.0005;
@@ -336,7 +382,7 @@ fn lighting(p:vec3f,n:vec3f,view:vec3f,h:Hit,eta:f32,strength:f32)->vec3f{
             let radius=cfg.sun.w;
             if radius>0. && dot(reflected,cfg.sun_direction)>sqrt(1.-radius*radius){
                 let f=fresnel(dot(view,n),eta);
-                let spec=select(vec3f(strength*select(f,2.*f/(1.+f),h.kind==3u)),reflectance(h.surface.rgb,dot(view,n)),h.kind==1u);
+                let spec=select(vec3f(reflection_probability(f,strength,h.kind==3u)),reflectance(h.surface.rgb,dot(view,n)),h.kind==1u);
                 l+=INV_PI*spec*cfg.sun.rgb*visibility(p,reflected,1000.,true)/(radius*radius);
             }
         }else{
@@ -372,7 +418,7 @@ fn lighting(p:vec3f,n:vec3f,view:vec3f,h:Hit,eta:f32,strength:f32)->vec3f{
     return l;
 }
 
-fn direct_sky(p:vec3f,g:vec3f,n:vec3f,view:vec3f,h:Hit,eta:f32,strength:f32)->vec3f{
+fn direct_sky(p:vec3f,g:vec3f,n:vec3f,view:vec3f,h:Hit,eta:f32,strength:f32,terminal:bool)->vec3f{
     if pictures[0]==0u || all(cfg.sky==vec3f(0.)) || (h.kind!=0u && h.surface.w==0.){return vec3f(0.);}
     let wi=sample_sky();
     let cosine=dot(n,wi);
@@ -385,9 +431,13 @@ fn direct_sky(p:vec3f,g:vec3f,n:vec3f,view:vec3f,h:Hit,eta:f32,strength:f32)->ve
         let weight=eta*eta*smith(-cosine,h.surface.w*h.surface.w);
         return mis(pdf,bsdf)*(bsdf/pdf)*weight*environment(wi);
     }
-    if trace(p+.0005*g,wi).t<1000.{return vec3f(0.);}
+    // At the diffuse limit both MIS strategies use straight transmittance.
+    var transmittance=vec3f(1.);
+    if terminal{
+        transmittance=visibility(p+.0005*g,wi,1000.,false);
+    }else if trace(p+.0005*g,wi).t<1000.{return vec3f(0.);}
     let balance=mis(pdf,reflection_pdf(h,n,view,wi,eta,strength));
-    return balance*cosine/pdf*environment(wi)*response(h.surface,n,view,wi,h.kind,eta,strength);
+    return transmittance*balance*cosine/pdf*environment(wi)*response(h.surface,n,view,wi,h.kind,eta,strength);
 
 }
 fn sphere_direction()->vec3f{
@@ -484,7 +534,7 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
     var sky_path_pdf=0.;
     var lamp_path_pdf=0.;
     var media:Media;
-    media.current=AIR;
+    initialize_media(&media,start,dir);
     for(var i=0u;i<MAX_STEPS;i++){
         var h=trace(origin,ray);
         if diffuse==0. {
@@ -617,7 +667,7 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
             light+=weight*lighting(origin,outward,-ray,h,b.eta,select(strength,0.,scatter));
             light+=weight*direct_emission(origin,outward,-ray,h,b.eta,strength,h.kind!=0u || diffuse<cfg.depth);
         }
-        light+=weight*direct_sky(p,select(geometric,outward,scatter),outward,-ray,h,b.eta,strength);
+        light+=weight*direct_sky(p,select(geometric,outward,scatter),outward,-ray,h,b.eta,strength,h.kind==0u && diffuse>=cfg.depth);
         if h.kind>0u{
             let event=sample_surface(h,ray,outward,geometric,b.eta,strength,true);
             if event.weight==0.{break;}

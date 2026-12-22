@@ -35,6 +35,7 @@ impl Pipelines {
             "{}\nconst CELLS_PER_UNIT:f32={CELLS_PER_UNIT}.;\n{}\n{}\n{}",
             mesh,
             concat!(
+                include_str!("triangle_traversal.wgsl"),
                 include_str!("transport.wgsl"),
                 "\n",
                 include_str!("emission.wgsl")

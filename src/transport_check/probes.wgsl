@@ -3,6 +3,19 @@
 fn probe(@builtin(global_invocation_id) id:vec3u,@builtin(num_workgroups) groups:vec3u){
     let params=history[id.y];
     let index=groups.y+id.y*groups.x*64u+id.x;
+    if params.w<0.{
+        let n=vec3f(0,0,1);
+        let v=vec3f(sin(params.y),0.,cos(params.y));
+        let l=reflect(-v,n);
+        var h=Hit(0.,n,vec4f(1.,1.,1.,.5),2u,1.5,0.);
+        let pdf=reflection_pdf(h,n,v,l,1.5,params.x);
+        let value=response(h.surface,n,v,l,2u,1.5,params.x).x;
+        h.surface.w=0.;
+        seed=id.x;
+        let event=sample_surface(h,-v,n,n,1.5,params.x,false);
+        history[index]=vec4f(pdf,value,select(0.,1.,event.crosses),event.weight);
+        return;
+    }
     if params.w==0.{
         let normal=vec3f(0.,0.,1.);
         let diffuse=response(vec4f(.25,.5,.75,1.),normal,normal,normal,0u,1.,0.);

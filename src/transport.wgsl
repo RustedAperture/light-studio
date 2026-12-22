@@ -9,6 +9,12 @@ fn fresnel(cosine:f32,eta:f32)->f32{
     return .5*(rs*rs+rp*rp);
 }
 
+fn reflection_probability(f:f32,strength:f32,sheet:bool)->f32{
+    // At total internal reflection there is no transmission branch.
+    if f>=1.{return 1.;}
+    return strength*select(f,2.*f/(1.+f),sheet);
+}
+
 fn reflectance(tint:vec3f,cosine:f32)->vec3f{
     let base=mix(vec3f(.12),vec3f(1.),min(tint,vec3f(1.)));
     return mix(base,vec3f(1.),pow(1.-clamp(cosine,0.,1.),5.));
@@ -29,7 +35,7 @@ fn response(surface:vec4f,n:vec3f,v:vec3f,l:vec3f,kind:u32,eta:f32,strength:f32)
     let spec=INV_PI*alpha*alpha*g/(den*den);
     if kind==1u{return reflectance(surface.rgb,dot(normalize(v+l),v))*spec;}
     let f=fresnel(dot(normalize(v+l),v),eta);
-    return vec3f(select(f,2.*f/(1.+f),kind==3u)*spec*strength);
+    return vec3f(reflection_probability(f,strength,kind==3u)*spec);
 }
 
 fn shading_normal(n:vec3f,g:vec3f,ray:vec3f)->vec3f{
@@ -67,8 +73,8 @@ fn sample_surface(h:Hit,ray:vec3f,n:vec3f,g:vec3f,eta:f32,strength:f32,is_camera
     var crosses=false;
     if h.kind>=2u{
         let f=fresnel(c,eta);
-        let probability=strength*select(f,2.*f/(1.+f),sheet);
-        if f<1. && random()>=probability{
+        let probability=reflection_probability(f,strength,sheet);
+        if probability<1. && random()>=probability{
             wi=select(refract(ray,m,eta),ray,sheet);
             crosses=true;
         }
@@ -95,7 +101,7 @@ fn reflection_pdf(h:Hit,n:vec3f,v:vec3f,l:vec3f,eta:f32,strength:f32)->f32{
     let slope=cross(n,m);
     let den=dot(slope,slope)+pow(a*dot(n,m),2.);
     let f=fresnel(dot(m,v),eta);
-    let branch=select(strength*select(f,2.*f/(1.+f),h.kind==3u),1.,h.kind==1u);
+    let branch=select(reflection_probability(f,strength,h.kind==3u),1.,h.kind==1u);
     return branch*smith(nv,a)*INV_PI*a*a/(4.*nv*den*den);
 }
 
@@ -143,5 +149,5 @@ fn transmission_pdf(h:Hit,n:vec3f,v:vec3f,l:vec3f,eta:f32,strength:f32)->f32{
     let slope=cross(n,m);
     let den=dot(slope,slope)+pow(a*dot(n,m),2.);
     let visible=smith(nv,a)*vm/nv*INV_PI*a*a/(den*den);
-    return (1.-strength*f)*visible*(-lm)/length2;
+    return (1.-reflection_probability(f,strength,false))*visible*(-lm)/length2;
 }
