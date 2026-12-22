@@ -388,7 +388,7 @@ impl Project {
     }
 
     pub fn apply(mut self, app: &mut App) -> Result<(), String> {
-        let limit = app.r.gpu.device.limits().max_storage_buffer_binding_size as usize;
+        let limit = app.r.model_limit;
         let models = Models::build(Some(&self.rigs), limit)?;
         if self.scene.figures.is_empty() {
             let mut first = Mannequin::new(self.active_model.as_deref().unwrap_or("BodyChan"));

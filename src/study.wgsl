@@ -17,7 +17,7 @@ struct Settings {
     floor_surface:vec4f, finishes:vec4f,
     lamps:array<Lamp,8>, figures:array<Figure,8>,
     figure_layers:array<Layers,8>, floor_layer:Layers, floor_half:vec2f, photon_radius:f32, connection_id:f32, sensor:vec2f,
-    corners:f32, ceiling:f32, outline:array<vec4f,128>,
+    corners:f32, ceiling:f32, outline:array<vec4f,128>, camera_row:u32,
 }
 @group(0) @binding(0) var<uniform> cfg: Settings;
 @group(0) @binding(1) var output: texture_storage_2d<rgba8unorm,write>;
@@ -1005,8 +1005,9 @@ fn place_pixel(pos:vec2u,group:vec2u,size:vec2u,bucket:u32){
 fn main(@builtin(global_invocation_id) pos:vec3u,@builtin(local_invocation_index) idx:u32){
     media_lane=idx;
     let size=textureDimensions(output);
-    if any(pos.xy>=size){return;}
-    camera_pixel(textureLoad(pixel_order,pos.xy,0).x,size);
+    let pixel=pos.xy+vec2u(0u,cfg.camera_row);
+    if any(pixel>=size){return;}
+    camera_pixel(textureLoad(pixel_order,pixel,0).x,size);
 }
 fn camera_pixel(index:u32,size:vec2u){
     let id=vec3u(index%size.x,index/size.x,0u);

@@ -4,6 +4,7 @@ use super::{
 };
 use glam::{Affine3A, Quat, Vec3};
 
+#[derive(Clone)]
 pub(super) struct Human {
     pub asset: std::sync::Arc<str>,
     collarbones: [Vec3; 2],
@@ -11,6 +12,7 @@ pub(super) struct Human {
     pub posed: Vec<(Vec3, Vec3)>,
 }
 
+#[derive(Clone)]
 struct WeightedVertex {
     vertex: Vertex,
     joints: [u8; 8],

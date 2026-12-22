@@ -231,7 +231,7 @@ impl App {
                 }
             }
             Action::New => {
-                let limit = self.r.gpu.device.limits().max_storage_buffer_binding_size as usize;
+                let limit = self.r.model_limit;
                 let models =
                     Models::build(None, limit).expect("Cannot load bundled drawing figures");
                 self.s = Scene::default();

@@ -5,7 +5,8 @@ const LAYER_START: usize = FIGURE_START + 12 * crate::scene::MAX_FIGURES;
 const LAYER_FLOATS: usize = 24;
 const FLOOR_BOUNDS: usize = LAYER_START + LAYER_FLOATS * (crate::scene::MAX_FIGURES + 1);
 const OUTLINE_START: usize = FLOOR_BOUNDS + 8;
-const UNIFORM_FLOATS: usize = OUTLINE_START + 4 * crate::room::MAX_CORNERS;
+const BAND_OFFSET: usize = OUTLINE_START + 4 * crate::room::MAX_CORNERS;
+const UNIFORM_FLOATS: usize = BAND_OFFSET + 4;
 const SHAPE_BYTES: u64 = std::mem::size_of::<[[f32; 4]; 11]>() as u64;
 use crate::scene::{Figure, Scene};
 use crate::shapes::Shape;
@@ -251,6 +252,7 @@ pub struct Renderer {
     output: Option<([BindGroup; 2], egui::TextureId, [u32; 2], Texture)>,
     last: Option<(Scene, bool)>,
     pub samples: u32,
+    pub camera_bands: u32,
 }
 impl Renderer {
     pub fn new(gpu: RenderState, is_hardware: bool) -> Self {
@@ -321,6 +323,7 @@ impl Renderer {
             output: None,
             last: None,
             samples: 0,
+            camera_bands: 1,
         }
     }
     fn model_buffer(gpu: &RenderState, models: &crate::models::Models) -> (Buffer, usize) {
@@ -345,11 +348,6 @@ impl Renderer {
         gpu.queue.write_buffer(&buffer, 0, &models.data);
         (buffer, capacity)
     }
-    pub fn rig_for(&mut self, name: &str) -> Option<&mut crate::rig::Rig> {
-        let (_, id) = self.models.iter().find(|(label, _)| label == name)?;
-        self.rigs.get_mut(id)
-    }
-
     pub fn install(&mut self, models: crate::models::Models) {
         (self.mannequin, self.capacity) = Self::model_buffer(&self.gpu, &models);
         self.hardware = crate::ray_query::RayScene::new(&self.gpu.device, &models.data);
@@ -686,7 +684,10 @@ impl Renderer {
         let bytes = Self::map_read(device, &dst)?;
         Ok(bytemuck::cast_slice(&bytes).to_vec())
     }
-    pub fn export(&self) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+    pub fn pixels(
+        &self,
+        is_export: bool,
+    ) -> Result<([u32; 2], Vec<u8>), Box<dyn std::error::Error>> {
         let (_, _, [width, height], texture) = self.output.as_ref().ok_or("No image yet")?;
         let row = *width * 4;
         let stride = row.next_multiple_of(COPY_BYTES_PER_ROW_ALIGNMENT);
@@ -699,7 +700,7 @@ impl Renderer {
         });
         let mut encoder = device.create_command_encoder(&Default::default());
         let scene = &self.last.as_ref().ok_or("No camera")?.0;
-        if scene.display.is_clipping_visible {
+        if is_export && scene.display.is_clipping_visible {
             self.mapping.encode(
                 &self.gpu.queue,
                 &mut encoder,
@@ -722,7 +723,7 @@ impl Renderer {
             texture.size(),
         );
         self.gpu.queue.submit([encoder.finish()]);
-        if scene.display.is_clipping_visible {
+        if is_export && scene.display.is_clipping_visible {
             let mut restore = device.create_command_encoder(&Default::default());
             self.mapping.encode(
                 &self.gpu.queue,
@@ -739,6 +740,11 @@ impl Renderer {
         for line in bytes.chunks_exact(stride as usize) {
             pixels.extend_from_slice(&line[..row as usize]);
         }
+        Ok(([*width, *height], pixels))
+    }
+
+    pub fn export(&self) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+        let ([width, height], pixels) = self.pixels(true)?;
         let folder = std::env::current_dir()?.join("references");
         std::fs::create_dir_all(&folder)?;
         let stamp = std::time::SystemTime::now()
@@ -750,8 +756,8 @@ impl Renderer {
         image::write_buffer_with_format(
             &mut writer,
             &pixels,
-            *width,
-            *height,
+            width,
+            height,
             image::ColorType::Rgba8,
             image::ImageFormat::Png,
         )?;
@@ -1147,15 +1153,37 @@ impl Renderer {
             if let Some((walks, _)) = walks {
                 enc.clear_buffer(&walks.queue, 0, Some(4));
             }
-            let mut pass = enc.begin_compute_pass(&ComputePassDescriptor {
-                timestamp_writes: self.profile.as_ref().map(|p| p.timestamps(self.samples, 2)),
-                ..Default::default()
-            });
             let camera_height = self.profile.as_ref().map_or(TILE_HEIGHT, |p| p.height);
-            if let Some((walks, groups)) = walks {
-                pass.set_pipeline(&walks.start);
-                pass.set_bind_group(0, &group[0], &[]);
-                pass.dispatch_workgroups(w.div_ceil(TILE_WIDTH), h.div_ceil(camera_height), 1);
+            let rows = h.div_ceil(camera_height);
+            let band = rows.div_ceil(self.camera_bands);
+            let (pipeline, bindings) = match walks {
+                Some((walks, _)) => (&walks.start, &group[0]),
+                None => (&self.pipelines.main, &group[self.samples as usize % 2]),
+            };
+            for first in (0..rows).step_by(band as usize) {
+                if first > 0 {
+                    // Some drivers serialize independent queues behind long dispatches.
+                    // Keep only one band outstanding so presentation can run between them.
+                    self.gpu.queue.submit([enc.finish()]);
+                    self.gpu.device.poll(PollType::wait_indefinitely()).unwrap();
+                    self.gpu.queue.write_buffer(
+                        &self.params,
+                        (BAND_OFFSET * 4) as u64,
+                        bytemuck::bytes_of(&(first * camera_height)),
+                    );
+                    enc = self.gpu.device.create_command_encoder(&Default::default());
+                }
+                let mut pass = enc.begin_compute_pass(&ComputePassDescriptor {
+                    timestamp_writes: self.profile.as_ref().map(|p| p.timestamps(self.samples, 2)),
+                    ..Default::default()
+                });
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, bindings, &[]);
+                pass.dispatch_workgroups(w.div_ceil(TILE_WIDTH), band.min(rows - first), 1);
+                if first + band < rows {
+                    continue;
+                }
+                let Some((walks, groups)) = walks else { break };
                 pass.set_pipeline(&walks.scatter);
                 pass.set_bind_group(0, &groups.scatter, &[]);
                 pass.dispatch_workgroups(MAX_WALKS.div_ceil(GROUP_SIZE), 1, 1);
@@ -1167,10 +1195,6 @@ impl Renderer {
                     pass.set_bind_group(0, &groups.rebalance, &[]);
                     pass.dispatch_workgroups(w.div_ceil(ORDER_TILE), h.div_ceil(ORDER_TILE), 1);
                 }
-            } else {
-                pass.set_pipeline(&self.pipelines.main);
-                pass.set_bind_group(0, &group[self.samples as usize % 2], &[]);
-                pass.dispatch_workgroups(w.div_ceil(TILE_WIDTH), h.div_ceil(camera_height), 1);
             }
         }
         self.mapping.encode(

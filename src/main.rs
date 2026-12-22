@@ -25,6 +25,7 @@ mod room;
 mod scene;
 mod shapes;
 mod transport_check;
+mod viewport;
 mod workspace;
 use eframe::egui::{self, Color32, vec2};
 use renderer::Renderer;
@@ -87,7 +88,7 @@ struct App {
     windows: workspace::Windows,
     builder: builder::Builder,
     files: project_ui::Files,
-    r: Renderer,
+    r: viewport::Viewport,
     s: Scene,
     nav: camera::Navigation,
     export_message: String,
@@ -121,6 +122,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let is_ray_query = args.iter().any(|a| a == "--ray-query");
     let is_hardware_preferred = is_ray_query || !args.iter().any(|a| a == "--compute");
     ray_query::configure(&mut options, is_ray_query, profile.is_some());
+    options.wgpu_options.desired_maximum_frame_latency = Some(1);
+    let config = options.wgpu_options.clone();
     Ok(eframe::run_native(
         "Light Studio",
         options,
@@ -128,7 +131,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             cc.egui_ctx.set_theme(egui::Theme::Dark);
             cc.egui_ctx.global_style_mut(controls::theme);
             cc.egui_ctx.set_zoom_factor(1.18);
-            let gpu = cc.wgpu_render_state.clone().unwrap();
+            let ui_gpu = cc.wgpu_render_state.clone().unwrap();
+            let is_direct = is_benchmark
+                || profile.is_some()
+                || args
+                    .iter()
+                    .any(|a| matches!(a.as_str(), "--transport-check" | "--reuse-check"));
+            let gpu = if is_direct {
+                ui_gpu.clone()
+            } else {
+                pollster::block_on(async {
+                    let instance = config.wgpu_setup.new_instance().await;
+                    eframe::egui_wgpu::RenderState::create(
+                        &config,
+                        &instance,
+                        None,
+                        Default::default(),
+                    )
+                    .await
+                })?
+            };
             let mut r = Renderer::new(gpu, is_hardware_preferred);
             if is_ray_query && !r.is_hardware_available() {
                 return Err(
@@ -209,7 +231,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 nav: Default::default(),
                 export_message: String::new(),
                 editors: [editor::Editor::default(), editor::Editor::study()],
-                r,
+                r: viewport::Viewport::new(r, ui_gpu, is_direct, cc.egui_ctx.clone()),
                 s,
                 capture,
                 bench,
@@ -239,7 +261,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         "Open a 128-sample project in the camera viewport for profiling.".into(),
                     );
                 }
-                app.r.profile_still(threads)?;
+                app.r.direct().profile_still(threads)?;
             }
             Ok(Box::new(app))
         }),
@@ -293,17 +315,12 @@ impl App {
 
         ui.separator();
         if ui
-            .add_enabled(
-                self.r.samples == self.s.samples,
-                egui::Button::new("Export PNG"),
-            )
+            .add_enabled(self.r.can_export(&self.s), egui::Button::new("Export PNG"))
             .on_disabled_hover_text(format!("Wait for {} samples", self.s.samples))
             .clicked()
         {
-            self.export_message = match self.r.export() {
-                Ok(path) => format!("Saved {}", path.display()),
-                Err(e) => format!("Export failed: {e}"),
-            };
+            self.r.request_export();
+            self.export_message = "Exporting…".into();
         }
         if !self.export_message.is_empty() {
             ui.small(&self.export_message);
@@ -438,7 +455,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if let Some(bench) = &mut self.bench {
-            bench.show(ui, &mut self.r);
+            bench.show(ui, self.r.direct());
             return;
         }
         self.begin_edit();
@@ -575,21 +592,30 @@ impl eframe::App for App {
                 } else {
                     self.transport
                 });
+                let was_complete = self.r.samples == self.s.samples;
                 let id = self
                     .r
                     .render(&self.s, &geometry, [size.x as u32, size.y as u32], moving);
+                if let Some(message) = self.r.export_result.take() {
+                    self.export_message = message;
+                    ctx.request_repaint();
+                } else if !was_complete && self.r.samples == self.s.samples {
+                    ctx.request_repaint();
+                }
                 let p = ui.painter();
-                p.set(
-                    image_slot,
-                    egui::Shape::image(
-                        id,
-                        view,
-                        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
-                        Color32::WHITE,
-                    ),
-                );
+                if let Some(id) = id {
+                    p.set(
+                        image_slot,
+                        egui::Shape::image(
+                            id,
+                            view,
+                            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                            Color32::WHITE,
+                        ),
+                    );
+                }
                 self.frame_rate.update(
-                    ctx.cumulative_frame_nr(),
+                    self.r.frames,
                     ctx.input(|i| i.time),
                     !moving && self.r.samples == self.s.samples,
                 );
@@ -626,9 +652,9 @@ impl eframe::App for App {
                         Color32::WHITE,
                     );
                 }
-                if moving || self.r.samples < self.s.samples {
+                if moving || (self.r.is_direct() && self.r.samples < self.s.samples) {
                     ctx.request_repaint();
-                } else if self.capture.is_some() {
+                } else if self.capture.is_some() && self.r.samples == self.s.samples {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
                     ctx.request_repaint();
                 }

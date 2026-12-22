@@ -67,6 +67,7 @@ impl Pose {
     }
 }
 
+#[derive(Clone)]
 pub struct Rig {
     pub material: Material,
     pivots: [Vec3; N],
