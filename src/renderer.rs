@@ -575,7 +575,7 @@ impl Renderer {
             hw.prepare(
                 &self.gpu,
                 &self.mannequin,
-                &mut data[FIGURE_START..FIGURE_START + 12 * count],
+                &data[FIGURE_START..FIGURE_START + 12 * count],
                 &changed,
             );
         }

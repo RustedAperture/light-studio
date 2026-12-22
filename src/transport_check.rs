@@ -563,6 +563,38 @@ fn check_boundaries(r: &mut Renderer, mut s: Scene, dir: &std::path::Path) -> Re
         light_absorption: 0.5,
         ..Material::new([1.; 3])
     };
+    let mut interior = s.clone();
+    interior.is_figure_visible = true;
+    let mut figure = crate::scene::Mannequin::new("BodyChan");
+    figure.position = vec3(0., 0., 4.9);
+    figure.pose_mut().material = Material {
+        light_absorption: 0.9,
+        ..shell.material
+    };
+    figure.pose_mut().angles[3].z = 35.;
+    interior.figures = vec![figure.clone()];
+    let base = render(r, &interior, &[], [192, 108])?;
+    interior.figures[0] = crate::scene::Mannequin::new("BodyKun");
+    interior.figures[0].position.x = 10.;
+    interior.figures.push(figure);
+    let center = 54 * 192 + 96;
+    for is_visible in [false, true] {
+        interior.figures[0].is_visible = is_visible;
+        let copy = render(r, &interior, &[], [192, 108])?;
+        println!(
+            "Interior BodyChan first_visible={is_visible} base={} relocated={}",
+            base[center][0], copy[center][0]
+        );
+        if base[center][0] >= 0.99
+            || base
+                .iter()
+                .zip(&copy)
+                .any(|(a, b)| (a[0] - b[0]).abs() > 1e-5)
+        {
+            return Err("Relocated glass mesh changed interior absorption".into());
+        }
+    }
+    std::fs::rename(r.export()?, dir.join("interior-copy.png"))?;
     let mut tinted = shell.clone();
     tinted.center.x += 0.55;
     tinted.material = Material {

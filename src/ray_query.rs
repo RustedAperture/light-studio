@@ -111,17 +111,16 @@ impl RayScene {
         &mut self,
         gpu: &RenderState,
         vertices: &Buffer,
-        slots: &mut [f32],
+        slots: &[f32],
         changed: &[bool],
     ) {
         let mut is_dirty = !self.is_built || slots.len() / 12 != self.instances.len();
         let create_encoder = || gpu.device.create_command_encoder(&Default::default());
         let mut commands = None;
-        for (i, slot) in slots.as_chunks_mut::<12>().0.iter_mut().enumerate() {
+        for (i, slot) in slots.as_chunks::<12>().0.iter().enumerate() {
             let root = slot[10] as u32;
             let base = root - slot[11] as u32;
             let mesh = &self.meshes[&base];
-            slot[11] = mesh.first_index as f32;
             let is_rebuild_needed = changed[i]
                 || self
                     .instances
@@ -174,7 +173,9 @@ impl RayScene {
                 self.tlas[i] = Some(TlasInstance::new(
                     &self.instances[i].2,
                     transform,
-                    i as u32,
+                    // TLAS order identifies the figure. Keep its BVH relocation
+                    // intact for containment tests and store the triangle base here.
+                    mesh.first_index / 3,
                     255,
                 ));
                 is_dirty = true;
