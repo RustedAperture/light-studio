@@ -606,10 +606,10 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
     initialize_media(&media,start,dir);
     for(var i=0u;i<MAX_STEPS;i++){
         var h=trace(origin,ray);
-        if diffuse==0. && !is_photon_path {
+        if diffuse==0. {
             let emitter=source_hit(origin,ray,h.t,i==0u,lamp_path_pdf);
             if emitter.w<h.t{
-                light+=weight*absorption(media.current.rgb,emitter.w)*emitter.rgb;
+                if !is_photon_path {light+=weight*absorption(media.current.rgb,emitter.w)*emitter.rgb;}
                 break;
             }
         }

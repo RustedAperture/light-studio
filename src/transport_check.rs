@@ -58,6 +58,7 @@ pub fn run(r: &mut Renderer) -> Result<()> {
             return Err(format!("linear sky: {px:?}").into());
         }
     }
+    check_lamp_occlusion(r, s.clone())?;
     check_tinted_coat(r, s.clone(), &dir)?;
     check_subsurface(r, s.clone(), &dir)?;
     check_caustics(r, &dir)?;
@@ -1216,6 +1217,47 @@ fn check_tinted_coat(r: &mut Renderer, mut s: Scene, dir: &std::path::Path) -> R
         ball.material.coat_colour = colour;
         render(r, &s, std::slice::from_ref(&ball), [320, 240])?;
         std::fs::rename(r.export()?, dir.join(format!("coat-{name}.png")))?;
+    }
+    Ok(())
+}
+
+fn check_lamp_occlusion(r: &mut Renderer, mut s: Scene) -> Result<()> {
+    s.camera = s.camera.relative_to(vec3(0., 0.69, 2.5), 1.);
+    s.is_floor_finite = false;
+    s.caustic_size = 2;
+    s.samples = 4;
+    s.depth = 0;
+    s.floor = Material {
+        reflectivity: 1.,
+        roughness: 0.02,
+        ..Material::new([1.; 3])
+    };
+    s.lighting.sun.is_enabled = false;
+    s.lighting.sky.colour = Some([0., 0., 1.]);
+    s.lighting.sky.intensity = 10.;
+    let mut panel = Lamp::area();
+    panel.position = vec3(0., 0.2, -1.1);
+    panel.target = panel.position + Vec3::Z;
+    panel.source.colour = Some([1., 0., 0.]);
+    if let crate::lighting::Emitter::Area { size, .. } = &mut panel.emitter {
+        *size = glam::Vec2::splat(1.);
+    }
+    s.lighting.lamps = vec![panel];
+    let mut lens = Shape::new(Kind::Sphere, 0);
+    lens.center = vec3(0., 0.108, -0.6);
+    lens.size = Vec3::splat(0.2);
+    lens.material = Material {
+        ior: 1.,
+        translucency: 1.,
+        roughness: 0.,
+        ..Material::new([1.; 3])
+    };
+    let index = 50 * 96 + 48;
+    let base = render(r, &s, &[], [96, 64])?[index];
+    let through = render(r, &s, &[lens], [96, 64])?[index];
+    println!("Finite source reflection direct={base:?} through={through:?}");
+    if base[0] <= 0. || through[2] > base[2] + 1e-4 {
+        return Err("Sky leaked through a finite emitter".into());
     }
     Ok(())
 }
