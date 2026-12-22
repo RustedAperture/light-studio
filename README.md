@@ -216,4 +216,4 @@ Tested on Linux Wayland with an RX 9070 XT, Mesa 26.3.2 RADV and Vulkan. The dri
 
 Render times include submission and waiting for GPU completion. Window intervals include presentation. The Windows x64 executable opened a multi-figure project under Wine. Native Windows, RTX 3070 and entry-level GPU measurements remain open.
 
-[UI design and mockups](docs/ui/design.md) · [Original design](docs/superpowers/specs/2026-12-20-light-study-design.md) · [GNU GPL v3.0](LICENSE)
+[Rendering papers and sources](SOURCES.md) · [UI design and mockups](docs/ui/design.md) · [Original design](docs/superpowers/specs/2026-12-20-light-study-design.md) · [GNU GPL v3.0](LICENSE)
