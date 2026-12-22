@@ -538,7 +538,7 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
         }
         let layer=layers(id,h);
         let emission=layer.emission;
-        if (id!=1u || cfg.floor_half.x>0.) && any(emission.rgb>vec3f(0.)) && (entering || emission.w>0.){
+        if (id!=1u || cfg.floor_half.x>0. || cfg.corners>0.) && any(emission.rgb>vec3f(0.)) && (entering || emission.w>0.){
             var balance=1.;
             if previous_pdf>0.{balance=mis(previous_pdf,surface_pdf(emission,h.t,abs(dot(face,ray))));}
             light+=weight*emission.rgb*balance;

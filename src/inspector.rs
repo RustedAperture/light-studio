@@ -19,7 +19,22 @@ pub fn help(ui: &mut Ui, doc: &str, key: &str) {
     };
     popup(ui, title, text);
 }
-fn popup(ui: &mut Ui, title: &str, text: &str) {
+pub fn material_help(ui: &mut Ui, section: &str, key: &str) {
+    let body = MATERIAL
+        .split_once(&format!("[{section}]"))
+        .expect("material section")
+        .1
+        .split("\n[")
+        .next()
+        .unwrap();
+    let (_, text) = body
+        .lines()
+        .filter_map(|line| line.split_once(" — "))
+        .find(|(name, _)| *name == key)
+        .expect("material property");
+    popup(ui, &format!("{section} · {key}"), text);
+}
+pub fn popup(ui: &mut Ui, title: &str, text: &str) {
     let button = ui
         .add(
             egui::Button::new("?")

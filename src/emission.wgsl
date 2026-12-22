@@ -235,6 +235,13 @@ fn lamp_pdf(lamp:Lamp,p:vec3f,dist:f32,forward:f32)->f32{
 fn sample_area(row:vec4f)->vec3f{
     let id=u32(row.y);
     let uv=2.*vec2f(random(),random())-1.;
+    if id==1u && cfg.corners>0.{
+        let offset=1u+u32(emitters[0].y)+u32(row.z);
+        let ab=emitters[offset];
+        let c=emitters[offset+1u].xy;
+        let q=mix(ab.xy,mix(ab.zw,c,random()),sqrt(random()));
+        return vec3f(q.x,0.,q.y);
+    }
     if id==1u{return vec3f(uv.x*cfg.floor_half.x,0.,uv.y*cfg.floor_half.y);}
     if id>=figure_id(0u){
         let figure=cfg.figures[id-figure_id(0u)];
@@ -248,6 +255,7 @@ fn sample_area(row:vec4f)->vec3f{
     let r=shape.half_size;
     if shape.kind==3.{return shape.center+uv.x*r.x*shape.u.xyz+uv.y*r.y*shape.v.xyz;}
     if shape.kind==1.{return shape.center+r.x*sphere_direction();}
+    let basis=mat3x3f(shape.u.xyz,shape.v.xyz,cross(shape.u.xyz,shape.v.xyz));
     let side=select(-1.,1.,random()<.5);
     if shape.kind==2.{
         let angle=6.283185307*random();
@@ -257,14 +265,14 @@ fn sample_area(row:vec4f)->vec3f{
             radius*=sqrt(random());
             y=side*r.y;
         }
-        return shape.center+vec3f(radius*cos(angle),y,radius*sin(angle));
+        return shape.center+basis*vec3f(radius*cos(angle),y,radius*sin(angle));
     }
     let areas=r.yzx*r.zxy;
     let pick=random()*(areas.x+areas.y+areas.z);
     var point=vec3f(uv,side);
     if pick<areas.x{point=point.zxy;}
     else if pick<areas.x+areas.y{point=point.yzx;}
-    return shape.center+r*point;
+    return shape.center+basis*(r*point);
 }
 
 fn surface_pdf(emission:vec4f,dist:f32,cosine:f32)->f32{

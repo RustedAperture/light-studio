@@ -58,7 +58,18 @@ pub fn distribution(
             table.push([total as f32, id as f32, offset as f32, 0.]);
         }
     };
-    if s.is_floor_finite {
+    let mut triangles_data = Vec::new();
+    if !s.room.outline.is_empty() && s.floor.luminance > 0. {
+        crate::room::floor_tiles(&s.room.outline, |[a, b, c, d]| {
+            for (u, v) in [(b, c), (c, d)] {
+                let area = (u - a).perp_dot(v - a).abs() * 0.5;
+                if area > 0. {
+                    add(1, triangles_data.len(), area, s.floor);
+                    triangles_data.extend([[a.x, a.y, u.x, u.y], [v.x, v.y, 0., 0.]]);
+                }
+            }
+        });
+    } else if s.is_floor_finite && s.room.outline.is_empty() {
         add(1, 0, s.floor_size.x * s.floor_size.y, s.floor);
     }
     for (i, shape) in shapes.iter().enumerate() {
@@ -100,6 +111,8 @@ pub fn distribution(
         }
     }
     table[0] = [total as f32, (table.len() - 1) as f32, 0., 0.];
+    // Floor triangles follow the CDF, two vec4 rows per triangle.
+    table.extend(triangles_data);
     table
 }
 
@@ -118,5 +131,31 @@ fn output_tracks_area_and_sides() {
             &Areas::new(),
         );
         assert!((data[0][0] - expected).abs() < 1e-4);
+    }
+}
+
+#[test]
+fn polygon_emission_excludes_the_concave_cutout() {
+    use glam::vec2;
+    let mut s = Scene::default();
+    s.floor.luminance = 2.;
+    s.floor.is_two_sided = false;
+    s.is_floor_finite = true;
+    s.room.outline = vec![
+        vec2(0., 0.),
+        vec2(2., 0.),
+        vec2(2., 1.),
+        vec2(1., 1.),
+        vec2(1., 2.),
+        vec2(0., 2.),
+    ];
+    let data = distribution(&s, &[], &[], &mut HashMap::new(), &Areas::new());
+    assert!((data[0][0] - 6.).abs() < 1e-5);
+    let n = data[0][1] as usize;
+    for row in &data[1..=n] {
+        let offset = n + 1 + row[2] as usize;
+        let [x, y, u, v] = data[offset];
+        let [a, b, ..] = data[offset + 1];
+        assert!(x + u + a <= 3. || y + v + b <= 3.);
     }
 }

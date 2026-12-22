@@ -616,6 +616,7 @@ impl Renderer {
             || self.last.as_ref().is_none_or(|(old, _)| {
                 old.figures != s.figures
                     || old.is_figure_visible != s.is_figure_visible
+                    || old.room.outline != s.room.outline
                     || old.floor != s.floor
                     || old.floor_size != s.floor_size
                     || old.is_floor_finite != s.is_floor_finite

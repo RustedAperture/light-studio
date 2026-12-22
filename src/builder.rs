@@ -116,11 +116,17 @@ impl Builder {
             }
             if !room.is_outside {
                 ui.label("Wall height");
-                ui.add(
-                    egui::DragValue::new(&mut room.wall_height)
-                        .speed(0.05)
-                        .range(0.5..=20.),
-                );
+                let mut height = room.wall_height;
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut height)
+                            .speed(0.05)
+                            .range(0.5..=20.),
+                    )
+                    .changed()
+                {
+                    room.resize_height(height);
+                }
                 ui.checkbox(&mut room.has_ceiling, "Ceiling");
             }
         });
@@ -623,6 +629,7 @@ fn gizmo(
     let vector = |i: usize| (v.project(axes[i]) - v.origin) / v.k;
     let art = ui.painter();
     let mut nearest = 7.;
+    let initial_angles = *angles;
     let mut colors = colors;
     if let Some(Drag::Move(_, Some(axis)) | Drag::Rotate(axis, _, _)) = *drag {
         for (j, c) in colors.iter_mut().enumerate() {
@@ -652,7 +659,7 @@ fn gizmo(
             let d = segment(start, pair[0], pair[1]);
             if r.drag_started() && d < nearest {
                 nearest = d;
-                *drag = Some(Drag::Rotate(i, *angles, angle(start)));
+                *drag = Some(Drag::Rotate(i, initial_angles, angle(start)));
             }
         }
         art.add(egui::Shape::line(ring, (2., colors[i])));
@@ -680,6 +687,7 @@ fn gizmo(
         art.arrow(origin, dir * 76., (2.5, colors[i]));
         label(ui, tip + dir * 10., ["X", "Y", "Z"][i]);
         if r.drag_started() && segment(start, origin + dir * 12., tip) < 8. {
+            *angles = initial_angles;
             *drag = Some(Drag::Move(*position, Some(i)));
         }
     }
@@ -822,11 +830,7 @@ impl Builder {
         if self.tool != Tool::Object {
             return;
         }
-        let selected = editor
-            .selected_center()
-            .unwrap_or_else(|| app.s.figures[app.selected].center());
-        let near_handles = start.distance(v.project(selected)) < 85.;
-        if r.clicked() || r.secondary_clicked() || (r.drag_started() && !near_handles) {
+        if r.clicked() || r.secondary_clicked() {
             if let Some((shape, f)) = hit {
                 editor.objects.selected = shape;
                 if shape.is_none() {
@@ -847,9 +851,6 @@ impl Builder {
             .selected
             .and_then(|i| editor.objects.items.get_mut(i))
         {
-            if r.drag_started() && hit.is_some_and(|(id, _)| id.is_some()) {
-                self.drag = Some(Drag::Move(s.center, None));
-            }
             gizmo(
                 ui,
                 v,
@@ -865,9 +866,7 @@ impl Builder {
             s.constrain();
         } else if app.s.is_figure_visible {
             let f = &mut app.s.figures[app.selected];
-            if r.drag_started() && hit.is_some_and(|(id, i)| id.is_none() && i == app.selected) {
-                self.drag = Some(Drag::Move(f.position, None));
-            }
+
             let mut angles = f.pose().angles[0];
             gizmo(
                 ui,
@@ -885,6 +884,23 @@ impl Builder {
             if !f.is_ground_ignored {
                 f.position.y = f.position.y.max(0.);
             }
+        }
+        // Resolve handles against the old selection before retargeting a body drag.
+        if r.drag_started()
+            && self.drag.is_none()
+            && let Some((shape, figure)) = hit
+        {
+            editor.objects.selected = shape;
+            let position = if let Some(i) = shape {
+                &mut editor.objects.items[i].center
+            } else {
+                app.selected = figure;
+                &mut app.s.figures[figure].position
+            };
+            self.drag = Some(Drag::Move(*position, None));
+            let delta = app.s.room.snap(v.world(p) - v.world(start));
+            position.x += delta.x;
+            position.z += delta.y;
         }
     }
     fn object_menu(&mut self, ui: &mut Ui, app: &mut App) {
@@ -1172,29 +1188,12 @@ impl App {
     }
 }
 
-// Between vertex heights, every pair of boundary intersections encloses a trapezoid.
 fn paint_floor(ui: &Ui, v: View, outline: &[Vec2], h: f32, color: Color32) {
-    let mut levels: Vec<_> = outline.iter().map(|p| p.y).collect();
-    levels.sort_by(f32::total_cmp);
-    levels.dedup();
-    for pair in levels.windows(2) {
-        let (lo, hi) = (pair[0], pair[1]);
-        let mut cuts = vec![];
-        for (&a, &b) in outline.iter().zip(outline.iter().cycle().skip(1)) {
-            if a.y.min(b.y) > lo || a.y.max(b.y) < hi {
-                continue;
-            }
-            let x = |y| a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y);
-            cuts.push([x(lo), x(hi)]);
-        }
-        cuts.sort_by(|a, b| (a[0] + a[1]).total_cmp(&(b[0] + b[1])));
-        for c in cuts.chunks_exact(2) {
-            let points = [(c[0][0], lo), (c[1][0], lo), (c[1][1], hi), (c[0][1], hi)];
-            ui.painter().add(egui::Shape::convex_polygon(
-                points.map(|(x, y)| v.at(Vec2::new(x, y), h)).to_vec(),
-                color,
-                Stroke::NONE,
-            ));
-        }
-    }
+    crate::room::floor_tiles(outline, |points| {
+        ui.painter().add(egui::Shape::convex_polygon(
+            points.map(|p| v.at(p, h)).to_vec(),
+            color,
+            Stroke::NONE,
+        ));
+    });
 }

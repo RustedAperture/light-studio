@@ -267,7 +267,7 @@ impl Material {
         });
         ui.horizontal(|ui| {
             self.colour_control(ui);
-            help(ui, MATERIAL, "Base colour");
+            crate::inspector::material_help(ui, "Base", "Base colour");
         });
         fine_slider(ui, "Metalness", &mut self.reflectivity, 1.);
         fine_slider(ui, "Surface roughness", &mut self.roughness, 1.);
@@ -300,7 +300,7 @@ impl Material {
                         self.under_colour = Some(colour);
                     }
                     ui.label("Underlayer");
-                    help(ui, MATERIAL, "Colour");
+                    crate::inspector::material_help(ui, "Subsurface", "Colour");
                     if ui.button("Match base").clicked() {
                         self.under_colour = None;
                     }
@@ -322,7 +322,18 @@ impl Material {
                     .logarithmic(true)
                     .suffix(" cd/m²"),
             );
-            ui.checkbox(&mut self.is_two_sided, "Two-sided");
+            ui.horizontal(|ui| {
+                ui.label("Luminance");
+                help(ui, crate::inspector::LIGHT, "Emission luminance");
+            });
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut self.is_two_sided, "Two-sided");
+                crate::inspector::popup(
+                    ui,
+                    "Two-sided",
+                    "Emit from the back of the surface as well as the front.",
+                );
+            });
         });
         crate::inspector::inventory(ui, MATERIAL);
     }
@@ -331,7 +342,18 @@ impl Material {
 fn fine_slider(ui: &mut Ui, label: &str, value: &mut f32, max: f32) {
     ui.horizontal(|ui| {
         ui.label(label);
-        crate::inspector::help(ui, crate::inspector::MATERIAL, label);
+        use crate::inspector::{material_help,popup};
+        match label{
+            "Coat strength"=>material_help(ui,"Clear coat","Weight"),
+            "Coat roughness"=>material_help(ui,"Clear coat","Roughness"),
+            "Surface roughness"=>material_help(ui,"Surface","Surface roughness (specular)"),
+            "Metalness"=>material_help(ui,"Base",label),
+            "Transmission weight"=>material_help(ui,"Transmission",label),
+            "Weight"|"Radius"=>material_help(ui,"Subsurface",label),
+            "Light absorption"=>popup(ui,label,"Darkens light travelling inside the material, especially along longer paths."),
+            "Transmission tint"=>popup(ui,label,"Controls how strongly the base colour filters transmitted light. Zero leaves it untinted."),
+            _=>material_help(ui,"Surface",label),
+        }
     });
     ui.horizontal(|ui| {
         // A cubic scale gives small values more travel while leaving the upper range usable.
@@ -358,7 +380,10 @@ fn fine_slider(ui: &mut Ui, label: &str, value: &mut f32, max: f32) {
 }
 
 pub fn index_control(ui: &mut Ui, ior: &mut f32) {
-    ui.label("Index of refraction");
+    ui.horizontal(|ui| {
+        ui.label("Index of refraction");
+        crate::inspector::material_help(ui, "Surface", "Index of refraction");
+    });
     ui.add(
         egui::Slider::new(ior, IOR_RANGE)
             .custom_parser(|text| text.trim().parse::<f64>().ok().filter(|v| v.is_finite()))

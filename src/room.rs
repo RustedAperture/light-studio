@@ -48,7 +48,7 @@ impl Wall {
     pub fn fits(&self, o: Opening, skip: Option<usize>) -> bool {
         o.min.cmpge(Vec2::ZERO).all()
             && o.max.cmple(Vec2::ONE).all()
-            && (o.max - o.min).min_element() > 0.001
+            && (o.max - o.min).min_element() > 0.
             && (!o.is_door || o.min.y == 0.)
             && self.openings.iter().enumerate().all(|(i, b)| {
                 Some(i) == skip || o.max.cmple(b.min).any() || o.min.cmpge(b.max).any()
@@ -122,7 +122,41 @@ pub fn simple(points: &[Vec2]) -> bool {
     }
     area.abs() > 0.001
 }
+// Between vertex heights, every pair of boundary intersections encloses a trapezoid.
+pub fn floor_tiles(outline: &[Vec2], mut visit: impl FnMut([Vec2; 4])) {
+    let mut levels: Vec<_> = outline.iter().map(|p| p.y).collect();
+    levels.sort_by(f32::total_cmp);
+    levels.dedup();
+    for pair in levels.windows(2) {
+        let (lo, hi) = (pair[0], pair[1]);
+        let mut cuts = vec![];
+        for (&a, &b) in outline.iter().zip(outline.iter().cycle().skip(1)) {
+            if a.y.min(b.y) > lo || a.y.max(b.y) < hi {
+                continue;
+            }
+            let x = |y| a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y);
+            cuts.push([x(lo), x(hi)]);
+        }
+        cuts.sort_by(|a, b| (a[0] + a[1]).total_cmp(&(b[0] + b[1])));
+        for c in cuts.chunks_exact(2) {
+            let points = [(c[0][0], lo), (c[1][0], lo), (c[1][1], hi), (c[0][1], hi)];
+            visit(points.map(|(x, y)| Vec2::new(x, y)));
+        }
+    }
+}
 impl Room {
+    pub fn resize_height(&mut self, height: f32) {
+        for wall in &mut self.walls {
+            let top = wall.openings.iter().map(|o| o.max.y).fold(0., f32::max);
+            let scale = (self.wall_height / height).min(1. / top);
+            for o in &mut wall.openings {
+                o.min.y *= scale;
+                o.max.y = (o.max.y * scale).min(1.);
+            }
+        }
+        self.wall_height = height;
+    }
+
     pub fn valid(&self) -> bool {
         (self.outline.is_empty() || simple(&self.outline))
             && (0.5..=20.).contains(&self.wall_height)
@@ -167,6 +201,27 @@ mod tests {
         assert!(simple(&p));
         p.swap(1, 2);
         assert!(!simple(&p));
+    }
+    #[test]
+    fn opening_height_changes_only_to_fit_a_lower_ceiling() {
+        let mut room = Room::default();
+        room.walls.push(Wall {
+            start: Vec2::ZERO,
+            end: Vec2::X,
+            openings: vec![Opening {
+                min: vec2(0.1, 0.25),
+                max: vec2(0.6, 0.75),
+                is_door: false,
+            }],
+        });
+        for (height, bottom, top) in [(4., 0.75, 2.25), (2.5, 0.75, 2.25), (1.5, 0.5, 1.5)] {
+            room.resize_height(height);
+            let o = room.walls[0].openings[0];
+            assert!(
+                (o.min.y * height - bottom).abs() < 1e-5 && (o.max.y * height - top).abs() < 1e-5
+            );
+            assert!(room.valid());
+        }
     }
     #[test]
     fn snapping_preserves_free_placement_when_disabled() {

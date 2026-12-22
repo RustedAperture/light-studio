@@ -9,6 +9,7 @@ pub(super) struct Windows {
     is_object: bool,
     layout: u32,
     offset: egui::Vec2,
+    compact_offset: egui::Vec2,
 }
 
 impl Default for Windows {
@@ -21,6 +22,7 @@ impl Default for Windows {
             is_object: false,
             layout: 0,
             offset: egui::Vec2::ZERO,
+            compact_offset: egui::Vec2::ZERO,
         }
     }
 }
@@ -175,13 +177,21 @@ impl App {
                     if ui.button("↺").on_hover_text("Reset layout").clicked() {
                         self.windows.layout += 1;
                         self.windows.offset = egui::Vec2::ZERO;
+                        self.windows.compact_offset = egui::Vec2::ZERO;
                         self.windows.is_list_open = true;
                         self.windows.is_editor_open = true;
                     }
                 });
             });
         egui::Area::new("history".into())
-            .anchor(egui::Align2::CENTER_TOP, vec2(0., 12.))
+            .anchor(
+                if screen.width() < 900. {
+                    egui::Align2::RIGHT_TOP
+                } else {
+                    egui::Align2::CENTER_TOP
+                },
+                vec2(-12., 12.),
+            )
             .show(ctx, |ui| {
                 frame(ctx)
                     .inner_margin(5)
@@ -193,19 +203,25 @@ impl App {
             Tab::Materials => ("Surfaces", "Material"),
             Tab::Camera => ("Saved views", "Camera"),
         };
+        let compact = screen.width() < 900. && !self.building();
+        let body_height = if compact {
+            (screen.height() * 0.38 - 46.).max(90.)
+        } else {
+            screen.height() - 86.
+        };
         let layout = self.windows.layout;
         let window = |name: &str, width: f32| {
             egui::Window::new(name)
-                .id(egui::Id::new((layout, name)))
+                .id(egui::Id::new((layout, name, compact)))
                 .frame(frame(ctx))
                 .resizable(false)
                 .collapsible(false)
                 .default_width(width)
-                .max_height(screen.height() - 86.)
+                .max_height(body_height)
         };
         let scroll = |ui: &mut Ui, body: &mut dyn FnMut(&mut Ui)| {
             egui::ScrollArea::vertical()
-                .max_height(screen.height() - 86.)
+                .max_height(body_height)
                 .auto_shrink([false, true])
                 .show(ui, body);
         };
@@ -262,26 +278,42 @@ impl App {
         let object = self.windows.is_object && self.tab == Tab::Lighting;
         let right = if object { "Object adjustments" } else { right };
         open = self.windows.is_editor_open;
-        let corner = pos2(screen.right() - 12., origin.y);
+        let corner = pos2(
+            screen.right() - 12.,
+            if compact {
+                screen.bottom() - body_height - 62.
+            } else {
+                origin.y
+            },
+        );
+        let offset = if compact {
+            self.windows.compact_offset
+        } else {
+            self.windows.offset
+        };
+        let inspector = window(right, 260.)
+            .pivot(egui::Align2::RIGHT_TOP)
+            .current_pos(corner + offset);
         if !self.building()
-            && let Some(panel) = window(right, 260.)
-                .pivot(egui::Align2::RIGHT_TOP)
-                .current_pos(corner + self.windows.offset)
-                .open(&mut open)
-                .show(ctx, |ui| {
-                    ui.spacing_mut().item_spacing = vec2(6., 8.);
-                    ui.spacing_mut().slider_width = 115.;
-                    scroll(ui, &mut |ui| {
-                        if object {
-                            self.stage(ui);
-                        } else {
-                            self.adjustments(ui);
-                        }
-                    });
-                })
+            && let Some(panel) = inspector.open(&mut open).show(ctx, |ui| {
+                ui.spacing_mut().item_spacing = vec2(6., 8.);
+                ui.spacing_mut().slider_width = 115.;
+                scroll(ui, &mut |ui| {
+                    if object {
+                        self.stage(ui);
+                    } else {
+                        self.adjustments(ui);
+                    }
+                });
+            })
             && panel.response.dragged()
         {
-            self.windows.offset = panel.response.rect.right_top() - corner;
+            let delta = panel.response.rect.right_top() - corner;
+            if compact {
+                self.windows.compact_offset = delta;
+            } else {
+                self.windows.offset = delta;
+            }
         }
         self.windows.is_editor_open = open;
         if !self.building() {
