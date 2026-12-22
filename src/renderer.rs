@@ -416,7 +416,7 @@ impl Renderer {
             }
         }
     }
-    fn resize(&mut self, [width, height]: [u32; 2], is_queued: bool) {
+    fn resize(&mut self, [width, height]: [u32; 2], is_queued: bool, history: Option<Buffer>) {
         let d = &self.gpu.device;
         let view = d
             .create_texture(&TextureDescriptor {
@@ -436,11 +436,14 @@ impl Renderer {
                 view_formats: &[],
             })
             .create_view(&Default::default());
-        let history = d.create_buffer(&BufferDescriptor {
-            label: None,
-            size: width as u64 * height as u64 * 16,
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
+        let history = history.unwrap_or_else(|| {
+            self.samples = 0;
+            d.create_buffer(&BufferDescriptor {
+                label: None,
+                size: width as u64 * height as u64 * 16,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            })
         });
         let mut entries = vec![
             BindGroupEntry {
@@ -597,7 +600,6 @@ impl Renderer {
         self.mapping.bind(d, &view, &history);
         self.history = Some(history);
         self.output = Some((group, id, [width, height], view.texture().clone()));
-        self.samples = 0;
     }
     fn map_read(
         device: &Device,
@@ -1051,14 +1053,25 @@ impl Renderer {
                 || shapes.iter().any(|shape| {
                     shape.kind != crate::shapes::Kind::Plane && scatters(&shape.material)
                 }));
-        if grow
-            || is_queued != self.walk_groups.is_some()
+        let is_resize_required = grow
             || grew_emitters
             || is_new_pixels
             || is_grid_changed
-            || self.output.as_ref().is_none_or(|o| o.2 != extent)
-        {
-            self.resize(extent, is_queued);
+            || self.output.as_ref().is_none_or(|o| o.2 != extent);
+        if is_resize_required || is_queued != self.walk_groups.is_some() {
+            // Switching to queued scattering changes the bindings, but the first
+            // sample is already in the same linear format as subsequent samples.
+            let history = if !is_resize_required
+                && is_queued
+                && self.samples == 1
+                && s.samples > 1
+                && !moving
+            {
+                self.history.take()
+            } else {
+                None
+            };
+            self.resize(extent, is_queued, history);
         }
         let mut redraw = false;
         if let Some((prev, _)) = &mut self.last {
