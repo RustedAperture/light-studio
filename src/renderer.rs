@@ -13,6 +13,24 @@ const CELLS_PER_UNIT: u32 = 64;
 const PHOTON_COUNT: u32 = 131072;
 const PHOTON_WORDS: u64 = 8;
 
+fn photon_area(previous: f64, completed: u32) -> f64 {
+    if completed == 0 {
+        return 1.;
+    }
+    let i = f64::from(completed);
+    // Knaus & Zwicker eq. 15 uses the one-based index of the completed pass.
+    previous * (i + 2. / 3.) / (i + 1.)
+}
+
+#[test]
+fn photon_radius_sequence_restarts_on_accumulation_reset() {
+    let mut area = 0.;
+    for (completed, expected) in [(0, 1.), (1, 5. / 6.), (2, 20. / 27.), (0, 1.)] {
+        area = photon_area(area, completed);
+        assert!((area - expected).abs() < 1e-12);
+    }
+}
+
 fn grid_width(size: u32) -> u32 {
     // The kernel can reach one cell past the requested floor area.
     size * CELLS_PER_UNIT + 2
@@ -790,13 +808,7 @@ impl Renderer {
             PHOTON_COUNT
         };
         if size_units > 0 {
-            // Knaus & Zwicker, eq. 15. The first pass covers one cell radius.
-            let i = f64::from(self.samples);
-            self.photon_area = if self.samples == 0 {
-                1.
-            } else {
-                self.photon_area * (i - 1. + 2. / 3.) / i
-            };
+            self.photon_area = photon_area(self.photon_area, self.samples);
             data[FLOOR_BOUNDS + 2] = self.photon_area.sqrt() as f32;
             data[35] = grid_width(size_units) as f32;
             data[42] = rays as f32;
