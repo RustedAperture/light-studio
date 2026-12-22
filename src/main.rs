@@ -14,6 +14,7 @@ mod lighting;
 mod mask;
 mod material;
 mod models;
+mod optix;
 mod picture;
 mod pose_ui;
 mod project;
@@ -100,10 +101,11 @@ struct App {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().collect();
     let is_benchmark = args.iter().any(|a| a == "--benchmark");
-    let is_headless = args.iter().any(|a| a == "--headless");
+    let is_optix_check = args.iter().any(|a| a == "--optix-check");
+    let is_headless = args.iter().any(|a| a == "--headless") || is_optix_check;
     let is_transport = args.iter().any(|a| a == "--transport-check");
     let is_reuse_check = args.iter().any(|a| a == "--reuse-check");
-    if is_headless && (!is_benchmark || is_reuse_check) {
+    if is_headless && ((!is_benchmark && !is_optix_check) || is_reuse_check) {
         return Err("Use --headless with --benchmark and without --reuse-check.".into());
     }
     let profile = args
@@ -115,7 +117,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             _ => Err("Use --profile-still 32 or --profile-still 64."),
         })
         .transpose()?;
-    if profile.is_some() && (is_benchmark || !args.windows(2).any(|a| a[0] == "--project")) {
+    if profile.is_some()
+        && (is_headless || is_benchmark || !args.windows(2).any(|a| a[0] == "--project"))
+    {
         return Err("Stationary profiling requires --project FILE without --benchmark.".into());
     }
     let mut options = eframe::NativeOptions {
@@ -153,6 +157,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .await
         })?;
         let mut renderer = create_renderer(gpu)?;
+        if is_optix_check {
+            return optix::check(&mut renderer);
+        }
         for pass in 1..=3 {
             println!("Render-only pass {pass}/3");
             benchmark::Benchmark::default().measure(&mut renderer);
@@ -342,10 +349,7 @@ impl App {
             );
         });
         self.r.viewport_limit.control(ui, "Viewport", "Native");
-        ui.checkbox(&mut self.r.is_denoised, "Denoise viewport")
-            .on_hover_text(
-                "Smooth nearby colours in the viewport. The PNG keeps the unfiltered samples.",
-            );
+        self.r.denoise_control(ui);
         ui.add_enabled(self.transport == renderer::Reuse::Off || self.s.depth == 0,
             egui::Checkbox::new(&mut self.r.is_adaptive, "Adaptive sampling"))
             .on_hover_text("Spend fewer rays on stable pixels after 32 samples. Exports use the full sample count.")

@@ -122,7 +122,7 @@ Open the folder icon and choose **Project → Rendering**. Turn **Path tracing**
 
 **Export** defaults to the viewport size. Choose a separate size up to 4K to render a PNG at that resolution with the same aspect ratio. A different size or adaptive preview requires a full render. You can cancel it in Project. The editor keeps displaying the last completed image until export finishes.
 
-**Denoise viewport** applies a small edge-aware colour filter to the displayed image. Switching it preserves accumulation. **Adaptive sampling** lets stable pixels take fewer samples after the first 32 passes, with one revisit per eight passes. It can miss rare highlights. It applies to stationary views with path reuse off. Both options start off and leave exports unfiltered and fully sampled.
+**Denoise** starts off. **Spatial** filters nearby colours during rendering. **OptiX AI** filters the final stationary image on a background worker in the NVIDIA-enabled Windows build. It uses the first CUDA device, with a CPU transfer in each direction. The original accumulation stays intact. If the driver rejects filtering, Light Studio shows the error and switches to Spatial. **Adaptive sampling** lets stable pixels take fewer samples after the first 32 passes, with one revisit per eight passes. It can miss rare highlights. It applies to stationary views with path reuse off. Both options start off and leave exports unfiltered and fully sampled.
 
 **Hardware ray tracing** selects the intersection backend independently. Switching restarts sample accumulation and keeps the scene and camera intact. The choice stays active across projects until you quit. Hardware ray tracing starts on when the adapter supports it. Otherwise Light Studio uses compute. Pass `--compute` to start with it off or `--ray-query` to require Vulkan ray queries.
 
@@ -192,6 +192,12 @@ Each bundled mannequin has 15 editable joints. Both collarbones follow arm movem
 - On Windows place both `tools/profile-still` scripts beside `light-studio.exe` in a writable directory. Open `profile-still.cmd`, select the project and let all 12 runs finish. The CSV contains timing, setup and a raw output fingerprint. The project and rendered pixels stay local.
 - Compare medians separately for each backend. Camera width stays eight. Height changes from four to eight while photon, scattering, resume and ordering passes stay fixed. GPU pass times are milliseconds per sample. The remainder includes editor work, setup, transfers, waits and presentation between samples. It cannot isolate presentation time.
 - The profiler requires Vulkan timestamps and path reuse off. Verify fingerprints within a backend before comparing speed. A change can indicate a rendering difference or a different order of floating-point photon accumulation.
+
+## Optional NVIDIA denoiser
+
+On Windows, set `CUDA_INCLUDE` to the directory containing `cuda.h` and `OPTIX_INCLUDE` to the directory containing `optix.h`. Build with `cargo build --locked --release --features optix`. Tested with CUDA 12.9 headers and [OptiX 8.1 headers](https://github.com/NVIDIA/optix-dev/tree/v8.1.0). The NVIDIA driver supplies the runtime. Standard builds retain Off and Spatial.
+
+Run `light-studio.exe --optix-check --ray-query` for a windowless comparison of an eight-sample image and its denoised copy against a 64-sample reference. The reported time includes driver setup and image transfers. Rendering still uses Vulkan.
 
 ## BodyKun benchmark
 

@@ -122,11 +122,22 @@ impl Request {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Denoiser {
+    Off,
+    Spatial,
+    Optix,
+}
+
 enum Job {
+    Filter(Buffer, [u32; 2]),
     Render(Arc<Request>, Option<Models>, Option<Buffer>),
     Export(Arc<Request>, [u32; 2], mpsc::Sender<String>),
 }
-struct Image([u32; 2], Buffer, u32);
+enum Image {
+    Sample([u32; 2], Buffer, u32),
+    Filtered(Result<Buffer, String>),
+}
 
 struct Worker {
     sender: Option<mpsc::SyncSender<Job>>,
@@ -168,7 +179,16 @@ impl Worker {
                             spare,
                         );
                         renderer.camera_bands = bands(start.elapsed());
-                        if results.send(Image(size, pixels, renderer.samples)).is_err() {
+                        if results
+                            .send(Image::Sample(size, pixels, renderer.samples))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Job::Filter(input, size) => {
+                        let result = crate::optix::filter(&renderer, &input, size);
+                        if results.send(Image::Filtered(result)).is_err() {
                             break;
                         }
                     }
@@ -237,11 +257,14 @@ pub struct Viewport {
     pub viewport_limit: Resolution,
     pub export_size: Resolution,
     pub is_adaptive: bool,
-    pub is_denoised: bool,
+    denoiser: Denoiser,
+    is_optix_available: bool,
+    filtered: Option<Buffer>,
+    filter_error: Option<String>,
     spare: Option<Buffer>,
     image: Option<(egui::TextureId, Texture, Buffer)>,
     mapping: crate::display::Mapping,
-    displayed: Option<(crate::display::Display, bool, bool)>,
+    displayed: Option<(crate::display::Display, bool, Denoiser)>,
     pub samples: u32,
     pub frames: u64,
     export_result: Option<mpsc::Receiver<String>>,
@@ -267,7 +290,10 @@ impl Viewport {
             viewport_limit: Resolution::Automatic,
             export_size: Resolution::Automatic,
             is_adaptive: false,
-            is_denoised: false,
+            denoiser: Denoiser::Off,
+            is_optix_available: crate::optix::available(&r),
+            filtered: None,
+            filter_error: None,
             spare: None,
             image: None,
             mapping: crate::display::Mapping::new(&ui.device),
@@ -411,20 +437,42 @@ impl Viewport {
             let previous = &mut self.image.as_mut().unwrap().2;
             self.spare = Some(std::mem::replace(previous, pixels));
         }
-        let (_, texture, linear) = self.image.as_ref().unwrap();
-        self.mapping.bind(
-            &gpu.device,
-            &texture.create_view(&Default::default()),
-            linear,
-        );
+        self.filtered = None;
         self.displayed = None;
     }
 
+    pub fn denoise_control(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Denoise");
+            let names = ["Off", "Spatial", "OptiX AI"];
+            egui::ComboBox::from_id_salt("denoiser").selected_text(names[self.denoiser as usize])
+                .show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.denoiser, Denoiser::Off, names[0]);
+                ui.selectable_value(&mut self.denoiser, Denoiser::Spatial, names[1]).on_hover_text("Smooth nearby colours during rendering.");
+                ui.add_enabled_ui(self.is_optix_available, |ui| {
+                    ui.selectable_value(&mut self.denoiser, Denoiser::Optix, names[2]).on_hover_text("Denoise the completed viewport on NVIDIA. PNG exports stay unfiltered.");
+                }).response.on_disabled_hover_text("Requires an NVIDIA GPU and the Windows OptiX build.");
+            });
+        });
+        if let Some(error) = &self.filter_error {
+            ui.small(error);
+        }
+    }
     fn present(&mut self, s: &Scene) -> Option<egui::TextureId> {
-        let (id, texture, _) = self.image.as_ref()?;
-        let settings = (s.display, s.is_greyscale, self.is_denoised);
-        self.mapping.is_denoised = self.is_denoised;
+        let (id, texture, linear) = self.image.as_ref()?;
+        let settings = (s.display, s.is_greyscale, self.denoiser);
         if self.displayed != Some(settings) {
+            self.mapping.is_denoised = self.denoiser == Denoiser::Spatial;
+            let source = if self.denoiser == Denoiser::Optix {
+                self.filtered.as_ref().unwrap_or(linear)
+            } else {
+                linear
+            };
+            self.mapping.bind(
+                &self.ui.device,
+                &texture.create_view(&Default::default()),
+                source,
+            );
             let mut encoder = self.ui.device.create_command_encoder(&Default::default());
             self.mapping.encode(
                 &self.ui.queue,
@@ -479,13 +527,30 @@ impl Viewport {
         }
         if self.is_busy {
             match self.worker.as_ref().unwrap().receiver.try_recv() {
-                Ok(Image(extent, pixels, samples)) => {
+                Ok(Image::Sample(extent, pixels, samples)) => {
                     self.frames += 1;
                     if state != Match::Obsolete {
                         self.accept(extent, pixels);
                     }
                     if is_current {
                         self.samples = samples;
+                    }
+                }
+                Ok(Image::Filtered(result)) => {
+                    if is_current {
+                        match result {
+                            Ok(buffer) => {
+                                self.filtered = Some(buffer);
+                                self.displayed = None;
+                            }
+                            Err(error) => {
+                                self.is_optix_available = false;
+                                if self.denoiser == Denoiser::Optix {
+                                    self.denoiser = Denoiser::Spatial;
+                                }
+                                self.filter_error = Some(error);
+                            }
+                        }
                     }
                 }
                 Err(mpsc::TryRecvError::Empty) => return self.present(s),
@@ -512,6 +577,13 @@ impl Viewport {
             let models = self.pending_models.take();
             let spare = self.spare.take();
             self.send(Job::Render(self.request.clone().unwrap(), models, spare));
+            self.is_busy = true;
+        } else if !is_moving
+            && self.denoiser == Denoiser::Optix
+            && self.filtered.is_none()
+            && let Some((_, _, linear)) = &self.image
+        {
+            self.send(Job::Filter(linear.clone(), size));
             self.is_busy = true;
         }
         self.present(s)

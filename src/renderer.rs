@@ -729,7 +729,10 @@ impl Renderer {
         Ok(bytemuck::cast_slice(&self.map_pixels(&buffer)?).to_vec())
     }
 
-    fn map_pixels(&self, src: &Buffer) -> Result<BufferView, Box<dyn std::error::Error>> {
+    pub(crate) fn map_pixels(
+        &self,
+        src: &Buffer,
+    ) -> Result<BufferView, Box<dyn std::error::Error>> {
         let device = &self.gpu.device;
         let dst = device.create_buffer(&BufferDescriptor {
             label: Some("Linear transport check"),
@@ -934,7 +937,7 @@ impl Renderer {
             self.gpu.device.create_buffer(&BufferDescriptor {
                 label: Some("Completed linear image"),
                 size: src.size(),
-                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             })
         });
