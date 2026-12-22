@@ -209,7 +209,7 @@ fn in_floor(q:vec2f)->bool{
     }
     return inside;
 }
-fn trace(origin:vec3f,dir:vec3f)->Hit{
+fn trace_analytic(origin:vec3f,dir:vec3f){
     o=origin;d=dir;object_id=0u;
     hit=Hit(1000.,vec3f(0),vec4f(0),0u,1.,0.);
     if d.y<0. && o.y>0.{
@@ -247,8 +247,19 @@ fn trace(origin:vec3f,dir:vec3f)->Hit{
         if hit.t<previous{object_id=2u+u32(cfg.count);}
     }
     face=hit.n;
+}
+fn trace(origin:vec3f,dir:vec3f)->Hit{
+    trace_analytic(origin,dir);
     figures(origin,dir);
     return hit;
+}
+fn scatter_exit_distance(origin:vec3f,dir:vec3f,distance:f32)->f32{
+    trace_analytic(origin,dir);
+    // Bound mesh traversal after alpha-tested planes consume their random samples.
+    // Pad by the ray epsilon so a hit exactly at the step endpoint still qualifies.
+    hit.t=min(hit.t,distance+.0001);
+    figures(origin,dir);
+    return hit.t;
 }
 // Store log transmittance per unit in the medium so the same tint
 // applies to all segments, including paths returning from nested glass.
@@ -726,11 +737,11 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
                 var escaped=false;
                 for(var j=0;j<32;j++){
                     let distance=-log(1.-random())*depth;
-                    let exit_hit=trace(q,inside);
-                    if exit_hit.t<=distance {
-                        if object_id!=id || exit_hit.t>=1000.{break;}
-                        travel+=exit_hit.t;
-                        q+=inside*exit_hit.t;
+                    let exit_distance=scatter_exit_distance(q,inside,distance);
+                    if exit_distance<=distance {
+                        if object_id!=id || exit_distance>=1000.{break;}
+                        travel+=exit_distance;
+                        q+=inside*exit_distance;
                         let normal=select(-face,face,dot(face,inside)>0.);
                         if !collided{
                             let f=fresnel(dot(inside,normal),1./eta);
