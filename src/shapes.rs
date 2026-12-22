@@ -83,7 +83,7 @@ impl Shape {
             material: Material::OBJECT,
         }
     }
-    fn plane_axes(&self) -> (Vec3, Vec3) {
+    pub(crate) fn plane_axes(&self) -> (Vec3, Vec3) {
         let a = self.rotation * (std::f32::consts::PI / 180.);
         let q = glam::Quat::from_euler(glam::EulerRot::YXZ, a.y, a.x, a.z);
         (q * Vec3::X, q * Vec3::Y)

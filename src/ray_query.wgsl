@@ -6,8 +6,8 @@ enable wgpu_ray_query;
 fn figures(origin:vec3f,dir:vec3f,_is_any_hit:bool){
     if cfg.figure_count==0. || hit.t<=.0001 {return;}
     var query:ray_query;
-    rayQueryInitialize(&query,world,RayDesc(0u,255u,.0001,hit.t,origin,dir));
-    // All geometry is opaque to traversal. Glass is shaded after the closest hit.
+    rayQueryInitialize(&query,world,RayDesc(0u,1u,.0001,hit.t,origin,dir));
+    // Figure geometry is opaque to traversal. Glass is shaded after the closest hit.
     _ = rayQueryProceed(&query);
     let result=rayQueryGetCommittedIntersection(&query);
     if result.kind==1u {

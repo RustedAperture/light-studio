@@ -25,9 +25,60 @@ fn render(r: &mut Renderer, s: &Scene, shapes: &[Shape], size: [u32; 2]) -> Resu
     }
     Ok(pixels)
 }
+fn check_shape_query(r: &mut Renderer) -> Result<()> {
+    use crate::renderer::SHAPE_QUERY_THRESHOLD;
+    let scene = Scene {
+        samples: 4,
+        depth: 1,
+        is_figure_visible: false,
+        ..Default::default()
+    };
+    let mut shapes = Vec::new();
+    for (i, kind) in [Kind::Block, Kind::Plane, Kind::Sphere, Kind::Cylinder]
+        .into_iter()
+        .enumerate()
+    {
+        let mut shape = Shape::new(kind, i);
+        shape.center = vec3((i as f32 - 1.5) * 0.75, 0.85, 0.);
+        shape.rotation = vec3(10., 35., 15.);
+        shapes.push(shape);
+    }
+    let mut far = shapes[0].clone();
+    far.center.x = 1_000.;
+    shapes.resize(SHAPE_QUERY_THRESHOLD - 1, far);
+    shapes.swap(1, SHAPE_QUERY_THRESHOLD - 2);
+    shapes.swap(2, SHAPE_QUERY_THRESHOLD / 2);
+    shapes.swap(3, SHAPE_QUERY_THRESHOLD / 4);
+    let direct = render(r, &scene, &shapes, [96, 64])?;
+    // An identical opaque surface leaves the nearest hit and its ID unchanged.
+    shapes.push(shapes[0].clone());
+    let accelerated = render(r, &scene, &shapes, [96, 64])?;
+    shapes[SHAPE_QUERY_THRESHOLD - 2].center.y += 1.5;
+    let moved = render(r, &scene, &shapes, [96, 64])?;
+    shapes.pop();
+    let restored = render(r, &scene, &shapes, [96, 64])?;
+    let difference = |a: &[[f32; 4]], b: &[[f32; 4]]| {
+        a.iter()
+            .flatten()
+            .zip(b.iter().flatten())
+            .map(|(x, y)| (x - y).abs() / (1. + x.abs()))
+            .fold(0_f32, f32::max)
+    };
+    let error = difference(&direct, &accelerated).max(difference(&moved, &restored));
+    if error > 0.001 || difference(&moved, &accelerated) < 0.01 {
+        return Err(format!(
+            "Shape traversal mismatch or missed edit (maximum scaled error {error})"
+        )
+        .into());
+    }
+    println!("verified shape traversal across edits and pipeline switches");
+    Ok(())
+}
+
 pub fn run(r: &mut Renderer) -> Result<()> {
     println!("{:?}", r.gpu.adapter.get_info());
     let backend = if r.is_hardware_enabled() {
+        check_shape_query(r)?;
         "ray-query"
     } else {
         "compute"

@@ -82,9 +82,7 @@ impl Renderer {
         let d = &self.gpu.device;
         if height != TILE_HEIGHT {
             self.pipelines.main =
-                Pipelines::compiler(d, self.is_hardware_enabled(), self.reuse, false, height)(
-                    "main",
-                );
+                Pipelines::compiler(d, self.pipelines.traversal, self.reuse, false, height)("main");
         }
         self.profile = Some(Profile {
             height,

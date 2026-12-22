@@ -199,6 +199,12 @@ fn primitive(shape:Primitive){
         hit=Hit(t,basis*n,shape.color,u32(shape.finish),shape.u.w,0.);
     }
 }
+fn test_shape(i:u32){
+    let old=hit.t;
+    primitive(shapes[i]);
+    if hit.t<old{object_id=2u+i;}
+}
+
 fn crosses_edge(q:vec2f,a:vec2f,b:vec2f)->bool{
     return (a.y>q.y)!=(b.y>q.y) && q.x < a.x+(b.x-a.x)*(q.y-a.y)/(b.y-a.y);
 }
@@ -240,11 +246,7 @@ fn trace_analytic(origin:vec3f,dir:vec3f){
         let t=(-1.7-o.z)/d.z;
         if t<hit.t{object_id=0u;hit=Hit(t,vec3f(0,0,1),vec4f(.32,.36,.42,1),0u,1.,0.);}
     }
-    for(var i=0u;i<u32(cfg.count);i++){
-        let old=hit.t;
-        primitive(shapes[i]);
-        if hit.t<old{object_id=2u+i;}
-    }
+    scene_shapes();
     if !DIRECT_STUDIO && cfg.optics>0.{
         let n=normalize(vec3f(-.59,0,.81));
         let v=vec3f(1.27,1.13,-.59)-o;

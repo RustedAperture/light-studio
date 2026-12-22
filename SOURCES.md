@@ -34,6 +34,8 @@ These informed prototypes or comparisons. A link here does not mean the publishe
 
 The hardware path uses [Vulkan ray queries](src/ray_query.wgsl). The software path uses [mesh traversal](src/mesh.wgsl). See the [stationary benchmark](README.md#stationary-project-benchmark) and [GPU timestamp collection](src/renderer/profile.rs) to compare them.
 
+Hardware traversal covers figure meshes (including imported models). At 512 or more scene shapes, a second [ray query](src/shape_query.wgsl) culls groups of blocks, planes, spheres and cylinders, including room parts. [Non-opaque triangle candidates](https://docs.vulkan.org/spec/latest/chapters/raytraversal.html) mark conservative bounds. The shader still tests exact surfaces in scene order to preserve curved silhouettes, glass and alpha masks. Smaller sets use direct tests because the extra query slowed short loops on the RX 9070 XT. The floor, ceiling and backdrop keep their analytic tests on both backends.
+
 - **Khronos** · [Hybrid rendering best practices](https://www.khronos.org/blog/vulkan-ray-tracing-best-practices-for-hybrid-rendering) · [Ray queries tutorial](https://docs.vulkan.org/tutorial/latest/courses/18_Ray_tracing/00_Overview.html).
 - **AMD** · [RDNA performance guide](https://gpuopen.com/learn/rdna-performance-guide/) · [Radeon Raytracing Analyzer](https://gpuopen.com/learn/improving-rt-perf-with-rra/) · [Ray tracing with HIP](https://gpuopen.com/download/2025_RT_TechReport.pdf).
 - **NVIDIA** · [RTX ray tracing best practices](https://developer.nvidia.com/blog/best-practices-for-using-nvidia-rtx-ray-tracing-updated/) · [Shader execution reordering white paper](https://d29g4g2dyqv443.cloudfront.net/sites/default/files/akamai/gameworks/ser-whitepaper.pdf).

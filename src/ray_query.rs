@@ -1,8 +1,12 @@
-use crate::scene::MAX_FIGURES;
+use crate::{
+    scene::MAX_FIGURES,
+    shapes::{Kind, Shape},
+};
 use eframe::{
     egui_wgpu::{RenderState, WgpuSetup},
     wgpu::*,
 };
+use glam::Vec3;
 use std::{collections::HashMap, sync::Arc};
 
 pub fn configure(
@@ -49,11 +53,52 @@ struct Mesh {
     size: BlasTriangleGeometrySizeDescriptor,
     first_index: u32,
 }
+#[derive(Clone, PartialEq)]
+struct Bounds {
+    center: Vec3,
+    axes: [Vec3; 3],
+}
+
+impl Bounds {
+    fn new(s: &Shape) -> Self {
+        let (u, v) = s.plane_axes();
+        let half = match s.kind {
+            Kind::Sphere => Vec3::splat(s.size.x * 0.5),
+            Kind::Cylinder => Vec3::new(s.size.x, s.size.y, s.size.x) * 0.5,
+            _ => s.size * 0.5,
+        };
+        // Enclose grazing hits and give zero-thickness planes a closed volume.
+        let r =
+            half + Vec3::splat(0.0001 + 8. * f32::EPSILON * (s.center.abs() + half).max_element());
+        Self {
+            center: s.center,
+            axes: [u * r.x, v * r.y, u.cross(v) * r.z],
+        }
+    }
+
+    fn triangles(&self) -> [[f32; 3]; 36] {
+        let [x, y, z] = self.axes;
+        let corner = |i: u8| {
+            (self.center
+                + if i & 1 == 0 { -x } else { x }
+                + if i & 2 == 0 { -y } else { y }
+                + if i & 4 == 0 { -z } else { z })
+            .to_array()
+        };
+        [
+            0, 1, 3, 0, 3, 2, 4, 6, 7, 4, 7, 5, 0, 4, 5, 0, 5, 1, 2, 3, 7, 2, 7, 6, 0, 2, 6, 0, 6,
+            4, 1, 5, 7, 1, 7, 3,
+        ]
+        .map(corner)
+    }
+}
+
 pub struct RayScene {
     pub tlas: Tlas,
     pub indices: Buffer,
     meshes: HashMap<u32, Mesh>,
     instances: Vec<(u32, u32, Blas)>,
+    bounds: Vec<Bounds>,
     is_built: bool,
 }
 
@@ -108,7 +153,7 @@ impl RayScene {
         );
         let tlas = device.create_tlas(&CreateTlasDescriptor {
             label: Some("Scene"),
-            max_instances: MAX_FIGURES as u32,
+            max_instances: MAX_FIGURES as u32 + 1,
             flags: AccelerationStructureFlags::PREFER_FAST_TRACE,
             update_mode: AccelerationStructureUpdateMode::Build,
         });
@@ -117,6 +162,7 @@ impl RayScene {
             indices,
             meshes,
             instances: vec![],
+            bounds: vec![],
             is_built: false,
         })
     }
@@ -127,6 +173,7 @@ impl RayScene {
         vertices: &Buffer,
         slots: &[f32],
         changed: &[bool],
+        shapes: &[Shape],
     ) {
         let mut is_dirty = !self.is_built || slots.len() / 12 != self.instances.len();
         let create_encoder = || gpu.device.create_command_encoder(&Default::default());
@@ -190,7 +237,7 @@ impl RayScene {
                     // TLAS order identifies the figure. Keep its BVH relocation
                     // intact for containment tests and store the triangle base here.
                     mesh.first_index / 3,
-                    255,
+                    1,
                 ));
                 is_dirty = true;
             }
@@ -200,6 +247,70 @@ impl RayScene {
             self.tlas[i] = None;
         }
         self.instances.truncate(count);
+        if !shapes
+            .iter()
+            .map(Bounds::new)
+            .eq(self.bounds.iter().cloned())
+        {
+            self.bounds = shapes.iter().map(Bounds::new).collect();
+            self.tlas[MAX_FIGURES] = if self.bounds.is_empty() {
+                None
+            } else {
+                let vertices: Vec<_> = self.bounds.iter().flat_map(Bounds::triangles).collect();
+                let buffer = util::DeviceExt::create_buffer_init(
+                    &gpu.device,
+                    &util::BufferInitDescriptor {
+                        label: Some("Shape bounds"),
+                        contents: bytemuck::cast_slice(&vertices),
+                        usage: BufferUsages::BLAS_INPUT,
+                    },
+                );
+                let size = BlasTriangleGeometrySizeDescriptor {
+                    vertex_format: VertexFormat::Float32x3,
+                    vertex_count: vertices.len() as u32,
+                    index_format: None,
+                    index_count: None,
+                    flags: AccelerationStructureGeometryFlags::empty(),
+                };
+                let blas = gpu.device.create_blas(
+                    &CreateBlasDescriptor {
+                        label: Some("Shape bounds"),
+                        flags: AccelerationStructureFlags::PREFER_FAST_TRACE,
+                        update_mode: AccelerationStructureUpdateMode::Build,
+                    },
+                    BlasGeometrySizeDescriptors::Triangles {
+                        descriptors: vec![size.clone()],
+                    },
+                );
+                commands
+                    .get_or_insert_with(create_encoder)
+                    .build_acceleration_structures(
+                        [&BlasBuildEntry {
+                            blas: &blas,
+                            geometry: BlasGeometries::TriangleGeometries(vec![
+                                BlasTriangleGeometry {
+                                    size: &size,
+                                    vertex_buffer: &buffer,
+                                    first_vertex: 0,
+                                    vertex_stride: 12,
+                                    index_buffer: None,
+                                    first_index: None,
+                                    transform_buffer: None,
+                                    transform_buffer_offset: None,
+                                },
+                            ]),
+                        }],
+                        [],
+                    );
+                Some(TlasInstance::new(
+                    &blas,
+                    [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.],
+                    0,
+                    2,
+                ))
+            };
+            is_dirty = true;
+        }
         if is_dirty {
             let mut encoder = commands.unwrap_or_else(create_encoder);
             encoder.build_acceleration_structures([], [&self.tlas]);

@@ -66,19 +66,44 @@ struct WalkPass {
     queue: Buffer,
 }
 
+pub(crate) const SHAPE_QUERY_THRESHOLD: usize = 512;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Traversal {
+    Compute,
+    Figures,
+    Scene,
+}
+
+impl Traversal {
+    fn select(is_hardware: bool, count: usize) -> Self {
+        // The second ray query costs more than a short primitive loop on the RX 9070 XT.
+        match (is_hardware, count) {
+            (false, _) => Self::Compute,
+            (true, SHAPE_QUERY_THRESHOLD..) => Self::Scene,
+            _ => Self::Figures,
+        }
+    }
+}
+
 struct Pipelines {
     main: ComputePipeline,
     caustics: ComputePipeline,
     order: ComputePipeline,
-    is_hardware: bool,
+    traversal: Traversal,
 }
 impl Pipelines {
-    fn source(is_hardware: bool, reuse: Reuse, is_queued: bool, camera_height: u32) -> String {
-        let direct_studio = is_hardware && is_queued;
-        let mesh = if is_hardware {
+    fn source(traversal: Traversal, reuse: Reuse, is_queued: bool, camera_height: u32) -> String {
+        let direct_studio = traversal != Traversal::Compute && is_queued;
+        let mesh = if traversal != Traversal::Compute {
             include_str!("ray_query.wgsl")
         } else {
             include_str!("mesh.wgsl")
+        };
+        let shapes = if traversal == Traversal::Scene {
+            include_str!("shape_query.wgsl")
+        } else {
+            "fn scene_shapes(){for(var i=0u;i<u32(cfg.count);i++){test_shape(i);}}"
         };
         let scheduling = if is_queued {
             include_str!("walks.wgsl")
@@ -87,6 +112,7 @@ impl Pipelines {
         };
         format!(
             "{mesh}
+{shapes}
 const QUEUED:bool={is_queued};
 const DIRECT_STUDIO:bool={direct_studio};
 const MAX_WALKS:u32={MAX_WALKS}u;
@@ -119,7 +145,7 @@ const PHOTON_WORDS:u32={PHOTON_WORDS}u;
     }
     fn compiler(
         d: &Device,
-        is_hardware: bool,
+        traversal: Traversal,
         reuse: Reuse,
         is_queued: bool,
         camera_height: u32,
@@ -127,7 +153,7 @@ const PHOTON_WORDS:u32={PHOTON_WORDS}u;
         let shader = d.create_shader_module(ShaderModuleDescriptor {
             label: Some("Lighting"),
             source: ShaderSource::Wgsl(
-                Self::source(is_hardware, reuse, is_queued, camera_height).into(),
+                Self::source(traversal, reuse, is_queued, camera_height).into(),
             ),
         });
         move |entry| {
@@ -142,13 +168,13 @@ const PHOTON_WORDS:u32={PHOTON_WORDS}u;
         }
     }
 
-    fn new(d: &Device, is_hardware: bool, reuse: Reuse) -> Self {
-        let pipeline = Self::compiler(d, is_hardware, reuse, false, TILE_HEIGHT);
+    fn new(d: &Device, traversal: Traversal, reuse: Reuse) -> Self {
+        let pipeline = Self::compiler(d, traversal, reuse, false, TILE_HEIGHT);
         Self {
             main: pipeline("main"),
             caustics: pipeline("photons"),
             order: pipeline("order_pixels"),
-            is_hardware,
+            traversal,
         }
     }
 
@@ -197,8 +223,8 @@ pub enum Reuse {
     Bidirectional,
 }
 impl WalkPass {
-    fn new(d: &Device, is_hardware: bool, height: u32) -> Self {
-        let compile = Pipelines::compiler(d, is_hardware, Reuse::Off, true, height);
+    fn new(d: &Device, traversal: Traversal, height: u32) -> Self {
+        let compile = Pipelines::compiler(d, traversal, Reuse::Off, true, height);
         Self {
             start: compile("main"),
             scatter: compile("scatter_walks"),
@@ -228,7 +254,7 @@ pub struct Renderer {
     albedo: crate::albedo::Albedo,
     mapping: crate::display::Mapping,
     pipelines: Pipelines,
-    alternate: Option<Pipelines>,
+    alternates: Vec<Pipelines>,
     flux: Buffer,
     photon_area: f64,
     photon_group: Option<BindGroup>,
@@ -293,11 +319,15 @@ impl Renderer {
             albedo: crate::albedo::Albedo::new(
                 d,
                 &gpu.queue,
-                Pipelines::source(false, Reuse::Off, false, TILE_HEIGHT),
+                Pipelines::source(Traversal::Compute, Reuse::Off, false, TILE_HEIGHT),
             ),
             mapping: crate::display::Mapping::new(d),
-            pipelines: Pipelines::new(d, is_hardware && hardware.is_some(), Reuse::Off),
-            alternate: None,
+            pipelines: Pipelines::new(
+                d,
+                Traversal::select(is_hardware && hardware.is_some(), 0),
+                Reuse::Off,
+            ),
+            alternates: vec![],
             photon_area: 1.,
             flux: buffer(
                 caustic_bytes(0),
@@ -362,16 +392,39 @@ impl Renderer {
         self.hardware.is_some()
     }
     pub fn is_hardware_enabled(&self) -> bool {
-        self.pipelines.is_hardware
+        self.pipelines.traversal != Traversal::Compute
     }
     pub fn set_hardware(&mut self, is_enabled: bool) {
         if !self.is_hardware_available() || is_enabled == self.is_hardware_enabled() {
             return;
         }
-        let other = self
-            .alternate
-            .get_or_insert_with(|| Pipelines::new(&self.gpu.device, is_enabled, self.reuse));
-        std::mem::swap(&mut self.pipelines, other);
+        self.select_traversal(Traversal::select(is_enabled, self.uploaded.len()));
+    }
+    fn select_traversal(&mut self, traversal: Traversal) {
+        if self.pipelines.traversal == traversal {
+            return;
+        }
+        let next = match self
+            .alternates
+            .iter()
+            .position(|p| p.traversal == traversal)
+        {
+            Some(i) => self.alternates.swap_remove(i),
+            None => Pipelines::new(&self.gpu.device, traversal, self.reuse),
+        };
+        self.alternates
+            .push(std::mem::replace(&mut self.pipelines, next));
+        if let Some(profile) = &self.profile
+            && profile.height != TILE_HEIGHT
+        {
+            self.pipelines.main = Pipelines::compiler(
+                &self.gpu.device,
+                traversal,
+                self.reuse,
+                false,
+                profile.height,
+            )("main");
+        }
         self.walks = None;
         self.walk_groups = None;
         self.reset_rendering();
@@ -381,8 +434,8 @@ impl Renderer {
     }
     pub fn set_reuse(&mut self, mode: Reuse) {
         if mode != self.reuse {
-            self.pipelines = Pipelines::new(&self.gpu.device, self.is_hardware_enabled(), mode);
-            self.alternate = None;
+            self.pipelines = Pipelines::new(&self.gpu.device, self.pipelines.traversal, mode);
+            self.alternates.clear();
             self.reuse = mode;
             self.reset_rendering();
         }
@@ -522,7 +575,7 @@ impl Renderer {
         let camera_height = self.profile.as_ref().map_or(TILE_HEIGHT, |p| p.height);
         let walks = is_queued.then(|| {
             self.walks
-                .get_or_insert_with(|| WalkPass::new(d, self.pipelines.is_hardware, camera_height))
+                .get_or_insert_with(|| WalkPass::new(d, self.pipelines.traversal, camera_height))
         });
         self.walk_groups = walks.as_ref().map(|passes| {
             let mut query = entries.clone();
@@ -625,7 +678,7 @@ impl Renderer {
         lanes: u32,
     ) -> Result<Vec<[f32; 4]>, Box<dyn std::error::Error>> {
         let device = &self.gpu.device;
-        let source = Pipelines::source(self.is_hardware_enabled(), self.reuse, false, TILE_HEIGHT)
+        let source = Pipelines::source(self.pipelines.traversal, self.reuse, false, TILE_HEIGHT)
             + include_str!("transport_check/probes.wgsl");
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("Transport probes"),
@@ -866,6 +919,8 @@ impl Renderer {
         moving: bool,
         is_displayed: bool,
     ) -> egui::TextureId {
+        let traversal = Traversal::select(self.is_hardware_enabled(), shapes.len());
+        self.select_traversal(traversal);
         self.profile_frame(moving, s);
         let mut data = [0.; UNIFORM_FLOATS];
         let mut changed = [false; crate::scene::MAX_FIGURES];
@@ -879,6 +934,11 @@ impl Renderer {
                 &self.mannequin,
                 &data[FIGURE_START..FIGURE_START + 12 * count],
                 &changed,
+                if traversal == Traversal::Scene {
+                    shapes
+                } else {
+                    &[]
+                },
             );
         }
         let (extent, depth) = s.preview(size, moving);
