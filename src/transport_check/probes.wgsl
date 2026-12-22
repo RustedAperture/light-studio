@@ -3,6 +3,22 @@
 fn probe(@builtin(global_invocation_id) id:vec3u,@builtin(num_workgroups) groups:vec3u){
     let params=history[id.y];
     let index=groups.y+id.y*groups.x*64u+id.x;
+    if params.w == -2.{
+        let n=vec3f(0,0,1);
+        let c=params.y;
+        let v=vec3f(sqrt(1.-c*c),0,c);
+        let h=Hit(0.,n,vec4f(1.),1u,1.,0.);
+        seed=index*747796405u+2891336453u;
+        let event=sample_surface(h,-n,n,n,1.,1.,true);
+        let pdf=reflection_pdf(h,n,n,n,1.,1.);
+        let surface=vec4f(.5,1.,1.,params.x);
+        let mu=sqrt((f32(id.x)+.5)/4096.);
+        let phi=6.283185307*f32(reverseBits(id.x))*2.3283064365386963e-10;
+        let l=vec3f(sqrt(1.-mu*mu)*vec2f(cos(phi),sin(phi)),mu);
+        let diffuse=response(surface,n,v,l,0u,1.,0.);
+        history[index]=vec4f(diffuse.xy/INV_PI,select(0.,1.,event.weight>0.),pdf);
+        return;
+    }
     if params.w<0.{
         let n=vec3f(0,0,1);
         let v=vec3f(sin(params.y),0.,cos(params.y));
@@ -18,7 +34,7 @@ fn probe(@builtin(global_invocation_id) id:vec3u,@builtin(num_workgroups) groups
     }
     if params.w==0.{
         let normal=vec3f(0.,0.,1.);
-        let diffuse=response(vec4f(.25,.5,.75,1.),normal,normal,normal,0u,1.,0.);
+        let diffuse=response(vec4f(.25,.5,.75,0.),normal,normal,normal,0u,1.,0.);
         let tir=fresnel(sqrt(.5),1.5);
         let f=fresnel(1.,2./3.);
         let sheet=2.*f/(1.+f);

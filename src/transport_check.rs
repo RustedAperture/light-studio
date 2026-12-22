@@ -58,6 +58,7 @@ pub fn run(r: &mut Renderer) -> Result<()> {
             return Err(format!("linear sky: {px:?}").into());
         }
     }
+    check_sampling(r)?;
     check_boundaries(r, s.clone(), &dir)?;
     check_interfaces(r, s.clone())?;
     s.lighting.sky_stops = 1.;
@@ -416,6 +417,7 @@ fn photometry(r: &mut Renderer) -> Result<()> {
     wall.center = vec3(0., 1.14, 0.);
     wall.size = vec3(4., 4., 0.);
     wall.material = Material {
+        roughness: 0.,
         specular: 0.,
         ..Material::new([1.; 3])
     };
@@ -668,6 +670,50 @@ fn check_boundaries(r: &mut Renderer, mut s: Scene, dir: &std::path::Path) -> Re
     }
     if !valid {
         return Err("Boundary regression".into());
+    }
+    Ok(())
+}
+
+fn check_sampling(r: &Renderer) -> Result<()> {
+    let cases = [
+        [0., 1., 0., -2.],
+        [1., 1., 0., -2.],
+        [1., 0.5, 0., -2.],
+        [1., 0.1, 0., -2.],
+    ];
+    let data = r.probe(&cases, 4096)?;
+    for (case, rows) in cases.iter().zip(data[cases.len()..].chunks_exact(4096)) {
+        let mean = |k: usize| rows.iter().map(|v| f64::from(v[k])).sum::<f64>() / 4096.;
+        println!(
+            "rough={} cosine={} grey={} white={} valid={} pdf={}",
+            case[0],
+            case[1],
+            mean(0),
+            mean(1),
+            mean(2),
+            mean(3)
+        );
+    }
+    let normal = &data[cases.len() + 4096..cases.len() + 8192];
+    let grey = normal.iter().map(|v| f64::from(v[0])).sum::<f64>() / 4096.;
+    let pi = std::f64::consts::PI;
+    let a = 1. / (1.5 - 2. / (3. * pi));
+    let avg = a * (1. + 2. / 3. - 28. / (15. * pi));
+    let expected = 0.5 * a + 0.5 * avg / (1. + avg) * (1. - a);
+    if (grey - expected).abs() > 0.001 {
+        return Err(format!("EON expected {expected}, got {grey}").into());
+    }
+    for rows in data[cases.len()..].chunks_exact(4096).take(cases.len()) {
+        let energy = rows.iter().map(|v| f64::from(v[1])).sum::<f64>() / 4096.;
+        if (energy - 1.).abs() > 0.002
+            || rows.iter().any(|v| {
+                !v.iter().all(|x| x.is_finite())
+                    || v[2] != 1.
+                    || (f64::from(v[3]) - 0.5 / pi).abs() > 1e-5
+            })
+        {
+            return Err("Diffuse furnace or bounded GGX density mismatch".into());
+        }
     }
     Ok(())
 }

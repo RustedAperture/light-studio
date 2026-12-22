@@ -21,9 +21,34 @@ fn reflectance(tint:vec3f,cosine:f32)->vec3f{
 }
 
 const INV_PI=0.31830988618;
+// EON (2025), section 3. Rationalizing (1 - sin^3)/cos keeps grazing views finite.
+fn fon_integral(c:f32)->f32{
+    let s=sqrt(max(0.,1.-c*c));
+    return INV_PI*s*(acos(c)-s*c+(2./3.)*(c*(1.+s+s*s)/(1.+s)-1.));
+}
+
+// BRDF times pi also gives the throughput for cosine-weighted continuation.
+fn diffuse_response(surface:vec4f,n:vec3f,v:vec3f,l:vec3f)->vec3f{
+    let rho=surface.rgb;
+    let r=surface.w;
+    // HDR picture planes carry radiance values outside the albedo domain.
+    if r==0. || any(rho>vec3f(1.)){return rho;}
+    let cv=clamp(dot(n,v),0.,1.);
+    let cl=clamp(dot(n,l),0.,1.);
+    let tangent=dot(v,l)-cv*cl;
+    let angular=select(tangent,tangent/max(1e-7,max(cv,cl)),tangent>0.);
+    let k=.5-2.*INV_PI/3.;
+    let b=2./3.-28.*INV_PI/15.;
+    let a=1./(1.+k*r);
+    let average=a*(1.+b*r);
+    let multiple=rho*rho*average/(1.-rho*(1.-average));
+    let loss=(k-fon_integral(cv))*(k-fon_integral(cl))/(k-b);
+    return a*(rho*(1.+r*angular)+multiple*r*loss);
+}
+
 fn response(surface:vec4f,n:vec3f,v:vec3f,l:vec3f,kind:u32,eta:f32,strength:f32)->vec3f{
     let rough=surface.w;
-    if kind==0u{return surface.rgb*INV_PI;}
+    if kind==0u{return diffuse_response(surface,n,v,l)*INV_PI;}
     let alpha=rough*rough;
     let nh=clamp(dot(n,normalize(v+l)),0.,1.);
     let slope=cross(n,normalize(v+l));
@@ -60,6 +85,16 @@ fn cap_normal(n:vec3f,v:vec3f,a:f32,u:vec2f)->vec3f{
     return basis*normalize(scale*(cap+view));
 }
 
+// Tokuyoshi & Eto (2024), eq. 6. The retained cap area rescales
+// both the inverse density in throughput and the forward MIS density.
+fn cap_fraction(c:f32,a:f32)->f32{
+    let sin2=max(0.,1.-c*c);
+    let span=1.+sqrt(sin2);
+    let k=(1.-a*a)*span*span/(span*span+a*a*c*c);
+    let length_v=sqrt(c*c+a*a*sin2);
+    return (length_v+k*c)/(length_v+c);
+}
+
 struct SurfaceEvent {direction:vec3f, weight:f32, cosine:f32, crosses:bool}
 
 fn sample_surface(h:Hit,ray:vec3f,n:vec3f,g:vec3f,eta:f32,strength:f32,is_camera:bool)->SurfaceEvent{
@@ -67,7 +102,11 @@ fn sample_surface(h:Hit,ray:vec3f,n:vec3f,g:vec3f,eta:f32,strength:f32,is_camera
     if h.kind>=2u && eta==1.{return SurfaceEvent(ray,1.,-dot(ray,n),true);}
     let a=h.surface.w*h.surface.w;
     var m=n;
-    if a>0.{m=cap_normal(n,-ray,a,vec2f(random(),random()));}
+    var fraction=1.;
+    if a>0.{
+        if h.kind==1u{fraction=cap_fraction(max(0.,dot(n,-ray)),a);}
+        m=cap_normal(n,-ray,a,vec2f(fraction*random(),random()));
+    }
     let c=clamp(-dot(ray,m),0.,1.);
     var wi=reflect(ray,m);
     var crosses=false;
@@ -84,7 +123,7 @@ fn sample_surface(h:Hit,ray:vec3f,n:vec3f,g:vec3f,eta:f32,strength:f32,is_camera
     if cosine<=0. || side*dot(wi,g)<=0.{return SurfaceEvent(wi,0.,c,crosses);}
     // With visible normals and Fresnel branching, D, G1(view), branch
     // probability and the direction Jacobian cancel in f |cos| / pdf.
-    var weight=select(smith(cosine,a),1.,sheet && crosses);
+    var weight=fraction*select(smith(cosine,a),1.,sheet && crosses);
     if crosses && !sheet && is_camera {weight*=eta*eta;}
     return SurfaceEvent(normalize(wi),weight,c,crosses);
 }
@@ -101,7 +140,9 @@ fn reflection_pdf(h:Hit,n:vec3f,v:vec3f,l:vec3f,eta:f32,strength:f32)->f32{
     let slope=cross(n,m);
     let den=dot(slope,slope)+pow(a*dot(n,m),2.);
     let f=fresnel(dot(m,v),eta);
-    let branch=select(reflection_probability(f,strength,h.kind==3u),1.,h.kind==1u);
+    var branch=1.;
+    if h.kind==1u{branch=1./cap_fraction(nv,a);}
+    else{branch=reflection_probability(f,strength,h.kind==3u);}
     return branch*smith(nv,a)*INV_PI*a*a/(4.*nv*den*den);
 }
 

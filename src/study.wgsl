@@ -646,7 +646,7 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
                 p=sample_point;
                 if id!=1u && random()<.5 {outward=-outward;}
             }
-            h.surface=vec4f(layer.under*absorption(coefficient,travel),1.);
+            h.surface=vec4f(layer.under*absorption(coefficient,travel),0.);
             h.kind=0u;
             ray=-outward;
         }
@@ -690,9 +690,11 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
         }
         // Preserve the first HDR texture under sky fill. Repeated bounces
         // between bright planes must not compound values above one.
-        weight*=select(min(h.surface.rgb,vec3f(1.)),h.surface.rgb,diffuse==0.);
+        let colour=select(min(h.surface.rgb,vec3f(1.)),h.surface.rgb,diffuse==0.);
+        let view=-ray;
         if cfg.ao>0. && diffuse==0.{weight*=ambient_shading(origin,outward);}
         ray=normalize(outward+sphere_direction());
+        weight*=diffuse_response(vec4f(colour,h.surface.w),outward,view,ray);
         previous_pdf=max(0.,dot(outward,ray))*INV_PI;
         sky_path_pdf=previous_pdf;
         if diffuse>=cfg.depth{
