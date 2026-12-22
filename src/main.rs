@@ -1,6 +1,9 @@
+mod albedo;
 mod benchmark;
 mod camera;
+mod display;
 mod editor;
+mod emitters;
 mod figures;
 mod history;
 mod light_ui;
@@ -17,6 +20,7 @@ mod renderer;
 mod rig;
 mod scene;
 mod shapes;
+mod transport_check;
 use eframe::egui::{self, Color32, RichText, vec2};
 use renderer::Renderer;
 use scene::{Mannequin, Scene};
@@ -107,6 +111,16 @@ fn main() -> eframe::Result {
                 return Err(
                     "Vulkan ray queries unavailable. Start without --ray-query for compute.".into(),
                 );
+            }
+            if args.iter().any(|a| a == "--transport-check") {
+                if is_benchmark {
+                    for _ in 0..3 {
+                        benchmark::Benchmark::default().measure(&mut r);
+                    }
+                    std::process::exit(0);
+                }
+                transport_check::run(&mut r).map_err(|e| e.to_string())?;
+                std::process::exit(0);
             }
             let bench = is_benchmark.then(benchmark::Benchmark::default);
             let capture = args

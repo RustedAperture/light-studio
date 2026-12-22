@@ -67,7 +67,7 @@ fn photons(@builtin(global_invocation_id) id:vec3u){
         ray=-sunlight();
         let u=normalize(cross(ray,select(vec3f(0,0,1),vec3f(1,0,0),abs(ray.z)>.99)));
         origin=center-20.*ray+radius*sqrt(random())*(u*cos(phi)+cross(ray,u)*sin(phi));
-        power=cfg.sun.rgb*(3.141593*radius*radius);
+        power=cfg.sun.rgb*(3.141593*radius*radius)/dot(-ray,cfg.sun_direction);
     }else{
         let lamp=cfg.lamps[choice-1u];
         origin=sample_lamp(lamp);
@@ -77,14 +77,14 @@ fn photons(@builtin(global_invocation_id) id:vec3u){
         var spread=select(1.-sqrt(max(0.,1.-radius*radius/(dist*dist))),2.,dist<=radius);
         // All contributing rays lie in both cones. Sample the smaller one.
         let beam=1.-select(sqrt(beam_edge(lamp).x),inverseSqrt(1.+lamp.position.w*lamp.position.w),lamp.position.w>0.);
-        if lamp.position.w>=0. && beam<spread{
+        if lamp.axis.w==0. && lamp.position.w>=0. && beam<spread{
             axis=lamp.axis.xyz;
             spread=beam;
         }
         let u=normalize(cross(axis,select(vec3f(0,0,1),vec3f(1,0,0),abs(axis.z)>.99)));
         let c=1.-spread*random();
         ray=normalize(axis*c+sqrt(max(0.,1.-c*c))*(cos(phi)*u+sin(phi)*cross(axis,u)));
-        let forward=dot(ray,lamp.axis.xyz);
+        let forward=emitter_cosine(lamp,ray);
         if lamp.position.w>=0. && forward<=0.{return;}
         var factor=lamp_factor(lamp,choice-1u,origin,ray,forward);
         if lamp.position.w<0. && lamp.power.w>0.{
@@ -107,19 +107,13 @@ fn photons(@builtin(global_invocation_id) id:vec3u){
         power*=absorption(media.current.rgb,h.t);
         let layer=layers(object_id,h);
         h.surface.w=coated_roughness(layer,h.surface.w);
-        let strength=gloss(layer,h.surface.w);
-        if h.kind>=2u{power*=transmission_fraction(layer,h,dot(h.n,ray));}
-        if h.kind==3u{
-            let cosine=abs(dot(h.n,ray));
-            let eta=media.current.w/h.ior;
-            let f=fresnel(cosine,eta);
-            power*=sheet_filter(h,layer,cosine,eta)*(1.-strength*2.*f/(1.+f));
-            origin=p+ray*.0005;
-            continue;
+        let strength=layer.specular;
+        if h.kind>=2u{power*=transmission_fraction(layer,h,dot(face,ray));}
+        if h.kind!=3u{
+            if first && object_id!=target_id{return;}
+            first=false;
         }
-        if first && object_id!=target_id{return;}
-        first=false;
-        if object_id==1u{
+        if object_id==1u && h.kind!=3u{
             let grid=floor_grid(p.xz);
             if any(grid<vec2f(0.)) || any(grid>=vec2f(cfg.grid_width)){return;}
             let xy=vec2u(grid);
@@ -130,21 +124,20 @@ fn photons(@builtin(global_invocation_id) id:vec3u){
             atomicAdd(&flux[j+2u],value.b);
             return;
         }
-        if h.kind!=2u{return;}
-        let entering=dot(h.n,ray)<0.;
-        let outward=select(-h.n,h.n,entering);
-        let n=optical_normal(outward,ray,h.surface.w);
-        let b=boundary(&media,h,object_id,entering);
-        let eta=b.eta;
-        let transmitted=refract(ray,n,eta);
-        if dot(transmitted,outward)>=0.{
-            ray=reflect(ray,n);
-            origin=p+.0005*outward;
-        }else{
-            power*=1.-strength*fresnel(dot(-ray,n),eta);
-            cross_surface(&media,b,object_id,entering);
-            ray=normalize(transmitted);
-            origin=p-.0005*outward;
+        if h.kind<2u{return;}
+        let entering=dot(face,ray)<0.;
+        let geometric=select(-face,face,entering);
+        let outward=shading_normal(h.n,geometric,ray);
+        var b=Boundary(media.current.w/h.ior,AIR,0u);
+        if h.kind==2u{b=boundary(&media,h,object_id,entering);}
+        let event=sample_surface(h,ray,outward,geometric,b.eta,strength,false);
+        if event.weight==0.{return;}
+        power*=event.weight*compensation(h,max(0.,dot(outward,-ray)),b.eta,strength);
+        if event.crosses{
+            if h.kind==3u {power*=sheet_filter(h,layer,event.cosine,b.eta);}
+            else {cross_surface(&media,b,object_id,entering);}
         }
+        ray=event.direction;
+        origin=p+select(.0005,-.0005,event.crosses)*geometric;
     }
 }

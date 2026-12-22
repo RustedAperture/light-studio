@@ -1,5 +1,8 @@
 use glam::{Vec2, Vec3, vec3};
-use std::sync::Arc;
+use std::{f32::consts::PI, sync::Arc};
+
+pub const LUMA: Vec3 = vec3(0.2126, 0.7152, 0.0722);
+const METRES_PER_UNIT: f32 = crate::scene::CM_PER_UNIT as f32 / 100.;
 
 pub const MAX_LAMPS: usize = 8;
 pub const LAMP_FLOATS: usize = 28;
@@ -10,20 +13,55 @@ pub struct Source {
     pub is_enabled: bool,
     pub intensity: f32,
     pub kelvin: f32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "read_colour")]
     pub colour: Option<[f32; 3]>,
     #[serde(default)]
     pub is_temperature: bool,
+    #[serde(default, deserialize_with = "read_colour")]
+    pub gel: Option<[f32; 3]>,
+    #[serde(default)]
+    pub gel_strength: f32,
+}
+
+fn read_colour<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<[f32; 3]>, D::Error> {
+    use serde::{Deserialize, de::Error};
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Input {
+        Linear([f32; 3]),
+        Hex(String),
+    }
+    match Option::<Input>::deserialize(d)? {
+        None => Ok(None),
+        Some(Input::Linear(rgb)) => Ok(Some(rgb)),
+        Some(Input::Hex(text)) => {
+            let hex = text.strip_prefix('#').unwrap_or(&text);
+            if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(D::Error::custom("Expected sRGB #RRGGBB"));
+            }
+            let packed = u32::from_str_radix(hex, 16).map_err(D::Error::custom)?;
+            Ok(Some([16, 8, 0].map(|shift| {
+                let c = ((packed >> shift) & 255u32) as f32 / 255.;
+                if c <= 0.04045 {
+                    c / 12.92
+                } else {
+                    ((c + 0.055) / 1.055).powf(2.4)
+                }
+            })))
+        }
+    }
 }
 
 impl Source {
-    fn new(intensity: f32, kelvin: f32) -> Self {
+    pub(crate) fn new(intensity: f32, kelvin: f32) -> Self {
         Self {
             is_enabled: true,
             intensity,
             kelvin,
             colour: None,
             is_temperature: false,
+            gel: None,
+            gel_strength: 0.,
         }
     }
 
@@ -57,11 +95,16 @@ impl Source {
     }
 
     pub fn emission(self) -> Vec3 {
-        if self.is_enabled {
-            self.tint() * self.intensity
-        } else {
-            Vec3::ZERO
+        if !self.is_enabled {
+            return Vec3::ZERO;
         }
+        let tint = self.tint();
+        let y = tint.dot(LUMA);
+        if y <= 0. {
+            return Vec3::ZERO;
+        }
+        let gel = self.gel.map(Vec3::from_array).unwrap_or(Vec3::ONE);
+        tint / y * self.intensity * Vec3::ONE.lerp(gel, self.gel_strength)
     }
 }
 
@@ -138,6 +181,10 @@ pub struct Lamp {
     pub is_source_visible: bool,
     #[serde(default)]
     pub sharpness: f32,
+    #[serde(default)]
+    pub is_two_sided: bool,
+    #[serde(default)]
+    pub is_luminance: bool,
     pub source: Source,
     #[serde(default)]
     pub radius: f32,
@@ -174,6 +221,26 @@ impl LampOrbit {
     }
 }
 
+// Integral of the shader edge profile over a uniform emitter. For an
+// annulus the radial area term cancels by symmetry about the band centre.
+fn profile_mean(falloff: f32, ring: bool) -> f32 {
+    if falloff == 0. {
+        return 1.;
+    }
+    let profile = |p: f32| (1. - falloff + falloff * p) * (-9. * falloff.powi(4) * (1. - p)).exp();
+    let edge = |i: usize| 1. - ((i as f32 + 0.5) / 32.).powi(2);
+    (0..32)
+        .map(|i| {
+            if ring {
+                profile(edge(i))
+            } else {
+                (0..32).map(|j| profile(edge(i) * edge(j))).sum::<f32>() / 32.
+            }
+        })
+        .sum::<f32>()
+        / 32.
+}
+
 impl Lamp {
     pub fn orbit(&self) -> LampOrbit {
         let offset = self.position - self.target;
@@ -189,7 +256,9 @@ impl Lamp {
             follow: None,
             is_source_visible: true,
             sharpness: 0.,
-            source: Source::new(1., 4300.),
+            is_two_sided: false,
+            is_luminance: false,
+            source: Source::new(15., 4300.),
             radius: 0.095,
             position: vec3(0.70525, 1.959, 1.5),
             target: Vec3::Y,
@@ -202,6 +271,7 @@ impl Lamp {
 
     pub fn point() -> Self {
         Self {
+            source: Source::new(190., 4300.),
             emitter: Emitter::Point,
             position: vec3(0.9, 1.35, 0.75),
             ..Self::spot()
@@ -213,7 +283,9 @@ impl Lamp {
             follow: None,
             is_source_visible: true,
             sharpness: 0.,
-            source: Source::new(1., 5600.),
+            is_two_sided: false,
+            is_luminance: false,
+            source: Source::new(48., 5600.),
             radius: 0.,
             position: vec3(-1.2, 2., 1.),
             target: Vec3::Y,
@@ -272,7 +344,34 @@ impl Lamp {
         };
         let mut data = [0.; LAMP_FLOATS];
         data[0..4].copy_from_slice(&self.position.extend(spread).to_array());
-        data[4..7].copy_from_slice(&(6. * self.source.emission()).to_array());
+        // The shader divides by squared distance in mesh units. Convert cd once here.
+        let unit_area = METRES_PER_UNIT.powi(2);
+        let conversion = match self.emitter {
+            Emitter::Point => 1. / (4. * PI * unit_area),
+            Emitter::Spot { .. } => 1. / unit_area,
+            Emitter::Area {
+                is_ring,
+                ring_width,
+                falloff,
+                ..
+            } => {
+                let fraction = if is_ring {
+                    PI * 0.25 * (1. - (1. - ring_width).powi(2))
+                } else {
+                    1.
+                };
+                if self.is_luminance {
+                    right.cross(up).length() * fraction
+                } else {
+                    1. / (PI
+                        * unit_area
+                        * profile_mean(falloff, is_ring)
+                        * if self.is_two_sided { 2. } else { 1. })
+                }
+            }
+        };
+        data[4..7].copy_from_slice(&(conversion * self.source.emission()).to_array());
+        data[11] = f32::from(self.is_two_sided && matches!(self.emitter, Emitter::Area { .. }));
         data[7] = self.radius;
         data[24] = self.sharpness;
         if let Emitter::Area {
@@ -284,7 +383,7 @@ impl Lamp {
         {
             data[25] = falloff;
             if is_ring {
-                data[26] = 1. - ring_width;
+                data[26] = (1. - ring_width).max(1e-7);
             }
         }
         data[27] = f32::from(self.is_source_visible);
@@ -313,6 +412,12 @@ pub struct Lighting {
     pub sun: Source,
     pub sky: Source,
     #[serde(default)]
+    pub sky_stops: f32,
+    #[serde(default)]
+    pub is_backdrop_hidden: bool,
+    #[serde(default)]
+    pub is_sky_normalized: bool,
+    #[serde(default)]
     pub environment: crate::picture::Environment,
     pub azimuth: f32,
     pub elevation: f32,
@@ -329,7 +434,10 @@ impl Default for Lighting {
         Self {
             ao_intensity: 0.,
             backdrop_scale: default_backdrop_scale(),
-            sun: Source::new(0.55, 5900.),
+            sun: Source::new(1.7, 5900.),
+            sky_stops: 0.,
+            is_backdrop_hidden: false,
+            is_sky_normalized: false,
             sky: Source::new(0.22, 6500.),
             environment: crate::picture::Environment {
                 sky: crate::picture::Sky::Desert,
@@ -338,7 +446,7 @@ impl Default for Lighting {
             },
             azimuth: -60.,
             elevation: 46.,
-            softness: 1.2,
+            softness: 0.53,
             lamps: vec![Lamp::spot()],
         }
     }
@@ -487,14 +595,69 @@ mod tests {
     }
 
     #[test]
+    fn hex_decodes_once() {
+        let mut data = serde_json::to_value(Lamp::spot().source).unwrap();
+        data["gel"] = "#0080ff".into();
+        let source: Source = serde_json::from_value(data).unwrap();
+        let linear = source.gel.unwrap();
+        assert!((linear[1] - 0.21586).abs() < 1e-5);
+        let decoded: Source =
+            serde_json::from_value(serde_json::to_value(source).unwrap()).unwrap();
+        assert_eq!(linear, decoded.gel.unwrap());
+    }
+
+    #[test]
+    fn panel_area_and_sides() {
+        let mut lamp = Lamp::area();
+        for (two_sided, luminance) in [(false, false), (true, false), (false, true)] {
+            lamp.is_two_sided = two_sided;
+            lamp.is_luminance = luminance;
+            for width in [1., 2.] {
+                if let Emitter::Area { size, .. } = &mut lamp.emitter {
+                    *size = Vec2::new(width, 1.);
+                }
+                let value = Vec3::from_slice(&lamp.record()[4..7]).dot(LUMA) / width;
+                let expected = if luminance {
+                    lamp.source.intensity
+                } else {
+                    lamp.source.intensity
+                        / (PI * width * METRES_PER_UNIT.powi(2) * if two_sided { 2. } else { 1. })
+                };
+                assert!((value - expected).abs() < 1e-5);
+            }
+        }
+    }
+
+    #[test]
+    fn gel_attenuates_after_luminance_normalization() {
+        let mut s = Source::new(100., 3000.);
+        s.colour = Some([1.; 3]);
+        s.gel = Some([0.5, 1., 1.]);
+        s.gel_strength = 0.5;
+        assert_eq!(s.emission(), vec3(75., 100., 100.));
+        s.gel_strength = 0.;
+        for is_temperature in [true, false, true, false] {
+            s.is_temperature = is_temperature;
+            assert!((s.emission().dot(LUMA) - 100.).abs() < 1e-4);
+        }
+        s.colour = Some([0.; 3]);
+        assert_eq!(s.emission(), Vec3::ZERO);
+    }
+
+    #[test]
     fn point_emission_is_isotropic_even_at_zero_radius() {
         let mut light = Lamp::point();
+        light.source.intensity = 400. * std::f32::consts::PI;
         for radius in [0., 0.15] {
             light.radius = radius;
             let data = light.record();
             assert!(data[3] < 0.);
             assert_eq!(data[7], radius);
-            assert_eq!(&data[4..7], &(6. * light.source.emission()).to_array());
+            let intensity = Vec3::from_slice(&data[4..7]).dot(vec3(0.2126, 0.7152, 0.0722));
+            for (cm, lux) in [(100., 100.), (200., 25.)] {
+                let d = cm / (190. / 2.12);
+                assert!((intensity / (d * d) - lux).abs() < 0.0001);
+            }
             light.target += Vec3::X;
             assert_eq!(light.record(), data);
         }
@@ -515,7 +678,11 @@ mod tests {
                 stencil: None,
             };
             let record = lamp.record();
-            assert_eq!(&record[4..7], &[0.6, 2.4, 4.8]);
+            let emitted = Vec3::from_slice(&record[4..7]);
+            assert!(
+                (emitted.dot(LUMA) * METRES_PER_UNIT.powi(2) - lamp.source.intensity).abs() < 1e-5
+            );
+            assert_eq!(emitted.z, 8. * emitted.x);
             assert_eq!(record[7], lamp.radius);
             assert!((record[3] - (spread.to_radians() * 0.5).tan()).abs() < 1e-5);
         }

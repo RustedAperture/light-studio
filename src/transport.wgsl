@@ -1,0 +1,147 @@
+fn fresnel(cosine:f32,eta:f32)->f32{
+    if eta==1.{return 0.;}
+    let c=clamp(cosine,0.,1.);
+    let sin2=eta*eta*(1.-c*c);
+    if sin2>=1.{return 1.;}
+    let ct=sqrt(1.-sin2);
+    let rs=(eta*c-ct)/(eta*c+ct);
+    let rp=(c-eta*ct)/(c+eta*ct);
+    return .5*(rs*rs+rp*rp);
+}
+
+fn reflectance(tint:vec3f,cosine:f32)->vec3f{
+    let base=mix(vec3f(.12),vec3f(1.),min(tint,vec3f(1.)));
+    return mix(base,vec3f(1.),pow(1.-clamp(cosine,0.,1.),5.));
+}
+
+const INV_PI=0.31830988618;
+fn response(surface:vec4f,n:vec3f,v:vec3f,l:vec3f,kind:u32,eta:f32,strength:f32)->vec3f{
+    let rough=surface.w;
+    if kind==0u{return surface.rgb*INV_PI;}
+    let alpha=rough*rough;
+    let nh=clamp(dot(n,normalize(v+l)),0.,1.);
+    let slope=cross(n,normalize(v+l));
+    let den=dot(slope,slope)+nh*nh*alpha*alpha;
+    let nv=max(0.,dot(n,v));
+    let nl=max(0.,dot(n,l));
+    if nv<=0. || nl<=0. || alpha==0.{return vec3f(0);}
+    let g=smith(nv,alpha)*smith(nl,alpha)/(4.*nv*nl);
+    let spec=INV_PI*alpha*alpha*g/(den*den);
+    if kind==1u{return reflectance(surface.rgb,dot(normalize(v+l),v))*spec;}
+    let f=fresnel(dot(normalize(v+l),v),eta);
+    return vec3f(select(f,2.*f/(1.+f),kind==3u)*spec*strength);
+}
+
+fn shading_normal(n:vec3f,g:vec3f,ray:vec3f)->vec3f{
+    let oriented=select(n,-n,dot(g,n)<0.);
+    return select(oriented,g,dot(oriented,ray)>=0.);
+}
+
+fn smith(c:f32,a:f32)->f32{
+    return 2.*c/(c+sqrt(a*a+(1.-a*a)*c*c));
+}
+
+// Dupuy & Benyoub (2023), spherical cap in stretched tangent space.
+fn cap_normal(n:vec3f,v:vec3f,a:f32,u:vec2f)->vec3f{
+    if a==0.{return n;}
+    let t=normalize(cross(n,select(vec3f(0,0,1),vec3f(1,0,0),abs(n.z)>.99)));
+    let basis=mat3x3f(t,cross(n,t),n);
+    let scale=vec3f(a,a,1.);
+    let view=normalize(scale*(v*basis));
+    let z=1.-u.x*(1.+view.z);
+    let phi=6.283185307*u.y;
+    let cap=vec3f(sqrt(max(0.,1.-z*z))*vec2f(cos(phi),sin(phi)),z);
+    return basis*normalize(scale*(cap+view));
+}
+
+struct SurfaceEvent {direction:vec3f, weight:f32, cosine:f32, crosses:bool}
+
+fn sample_surface(h:Hit,ray:vec3f,n:vec3f,g:vec3f,eta:f32,strength:f32,is_camera:bool)->SurfaceEvent{
+    let sheet=h.kind==3u;
+    if h.kind>=2u && eta==1.{return SurfaceEvent(ray,1.,-dot(ray,n),true);}
+    let a=h.surface.w*h.surface.w;
+    var m=n;
+    if a>0.{m=cap_normal(n,-ray,a,vec2f(random(),random()));}
+    let c=clamp(-dot(ray,m),0.,1.);
+    var wi=reflect(ray,m);
+    var crosses=false;
+    if h.kind>=2u{
+        let f=fresnel(c,eta);
+        let probability=strength*select(f,2.*f/(1.+f),sheet);
+        if f<1. && random()>=probability{
+            wi=select(refract(ray,m,eta),ray,sheet);
+            crosses=true;
+        }
+    }
+    let side=select(1.,-1.,crosses);
+    let cosine=side*dot(wi,n);
+    if cosine<=0. || side*dot(wi,g)<=0.{return SurfaceEvent(wi,0.,c,crosses);}
+    // With visible normals and Fresnel branching, D, G1(view), branch
+    // probability and the direction Jacobian cancel in f |cos| / pdf.
+    var weight=select(smith(cosine,a),1.,sheet && crosses);
+    if crosses && !sheet && is_camera {weight*=eta*eta;}
+    return SurfaceEvent(normalize(wi),weight,c,crosses);
+}
+
+// Density in solid angle, conditional on the selected material lobe.
+fn reflection_pdf(h:Hit,n:vec3f,v:vec3f,l:vec3f,eta:f32,strength:f32)->f32{
+    let nl=dot(n,l);
+    let nv=dot(n,v);
+    if nl<=0. || nv<=0.{return 0.;}
+    if h.kind==0u{return nl*INV_PI;}
+    let a=h.surface.w*h.surface.w;
+    if a==0.{return 0.;}
+    let m=normalize(v+l);
+    let slope=cross(n,m);
+    let den=dot(slope,slope)+pow(a*dot(n,m),2.);
+    let f=fresnel(dot(m,v),eta);
+    let branch=select(strength*select(f,2.*f/(1.+f),h.kind==3u),1.,h.kind==1u);
+    return branch*smith(nv,a)*INV_PI*a*a/(4.*nv*den*den);
+}
+
+fn mis(pdf:f32,other:f32)->f32{
+    if other<=0.{return 1.;}
+    let ratio=other/max(pdf,1e-20);
+    return 1./(1.+ratio*ratio);
+}
+
+@group(0) @binding(11) var albedo:texture_3d<f32>;
+@group(0) @binding(12) var linear_sampler:sampler;
+
+// Turquin (2019) sections 3.1–3.2. Transmission and reflection share
+// one escape fraction. Thin sheets still use the virtual slab model.
+fn compensation(h:Hit,cosine:f32,eta:f32,strength:f32)->vec3f{
+    if h.kind==0u || h.kind==3u || h.surface.w==0. || (h.kind==2u && eta==1.){return vec3f(1.);}
+    var z=0.;
+    if h.kind==2u{
+        let ior=max(eta,1./eta);
+        z=31.+sign(eta-1.)*sqrt(288.*(ior-1.));
+    }
+    let uvw=(vec3f(64.*cosine,32.*h.surface.w,z)+.5)/vec3f(65,33,62);
+    let e=textureSampleLevel(albedo,linear_sampler,uvw,0.).xy;
+    let escape=clamp(mix(e.y,e.x,strength),.001,1.);
+    var colour=vec3f(1.);
+    if h.kind==1u{colour=reflectance(h.surface.rgb,1.);}
+    return 1.+colour*(1./escape-1.);
+}
+
+// Walter et al. (2007), equations 16 and 17. The refraction half vector
+// uses both indices. The direction Jacobian is |l.m| / (eta v.m + l.m)^2.
+fn transmission_pdf(h:Hit,n:vec3f,v:vec3f,l:vec3f,eta:f32,strength:f32)->f32{
+    let nv=dot(n,v);
+    if h.kind!=2u || h.surface.w==0. || eta==1. || nv<=0. || dot(n,l)>=0.{return 0.;}
+    let sum=eta*v+l;
+    let length2=dot(sum,sum);
+    if length2<=1e-16{return 0.;}
+    let m=select(sum,-sum,dot(sum,n)<0.)*inverseSqrt(length2);
+    let vm=dot(v,m);
+    let lm=dot(l,m);
+    if vm<=0. || lm>=0.{return 0.;}
+    let f=fresnel(vm,eta);
+    if f>=1.{return 0.;}
+    let a=h.surface.w*h.surface.w;
+    let slope=cross(n,m);
+    let den=dot(slope,slope)+pow(a*dot(n,m),2.);
+    let visible=smith(nv,a)*vm/nv*INV_PI*a*a/(den*den);
+    return (1.-strength*f)*visible*(-lm)/length2;
+}

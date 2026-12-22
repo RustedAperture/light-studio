@@ -127,7 +127,7 @@ impl Picture {
             pixels: image.into_rgba8().into_raw().into(),
         })
     }
-    fn panorama(name: String, image: DynamicImage) -> Result<Self, String> {
+    pub(crate) fn panorama(name: String, image: DynamicImage) -> Result<Self, String> {
         if image.width() != image.height() * 2 {
             return Err("Use an equirectangular panorama twice as wide as it is tall.".into());
         }
@@ -144,16 +144,9 @@ impl Picture {
         if image.as_raw().iter().any(|x| !x.is_finite()) {
             return Err("Non-finite HDR colour.".into());
         }
-        // Normalise exposure across HDR files, preserving radiance ratios in RGBE.
-        let mean = if is_sky {
-            image.as_raw().iter().map(|v| v.max(0.) as f64).sum::<f64>()
-                / image.as_raw().len() as f64
-        } else {
-            1.
-        };
         let mut pixels = Vec::with_capacity((width * height * 4) as usize);
         for p in image.pixels() {
-            let c = p.0.map(|v| (v.max(0.) as f64 / mean.max(1e-12)) as f32);
+            let c = p.0.map(|v| v.max(0.));
             let peak = c[0].max(c[1]).max(c[2]);
             let exp = (peak.log2().floor() as i32).clamp(-32, 24);
             let scale = 128. * 2f32.powi(-exp);
@@ -172,6 +165,33 @@ impl Picture {
         (1..=2048).contains(&self.width)
             && (1..=2048).contains(&self.height)
             && self.pixels.len() == (self.width * self.height * 4) as usize
+    }
+    pub fn append_sky_cdf(&self, words: &mut Vec<u32>) -> f32 {
+        let mut bins = vec![0.; 128 * 64];
+        let mut total = 0.;
+        let mut weights = 0.;
+        for (y, row) in self
+            .pixels
+            .chunks_exact(self.width as usize * 4)
+            .enumerate()
+        {
+            let w = ((y as f64 + 0.5) * std::f64::consts::PI / self.height as f64).sin();
+            for (x, px) in row.chunks_exact(4).enumerate() {
+                let rgb = glam::vec3(px[0] as f32, px[1] as f32, px[2] as f32);
+                let power =
+                    w * rgb.dot(crate::lighting::LUMA) as f64 * 2f64.powi(px[3] as i32 - 135);
+                total += power;
+                bins[(2 * y + 1) * 32 / self.height as usize * 128
+                    + (2 * x + 1) * 64 / self.width as usize] += power;
+                weights += w;
+            }
+        }
+        let mut cumulative = 0.;
+        words.extend(bins.into_iter().map(|p| {
+            cumulative += p;
+            ((cumulative / total.max(1e-30)) as f32).to_bits()
+        }));
+        (total / weights) as f32
     }
     pub fn bytes(&self) -> usize {
         self.pixels.len()
@@ -215,6 +235,7 @@ mod tests {
             assert_eq!(&words[..2], &[8, 4]);
             let value =
                 |i: usize| (words[i] & 255) as f32 * 2f32.powi((words[i] >> 24) as i32 - 135);
+            assert_eq!(value(2), 16.);
             assert!((value(2) / value(3) - 16.).abs() < 0.2);
             image::Rgb32FImage::from_pixel(8, 8, image::Rgb([4., 2., 0.5]))
                 .save(&file)

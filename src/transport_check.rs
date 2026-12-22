@@ -1,0 +1,539 @@
+mod reference;
+use crate::{
+    lighting::Lamp,
+    material::Material,
+    picture::{Picture, Sky},
+    renderer::Renderer,
+    scene::Scene,
+    shapes::{Kind, Shape},
+};
+use glam::{Vec3, vec3};
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+fn render(r: &mut Renderer, s: &Scene, shapes: &[Shape], size: [u32; 2]) -> Result<Vec<[f32; 4]>> {
+    for _ in 0..s.samples {
+        r.render(s, shapes, size, false);
+    }
+    let pixels = r.read_linear()?;
+    if pixels.len() != size[0] as usize * size[1] as usize {
+        return Err("Unexpected history dimensions".into());
+    }
+    for (i, v) in pixels.iter().enumerate() {
+        if v[3] != s.samples as f32 || !v.iter().all(|x| x.is_finite()) {
+            return Err(format!("invalid history at pixel {i}: {v:?}").into());
+        }
+    }
+    Ok(pixels)
+}
+pub fn run(r: &mut Renderer) -> Result<()> {
+    println!("{:?}", r.gpu.adapter.get_info());
+    let backend = if r.is_hardware_enabled() {
+        "ray-query"
+    } else {
+        "compute"
+    };
+    let dir = std::path::Path::new("references").join(backend);
+    std::fs::create_dir_all(&dir)?;
+    let mut s = Scene {
+        samples: 4,
+        is_floor_finite: true,
+        floor_size: glam::Vec2::splat(0.1),
+        is_figure_visible: false,
+        ..Default::default()
+    };
+    s.lighting.environment.sky = Sky::Imported;
+    s.lighting.environment.image = Some(Picture::panorama(
+        "white".into(),
+        image::DynamicImage::ImageRgb32F(image::Rgb32FImage::from_pixel(2, 1, image::Rgb([1.; 3]))),
+    )?);
+    s.lighting.sky.colour = Some([0.125, 0.25, 1.]);
+    s.lighting.sky.intensity = 2. * vec3(0.125, 0.25, 1.).dot(crate::lighting::LUMA);
+    s.lighting.lamps.clear();
+    for px in render(r, &s, &[], [8, 8])? {
+        if px
+            .iter()
+            .zip([0.25, 0.5, 2., 4.])
+            .any(|(x, y)| (x - y).abs() > 1e-5)
+        {
+            return Err(format!("linear sky: {px:?}").into());
+        }
+    }
+    check_interfaces(r, s.clone())?;
+    s.lighting.sky_stops = 1.;
+    if render(r, &s, &[], [8, 8])?
+        .iter()
+        .any(|px| (px[2] - 4.).abs() > 1e-5)
+    {
+        return Err("Sky stop mismatch".into());
+    }
+    s.lighting.is_backdrop_hidden = true;
+    if render(r, &s, &[], [8, 8])?.iter().any(|px| px[2] != 0.) {
+        return Err("Backdrop still visible".into());
+    }
+    s.display.is_auto = true;
+    r.render(&s, &[], [8, 8], false);
+    let black = r.export()?;
+    if image::open(&black)?
+        .to_rgb8()
+        .as_raw()
+        .iter()
+        .any(|v| *v > 0)
+    {
+        return Err("Auto exposure black mismatch".into());
+    }
+    std::fs::remove_file(black)?;
+    println!("{backend}: linear HDR, sky stops, hidden backdrop and black auto exposure verified");
+    check_transport(r)?;
+    photometry(r)?;
+    let mut s = Scene {
+        samples: 128,
+        is_figure_visible: false,
+        depth: 1,
+        ..Default::default()
+    };
+    s.camera = s.camera.relative_to(vec3(0., 0.36, -0.38), 1.);
+    s.lighting.sun.is_enabled = false;
+    s.lighting.sky.intensity = 0.055;
+    s.lighting.lamps = vec![Lamp::point()];
+    let lamp = &mut s.lighting.lamps[0];
+    lamp.position = vec3(-1.2, 2.65, 3.45);
+    lamp.radius = 0.;
+    lamp.source.intensity = 280.;
+    let mut objects: Vec<_> = [0.24, 0.42, 0.68]
+        .into_iter()
+        .enumerate()
+        .map(|(i, roughness)| {
+            let mut obj = Shape::new(Kind::Sphere, i);
+            obj.size = Vec3::splat(1.04);
+            obj.center = vec3((i as f32 - 1.) * 1.18, 0.52, 1.76);
+            obj.material = Material {
+                roughness,
+                ..Material::new([0.15, 0.042, 0.018])
+            };
+            obj
+        })
+        .collect();
+    for name in ["bodykun", "point", "spot", "gel", "glass", "mirror"] {
+        if name == "spot" {
+            let mut spot = Lamp::spot();
+            spot.target = objects[1].center;
+            spot.position = vec3(0., 2.7, 3.8);
+            spot.radius = 0.;
+            s.lighting.lamps = vec![spot];
+        }
+        if name == "gel" {
+            let source = &mut s.lighting.lamps[0].source;
+            source.gel = Some([0.08, 0.65, 1.]);
+            source.gel_strength = 0.95;
+        }
+        if name == "glass" {
+            s.lighting = Default::default();
+            for obj in &mut objects {
+                obj.material = Material {
+                    translucency: 1.,
+                    roughness: obj.material.roughness,
+                    ..Material::new([1.; 3])
+                };
+            }
+            objects[0].material.roughness = 0.;
+            objects[2].kind = Kind::Block;
+            objects[2].size.z = 0.38;
+            s.caustic_size = 4;
+        }
+        if name == "mirror" {
+            objects[2].kind = Kind::Sphere;
+            objects[2].size.z = 1.04;
+            for (obj, roughness) in objects.iter_mut().zip([0., 0.42, 1.]) {
+                obj.material = Material {
+                    reflectivity: 1.,
+                    roughness,
+                    ..Material::new([1.; 3])
+                };
+            }
+        }
+        if matches!(name, "point" | "spot") {
+            let mut isolated = s.clone();
+            isolated.samples = 4;
+            isolated.depth = 0;
+            isolated.lighting.sky.is_enabled = false;
+            let mut mirror = objects[1].clone();
+            mirror.material = Material {
+                reflectivity: 1.,
+                roughness: 1.,
+                ..Material::new([1.; 3])
+            };
+            let pixels = render(r, &isolated, &[mirror], [112, 64])?;
+            if pixels[32 * 112 + 56][0] <= 0. {
+                return Err(format!("Missing {name} reflection at maximum roughness").into());
+            }
+        }
+        let pixels = if name == "bodykun" {
+            let mut study = s.clone();
+            study.is_figure_visible = true;
+            study.camera = crate::camera::Camera::default().relative_to(vec3(0., -0.51, 3.26), 1.);
+            study.lighting.lamps[0].position = vec3(-1.4, 2.8, 2.25);
+            let mut figure = crate::scene::Mannequin::new("BodyKun");
+            figure.pose_mut().material = Material {
+                roughness: 0.36,
+                ..Material::new([0.032, 0.084, 0.14])
+            };
+            study.figures = vec![figure];
+            render(r, &study, &[], [672, 384])?
+        } else {
+            render(r, &s, &objects, [672, 384])?
+        };
+        std::fs::write(
+            dir.join(format!("{name}.rgba32f")),
+            bytemuck::cast_slice(&pixels),
+        )?;
+        std::fs::rename(r.export()?, dir.join(format!("{name}.png")))?;
+        if name == "gel" {
+            s.display.is_clipping_visible = true;
+            r.render(&s, &objects, [672, 384], false);
+            let clean = r.export()?;
+            if std::fs::read(&clean)? != std::fs::read(dir.join("gel.png"))? {
+                return Err("Clipping overlay leaked into PNG".into());
+            }
+            std::fs::remove_file(clean)?;
+            for (output, stops, is_auto) in [("plus-one", 1., false), ("auto", 0., true)] {
+                s.display.stops = stops;
+                s.display.is_auto = is_auto;
+                r.render(&s, &objects, [672, 384], false);
+                if r.samples != s.samples || r.read_linear()? != pixels {
+                    return Err("Display changed transport".into());
+                }
+                std::fs::rename(r.export()?, dir.join(format!("{output}.png")))?;
+            }
+            s.display = Default::default();
+        }
+        println!("saved {name}");
+    }
+    s.lighting.lamps.clear();
+    s.lighting.sun.is_enabled = false;
+    s.lighting.sky.intensity = 0.025;
+    let mut panel = Shape::new(Kind::Plane, 0);
+    panel.center = vec3(0., 1.46, 1.54);
+    panel.size = vec3(2., 0.18, 0.);
+    panel.material = Material {
+        luminance: 20.,
+        emission_colour: [1., 0.28, 0.05],
+        is_two_sided: true,
+        ..Material::new([0.; 3])
+    };
+    objects.push(panel);
+    let glow = render(r, &s, &objects, [672, 384])?;
+    if !glow.iter().any(|p| p[0] > 20.) {
+        return Err("Emitting surface missing".into());
+    }
+    std::fs::rename(r.export()?, dir.join("glow.png"))?;
+    println!("verified emissive panel");
+    let mut study = Scene {
+        samples: 64,
+        figures: vec![crate::scene::Mannequin::new("BodyKun")],
+        ..Default::default()
+    };
+    study.lighting.lamps.clear();
+    study.lighting.sky.intensity = 0.02;
+    study.lighting.sun.is_enabled = false;
+    study.figures[0].pose_mut().material = Material {
+        luminance: 1.8,
+        emission_colour: [0.03, 0.4, 1.],
+        ..Material::new([0.1; 3])
+    };
+    for angle in [0., 55.] {
+        study.figures[0].pose_mut().angles[3].z = 90. - angle;
+        let pixels = render(r, &study, &[], [448, 448])?;
+        if !pixels.iter().any(|p| p[2] > 1.) {
+            return Err("Missing mesh emission".into());
+        }
+        std::fs::rename(r.export()?, dir.join(format!("mesh-{angle}.png")))?;
+    }
+    println!("verified posed mesh emission");
+    study.figures[0].pose_mut().material = Material {
+        translucency: 1.,
+        roughness: 0.42,
+        tint_strength: 0.,
+        ..Material::new([1.; 3])
+    };
+    study.lighting = Default::default();
+    study.caustic_size = 4;
+    study.samples = 128;
+    let frosted = render(r, &study, &[], [448, 448])?;
+    std::fs::write(
+        dir.join("frosted-bodykun.rgba32f"),
+        bytemuck::cast_slice(&frosted),
+    )?;
+    std::fs::rename(r.export()?, dir.join("frosted-bodykun.png"))?;
+    println!("verified frosted mesh");
+    measure_noise(r, &mut study, &dir)?;
+    Ok(())
+}
+
+fn check_transport(r: &Renderer) -> Result<()> {
+    const LANES: usize = 4096;
+    let values = r.probe(&[[0.; 4]], 64)?;
+    for (pixel, expected) in values[1..3].iter().zip([
+        [
+            0.25 / std::f32::consts::PI,
+            0.5 / std::f32::consts::PI,
+            0.75 / std::f32::consts::PI,
+            1.,
+        ],
+        [
+            0.04,
+            0.96 / 1.04,
+            0.25 / std::f32::consts::PI,
+            (-1_f32).exp(),
+        ],
+    ]) {
+        if !pixel
+            .iter()
+            .zip(expected)
+            .all(|(x, y)| (x - y).abs() <= 1e-5)
+        {
+            return Err(format!("Analytic probe expected {expected:?}, got {pixel:?}").into());
+        }
+    }
+    let mut fixtures = Vec::new();
+    for rough in [0., 0.1, 0.42, 0.75, 1.] {
+        for (eta, angles) in [
+            (0., &[0., 45., 80.][..]),
+            (2. / 3., &[0., 45., 80.]),
+            (1.5, &[0., 41.7, 41.9, 45., 80.]),
+            (1., &[45.]),
+        ] {
+            for &angle in angles {
+                let mut coarse = reference::integrate(rough, angle, eta, 512);
+                let mut fine = reference::integrate(rough, angle, eta, 1024);
+                for resolution in [2048, 4096] {
+                    if (0..4).all(|i| (fine[i] - coarse[i]).abs() < 0.001) {
+                        break;
+                    }
+                    coarse = fine;
+                    fine = reference::integrate(rough, angle, eta, resolution);
+                }
+                fixtures.push((rough, angle, eta, coarse, fine));
+            }
+        }
+    }
+    let count = fixtures.len();
+    for samples in [16., 64.] {
+        let cases: Vec<_> = fixtures
+            .iter()
+            .map(|&(rough, angle, eta, _, _)| {
+                [rough as f32, angle.to_radians() as f32, eta as f32, samples]
+            })
+            .collect();
+        let data = r.probe(&cases, LANES as u32)?;
+        let mut retry = Vec::new();
+        let (flux, checks) = data[cases.len()..].split_at(cases.len() * LANES);
+        for ((case, rows), checks) in fixtures
+            .into_iter()
+            .zip(flux.chunks_exact(LANES))
+            .zip(checks.chunks_exact(LANES))
+        {
+            let (rough, angle, eta, coarse, fine) = case;
+            if checks.iter().any(|row| row[0] != 0. || !row[1].is_finite())
+                || !rows.iter().flatten().all(|x| x.is_finite())
+            {
+                return Err(format!("Invalid camera or photon event {case:?}").into());
+            }
+            let compensated = checks[0][1] as f64 * (fine[0] + fine[1]);
+            let mut ok = (compensated - 1.).abs() < 0.005;
+            if !ok {
+                println!(
+                    "Compensation mismatch angle={angle} rough={rough} eta={eta} total={compensated}"
+                );
+            }
+            let mut loss = 0.;
+            for k in 0..5 {
+                let batches: Vec<_> = rows
+                    .chunks_exact(LANES / 16)
+                    .map(|b| {
+                        b.iter()
+                            .map(|row| {
+                                if k == 4 {
+                                    (row[0] + row[1]) as f64
+                                } else {
+                                    row[k] as f64
+                                }
+                            })
+                            .sum::<f64>()
+                            / b.len() as f64
+                    })
+                    .collect();
+                let mean = batches.iter().sum::<f64>() / 16.;
+                let se =
+                    (batches.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (16. * 15.)).sqrt();
+                let channel = |v: [f64; 4]| if k == 4 { v[0] + v[1] } else { v[k] };
+                let target = channel(fine);
+                let error = (target - channel(coarse)).abs();
+                let limit = error + 4. * se + 0.0001;
+                if (mean - target).abs() > limit
+                    || se > 0.005
+                    || error > 0.001
+                    || (k == 4 && mean > 1. + limit)
+                {
+                    println!(
+                        "retry rough={rough} angle={angle} eta={eta} channel={k} measured={mean} target={target} se={se} quadrature={error}"
+                    );
+                    ok = false;
+                }
+                if k == 4 {
+                    loss = 1. - mean;
+                }
+            }
+            if !ok {
+                retry.push(case);
+            } else if angle == 0. {
+                println!(
+                    "rough={rough} eta={eta} single scatter loss={loss:.5} compensated={compensated:.5}"
+                );
+            }
+        }
+        if retry.is_empty() {
+            println!("{count} transport probes verified");
+            return Ok(());
+        }
+        fixtures = retry;
+    }
+    Err(format!("{} unresolved transport probes", fixtures.len()).into())
+}
+
+fn photometry(r: &mut Renderer) -> Result<()> {
+    use std::f32::consts::PI;
+    let mut s = Scene {
+        samples: 32,
+        depth: 0,
+        is_floor_finite: true,
+        floor_size: glam::Vec2::splat(0.1),
+        ..Default::default()
+    };
+    s.lighting.sky.is_enabled = false;
+    s.lighting.sun.is_enabled = false;
+    let mut wall = Shape::new(Kind::Plane, 0);
+    wall.center = vec3(0., 1.14, 0.);
+    wall.size = vec3(4., 4., 0.);
+    wall.material = Material {
+        specular: 0.,
+        ..Material::new([1.; 3])
+    };
+    let measure = |renderer: &mut Renderer, scene: &Scene, shapes: &[Shape]| -> Result<f32> {
+        let pixels = render(renderer, scene, shapes, [128, 128])?;
+        let mut total = 0.;
+        for y in 62..66 {
+            for x in 62..66 {
+                total += Vec3::from_slice(&pixels[128 * y + x]).dot(crate::lighting::LUMA);
+            }
+        }
+        Ok(total * PI / 16.)
+    };
+    let mut point = Lamp::point();
+    point.source.intensity = 400. * PI;
+    point.radius = 0.;
+    for (cm, lux) in [(100., 100.), (200., 25.)] {
+        point.position = wall.center + Vec3::Z * (cm / crate::scene::CM_PER_UNIT as f32);
+        s.lighting.lamps = vec![point.clone()];
+        let actual = measure(r, &s, std::slice::from_ref(&wall))?;
+        println!("Point at {cm} cm: {actual} lux");
+        if (actual / lux - 1.).abs() > 0.004 {
+            return Err("Incorrect point falloff".into());
+        }
+    }
+    let mut lamp = Lamp::area();
+    lamp.is_luminance = true;
+    lamp.source.intensity = 10.;
+    lamp.source.colour = Some([1.; 3]);
+    lamp.position = wall.center + vec3(0.9, 0., 1.);
+    lamp.target = lamp.position - Vec3::Z;
+    if let crate::lighting::Emitter::Area { size, .. } = &mut lamp.emitter {
+        *size = glam::Vec2::splat(0.5);
+    }
+    let mut panel = Shape::new(Kind::Plane, 1);
+    panel.center = lamp.position;
+    panel.size = vec3(0.5, 0.5, 0.);
+    panel.rotation.y = 180.;
+    panel.material.luminance = lamp.source.intensity;
+    s.lighting.lamps = vec![lamp];
+    s.samples = 128;
+    let direct = measure(r, &s, std::slice::from_ref(&wall))?;
+    s.lighting.lamps.clear();
+    let glow = measure(r, &s, &[wall, panel])?;
+    println!("Lamp {direct} lux, emissive rectangle {glow} lux");
+    if direct <= 0. || (glow / direct - 1.).abs() > 0.03 {
+        return Err("Panel irradiance mismatch".into());
+    }
+    Ok(())
+}
+
+fn check_interfaces(r: &mut Renderer, mut s: Scene) -> Result<()> {
+    s.lighting.sun.is_enabled = false;
+    s.lighting.sky.colour = Some([1.; 3]);
+    s.lighting.sky.intensity = 1.;
+    s.caustic_size = 2;
+    s.samples = 32;
+    let mut slab = Shape::new(Kind::Block, 0);
+    slab.center = vec3(0., 1.14, 0.);
+    slab.size = vec3(4., 4., 0.8);
+    slab.material = Material {
+        translucency: 1.,
+        roughness: 0.,
+        ..Material::new([1.; 3])
+    };
+    let mut inner = slab.clone();
+    inner.size.z = 0.4;
+    inner.material.ior = 1.33;
+    let mut sheet = slab.clone();
+    sheet.kind = Kind::Plane;
+    sheet.size.z = 0.;
+    for shapes in [vec![sheet], vec![slab.clone()], vec![slab, inner]] {
+        let pixels = render(r, &s, &shapes, [16, 16])?;
+        let centre = pixels[8 * 16 + 8];
+        if (centre[0] - 1.).abs() > 1e-5 {
+            return Err(format!("Lossless glass mismatch: {centre:?}").into());
+        }
+    }
+    println!("verified sheet and nested glass in unit sky");
+    Ok(())
+}
+
+// Estimate error against the next 1024 samples, excluding the timed prefix.
+fn measure_noise(r: &mut Renderer, scene: &mut Scene, dir: &std::path::Path) -> Result<()> {
+    use std::time::{Duration, Instant};
+    scene.samples = 4096;
+    let start = Instant::now();
+    loop {
+        for _ in 0..4 {
+            r.render(scene, &[], [448, 448], false);
+        }
+        r.gpu
+            .device
+            .poll(eframe::wgpu::PollType::wait_indefinitely())?;
+        if start.elapsed() >= Duration::from_secs(1) || r.samples >= 3072 {
+            break;
+        }
+    }
+    let elapsed = start.elapsed();
+    let n = r.samples;
+    let timed = r.read_linear()?;
+    std::fs::rename(r.export()?, dir.join("one-second.png"))?;
+    for _ in 0..1024 {
+        r.render(scene, &[], [448, 448], false);
+    }
+    let final_pixels = r.read_linear()?;
+    let mut squared = 0_f64;
+    for (a, b) in timed.iter().zip(&final_pixels) {
+        if a[3] != n as f32 || b[3] != (n + 1024) as f32 {
+            return Err("Non-finite path in timed frame".into());
+        }
+        let diff = Vec3::from_slice(a) - Vec3::from_slice(b);
+        squared += (diff.dot(crate::lighting::LUMA) as f64 * (n + 1024) as f64 / 1024.).powi(2);
+    }
+    println!(
+        "Frosted mesh {n} samples in {:.3}s, linear luminance RMSE {:.6} against subsequent 1024 samples",
+        elapsed.as_secs_f64(),
+        (squared / timed.len() as f64).sqrt()
+    );
+    std::fs::rename(r.export()?, dir.join("converged.png"))?;
+    Ok(())
+}
