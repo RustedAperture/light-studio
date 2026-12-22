@@ -15,7 +15,8 @@ fn triangle(i:u32,figure:Figure){
     if t<=.0001 || t>=hit.t{return;}
     shade_triangle(i,figure,t,u,w);
 }
-fn trace_mesh(figure:Figure){
+fn trace_mesh(figure:Figure,is_any_hit:bool){
+    let old=hit.t;
     var node=u32(figure.root);
     // Each posed copy keeps the source mesh's escape indices.
     let offset=u32(figure.offset);
@@ -30,7 +31,12 @@ fn trace_mesh(figure:Figure){
         let far=max(a,b);
         if max(max(near.x,near.y),max(near.z,.0001))<=min(min(far.x,far.y),min(far.z,hit.t)){
             if hi.w==0.{node+=2;continue;}
-            for(var j=0u;j<u32(hi.w);j++){triangle(node+2+6*j,figure);}
+            // BVH leaves hold at most four triangles. Keep their original tie order.
+            triangle(node+2,figure);
+            if hi.w>=2.{triangle(node+8,figure);}
+            if hi.w>=3.{triangle(node+14,figure);}
+            if hi.w>=4.{triangle(node+20,figure);}
+            if is_any_hit && hit.t<old{return;}
         }
         node=u32(lo.w)+offset;
     }

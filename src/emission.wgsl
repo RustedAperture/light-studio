@@ -371,7 +371,7 @@ fn transmitted_lighting(path:CoatPath,p:vec3f,n:vec3f,g:vec3f,v:vec3f,h:Hit,eta:
         let bsdf=transmission_pdf(h,n,v,wi,eta,strength);
         if bsdf<=0.{continue;}
         let emission=sample.w*lamp_factor(lamp,i,sample.xyz,-wi,forward);
-        if emission<=0. || trace(p,wi).t<dist{continue;}
+        if emission<=0. || is_blocked(p,wi,dist){continue;}
         let pdf=lamp_pdf(lamp,p,dist,forward);
         let balance=select(1.,mis(pdf,bsdf),pdf>0.);
         let throughput=eta*eta*smith(-dot(n,wi),h.surface.w*h.surface.w);

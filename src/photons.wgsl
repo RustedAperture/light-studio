@@ -53,8 +53,9 @@ fn floor_radiance(path:CoatPath,p:vec2f,n:vec3f,view:vec3f,h:Hit)->vec3f{
     return result*(2.*INV_PI*inv_area);
 }
 
-@compute @workgroup_size(64)
-fn photons(@builtin(global_invocation_id) id:vec3u){
+@compute @workgroup_size(GROUP_SIZE)
+fn photons(@builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_index) idx:u32){
+    media_lane=idx;
     seed=id.x+7919u+u32(cfg.sample_id)*1000003u;
     let targets=u32(cfg.finishes.w);
     var slot=id.x%targets;

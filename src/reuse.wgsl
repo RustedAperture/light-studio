@@ -149,6 +149,6 @@ fn sensor_light(index:u32)->vec3f{
     let direction=select(normalize(delta),cfg.forward.xyz,cfg.camera.w>0.);
     let dist=dot(direction,delta);
     let eye=p-direction*dist;
-    if trace(eye,direction).t<dist-.0005 || source_hit(eye,direction,dist,true,0.).w<dist{return vec3f(0.);}
+    if is_blocked(eye,direction,dist-.0005) || source_hit(eye,direction,dist,true,0.).w<dist{return vec3f(0.);}
     return value*total;
 }

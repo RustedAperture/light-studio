@@ -146,8 +146,9 @@ fn primitive(shape:Primitive){
         let den=dot(n,d);
         if abs(den)<1e-7{return;}
         let t=-dot(n,p)/den;
+        if !(t>.0001 && t<hit.t){return;}
         let q=p+t*d;
-        if t>.0001 && t<hit.t && abs(dot(q,shape.u.xyz))<=r.x && abs(dot(q,shape.v.xyz))<=r.y{
+        if abs(dot(q,shape.u.xyz))<=r.x && abs(dot(q,shape.v.xyz))<=r.y{
             var color=shape.color;
             if shape.v.w>0.{
                 let uv=.5+vec2f(dot(q,shape.u.xyz),-dot(q,shape.v.xyz))/(2.*r.xy);
@@ -198,13 +199,23 @@ fn primitive(shape:Primitive){
         hit=Hit(t,basis*n,shape.color,u32(shape.finish),shape.u.w,0.);
     }
 }
+fn crosses_edge(q:vec2f,a:vec2f,b:vec2f)->bool{
+    return (a.y>q.y)!=(b.y>q.y) && q.x < a.x+(b.x-a.x)*(q.y-a.y)/(b.y-a.y);
+}
 fn in_floor(q:vec2f)->bool{
+    if cfg.corners==4.{
+        let a=cfg.outline[0].xy;
+        let b=cfg.outline[1].xy;
+        let c=cfg.outline[2].xy;
+        let d=cfg.outline[3].xy;
+        return (crosses_edge(q,d,a)!=crosses_edge(q,a,b))!=(crosses_edge(q,b,c)!=crosses_edge(q,c,d));
+    }
     if cfg.corners==0.{return cfg.floor_half.x==0. || all(abs(q)<=cfg.floor_half);}
     var inside=false;
     var a=cfg.outline[u32(cfg.corners)-1u].xy;
     for(var i=0u;i<u32(cfg.corners);i++){
         let b=cfg.outline[i].xy;
-        if (a.y>q.y)!=(b.y>q.y) && q.x < a.x+(b.x-a.x)*(q.y-a.y)/(b.y-a.y){inside=!inside;}
+        if crosses_edge(q,a,b){inside=!inside;}
         a=b;
     }
     return inside;
@@ -250,7 +261,7 @@ fn trace_analytic(origin:vec3f,dir:vec3f){
 }
 fn trace(origin:vec3f,dir:vec3f)->Hit{
     trace_analytic(origin,dir);
-    figures(origin,dir);
+    figures(origin,dir,false);
     return hit;
 }
 fn scatter_exit_distance(origin:vec3f,dir:vec3f,distance:f32)->f32{
@@ -258,7 +269,7 @@ fn scatter_exit_distance(origin:vec3f,dir:vec3f,distance:f32)->f32{
     // Bound mesh traversal after alpha-tested planes consume their random samples.
     // Pad by the ray epsilon so a hit exactly at the step endpoint still qualifies.
     hit.t=min(hit.t,distance+.0001);
-    figures(origin,dir);
+    figures(origin,dir,false);
     return hit.t;
 }
 // Store log transmittance per unit in the medium so the same tint
@@ -286,9 +297,14 @@ fn sheet_filter(h:Hit,m:Layers,cosine:f32,eta:f32)->vec3f{
 }
 
 const MAX_STEPS=18u;
+const SHADOW_STEPS=12u;
 const AIR=vec4f(0.,0.,0.,1.);
+// Each lane owns separate camera and shadow stacks. Workgroup memory keeps
+// dynamically indexed IDs out of the ray's registers, with no cross-lane reads.
+var<workgroup> medium_ids:array<array<u32,GROUP_SIZE>,MAX_STEPS+SHADOW_STEPS>;
+var<private> media_lane:u32;
 struct Media {
-    ids:array<u32,MAX_STEPS>,
+    base:u32,
     count:u32,
     current:vec4f,
 }
@@ -322,7 +338,7 @@ fn initialize_media(media:ptr<function,Media>,start:vec3f,ray:vec3f){
             let root=u32(figure.root);
             if any(o<mannequin[root].xyz) || any(o>mannequin[root+1u].xyz){continue;}
             d=-ray/figure.placement.w;
-            trace_mesh(figure);
+            trace_mesh(figure,false);
             normal=face;
         }else if id==2u+u32(cfg.count){
             if cfg.optics==0.{continue;}
@@ -339,14 +355,14 @@ fn initialize_media(media:ptr<function,Media>,start:vec3f,ray:vec3f){
         if j==MAX_STEPS{break;}
         while j>0u && distances[j-1u]<hit.t{
             distances[j]=distances[j-1u];
-            (*media).ids[j]=(*media).ids[j-1u];
+            medium_ids[(*media).base+j][media_lane]=medium_ids[(*media).base+j-1u][media_lane];
             j--;
         }
         distances[j]=hit.t;
-        (*media).ids[j]=id;
+        medium_ids[(*media).base+j][media_lane]=id;
         (*media).count++;
     }
-    if (*media).count>0u{(*media).current=glass((*media).ids[(*media).count-1u]);}
+    if (*media).count>0u{(*media).current=glass(medium_ids[(*media).base+(*media).count-1u][media_lane]);}
 }
 
 // The most recently entered solid takes precedence in an overlap.
@@ -361,10 +377,10 @@ fn boundary(media:ptr<function,Media>,h:Hit,id:u32,entering:bool)->Boundary{
     var slot=count;
     while slot>0u{
         slot--;
-        if (*media).ids[slot]!=id{continue;}
+        if medium_ids[(*media).base+slot][media_lane]!=id{continue;}
         if slot+1u<count{return Boundary(1.,current,slot);}
         var next=AIR;
-        if slot>0u{next=glass((*media).ids[slot-1u]);}
+        if slot>0u{next=glass(medium_ids[(*media).base+slot-1u][media_lane]);}
         return Boundary(current.w/next.w,next,slot);
     }
     // An unmatched exit can occur at open seams.
@@ -373,12 +389,12 @@ fn boundary(media:ptr<function,Media>,h:Hit,id:u32,entering:bool)->Boundary{
 fn cross_surface(media:ptr<function,Media>,b:Boundary,id:u32,entering:bool){
     if entering{
         if b.slot>=MAX_STEPS{return;}
-        (*media).ids[b.slot]=id;
+        medium_ids[(*media).base+b.slot][media_lane]=id;
         (*media).count++;
     }else if b.slot<(*media).count{
         (*media).count--;
         for(var i=b.slot;i<(*media).count;i++){
-            (*media).ids[i]=(*media).ids[i+1u];
+            medium_ids[(*media).base+i][media_lane]=medium_ids[(*media).base+i+1u][media_lane];
         }
     }
     (*media).current=b.next;
@@ -419,8 +435,22 @@ fn visibility(p:vec3f,dir:vec3f,distance:f32,focus:bool)->vec3f{
     var travelled=0.;
     var media:Media;
     media.current=AIR;
-    for(var i=0;i<12;i++){
-        var h=trace(p+travelled*dir,dir);
+    media.base=MAX_STEPS;
+    var is_mesh_opaque=true;
+    for(var j=0u;j<u32(cfg.figure_count);j++){
+        if cfg.figures[j].finish==2.{is_mesh_opaque=false;break;}
+    }
+    for(var i=0u;i<SHADOW_STEPS;i++){
+        let origin=p+travelled*dir;
+        trace_analytic(origin,dir);
+        // A closer opaque figure would give the same zero transmission.
+        if is_mesh_opaque && hit.kind<2u && travelled+hit.t<distance{return vec3f(0);}
+        // Only the initial segment can use a strict distance bound without
+        // changing the rounding of the accumulated path length.
+        let is_any_hit=is_mesh_opaque && i==0u;
+        if is_any_hit{hit.t=min(hit.t,distance);}
+        figures(origin,dir,is_any_hit);
+        var h=hit;
         if any(media.current.rgb!=vec3f(0.)){
             transmission*=absorption(media.current.rgb,min(h.t,distance-travelled));
         }
@@ -505,6 +535,13 @@ fn lighting(path:CoatPath,p:vec3f,n:vec3f,view:vec3f,h:Hit,eta:f32,strength:f32)
     return l;
 }
 
+fn is_blocked(origin:vec3f,dir:vec3f,distance:f32)->bool{
+    trace_analytic(origin,dir);
+    if hit.t<distance{return true;}
+    hit.t=distance;
+    figures(origin,dir,true);
+    return hit.t<distance;
+}
 fn direct_sky(path:CoatPath,p:vec3f,g:vec3f,n:vec3f,view:vec3f,h:Hit,eta:f32,strength:f32,terminal:bool)->vec3f{
     if pictures[0]==0u || all(cfg.sky==vec3f(0.)) || (h.kind!=0u && h.surface.w==0.){return vec3f(0.);}
     let sky=sample_sky();
@@ -514,7 +551,7 @@ fn direct_sky(path:CoatPath,p:vec3f,g:vec3f,n:vec3f,view:vec3f,h:Hit,eta:f32,str
     if pdf<=0. || dot(g,wi)*cosine<=0.{return vec3f(0.);}
     if cosine<0.{
         let bsdf=transmission_pdf(h,n,view,wi,eta,strength);
-        if bsdf<=0. || trace(p-.0005*g,wi).t<1000.{return vec3f(0.);}
+        if bsdf<=0. || is_blocked(p-.0005*g,wi,1000.){return vec3f(0.);}
         // The same density cancels in sample_surface for camera continuation.
         let weight=eta*eta*smith(-cosine,h.surface.w*h.surface.w);
         return coat_filter(path,cosine)*mis(pdf,bsdf)*(bsdf/pdf)*weight*(cfg.sky*picture(0u,sky.uv).rgb);
@@ -523,7 +560,7 @@ fn direct_sky(path:CoatPath,p:vec3f,g:vec3f,n:vec3f,view:vec3f,h:Hit,eta:f32,str
     var transmittance=vec3f(1.);
     if terminal{
         transmittance=visibility(p+.0005*g,wi,1000.,false);
-    }else if trace(p+.0005*g,wi).t<1000.{return vec3f(0.);}
+    }else if is_blocked(p+.0005*g,wi,1000.){return vec3f(0.);}
     let balance=mis(pdf,reflection_pdf(h,n,view,wi,eta,strength));
     return coat_filter(path,cosine)*transmittance*balance*cosine/pdf*(cfg.sky*picture(0u,sky.uv).rgb)*response(h.surface,n,view,wi,h.kind,eta,strength);
 
@@ -858,8 +895,9 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
     }
     return light;
 }
-@compute @workgroup_size(8,8)
-fn main(@builtin(global_invocation_id) id:vec3u){
+@compute @workgroup_size(TILE_WIDTH,TILE_HEIGHT)
+fn main(@builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_index) idx:u32){
+    media_lane=idx;
     let size=textureDimensions(output);
     if any(id.xy>=size){return;}
     let index=id.y*size.x+id.x;

@@ -10,6 +10,9 @@ use crate::scene::{Figure, Scene};
 use crate::shapes::Shape;
 use eframe::{egui, egui_wgpu::RenderState, wgpu::*};
 
+const TILE_WIDTH: u32 = 8;
+const TILE_HEIGHT: u32 = 4;
+const GROUP_SIZE: u32 = TILE_WIDTH * TILE_HEIGHT;
 const CELLS_PER_UNIT: u32 = 64;
 const PHOTON_COUNT: u32 = 131072;
 const PHOTON_WORDS: u64 = 8;
@@ -60,8 +63,16 @@ impl Pipelines {
             include_str!("mesh.wgsl")
         };
         format!(
-            "{}\nconst REUSE:u32={}u;\nconst CELLS_PER_UNIT:f32={CELLS_PER_UNIT}.;\nconst PHOTON_WORDS:u32={PHOTON_WORDS}u;\n{}\n{}\n{}",
-            mesh,
+            "{mesh}
+const TILE_WIDTH:u32={TILE_WIDTH}u;
+const TILE_HEIGHT:u32={TILE_HEIGHT}u;
+const GROUP_SIZE:u32={GROUP_SIZE}u;
+const REUSE:u32={}u;
+const CELLS_PER_UNIT:f32={CELLS_PER_UNIT}.;
+const PHOTON_WORDS:u32={PHOTON_WORDS}u;
+{}
+{}
+{}",
             reuse as u32,
             concat!(
                 include_str!("triangle_traversal.wgsl"),
@@ -930,13 +941,13 @@ impl Renderer {
             let mut pass = enc.begin_compute_pass(&Default::default());
             pass.set_pipeline(&self.pipelines.caustics);
             pass.set_bind_group(0, self.photon_group.as_ref().unwrap(), &[]);
-            pass.dispatch_workgroups(rays / 64, 1, 1);
+            pass.dispatch_workgroups(rays / GROUP_SIZE, 1, 1);
         }
         {
             let mut pass = enc.begin_compute_pass(&Default::default());
             pass.set_pipeline(&self.pipelines.main);
             pass.set_bind_group(0, &group[self.samples as usize % 2], &[]);
-            pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
+            pass.dispatch_workgroups(w.div_ceil(TILE_WIDTH), h.div_ceil(TILE_HEIGHT), 1);
         }
         self.mapping
             .encode(&self.gpu.queue, &mut enc, s, [*w, *h], false);
