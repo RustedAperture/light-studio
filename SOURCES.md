@@ -2,6 +2,7 @@
 
 - [Start with the GPU scheduling papers](#gpu-scheduling-and-traversal) for the stationary renderer.
 - [Trace a shading formula to its source](#light-transport-and-materials) when checking image accuracy.
+- [Check light units and HDR handling](#light-sources-and-hdr-environments) against the lighting controls.
 - [Browse the research backlog](#further-reading) before revisiting an experiment.
 
 ## GPU scheduling and traversal
@@ -44,16 +45,27 @@ The shader comments identify the equations used in [surface transport](src/trans
 
 | Topic | Source and implementation detail |
 | --- | --- |
+| Energy and transport direction | PBRT 4e · [Radiometry](https://www.pbr-book.org/4ed/Radiometry%2C_Spectra%2C_and_Color/Radiometry) and [Dielectric BSDF](https://pbr-book.org/4ed/Reflection_Models/Dielectric_BSDF). Distinguish photon power from camera radiance across glass. See the [independent Fresnel and rough-interface reference](src/transport_check/reference.rs). |
+| Material controls | [OpenPBR specification](https://academysoftwarefoundation.github.io/OpenPBR/index.html) and [parameter table](https://github.com/AcademySoftwareFoundation/OpenPBR/blob/main/parametrization.md.html). References for [diffuse roughness, coat optics and emission](src/material.rs). The [presets](docs/material-presets.json) are artist starting values. |
 | Sample sequences | [Z++](https://research.nvidia.com/labs/rtr/publication/ahmed2026zpp/) · Ahmed, Pharr and Huang, figure 15. See `primary_sample`. |
 | Multiple importance sampling | [Veach and Guibas](https://www.cs.jhu.edu/~misha/ReadingSeminar/Papers/Veach95.pdf) · [Veach’s thesis](https://graphics.stanford.edu/papers/veach_thesis/), §5.3 for shading normals and adjoint transport. |
 | Rough diffuse reflection | [EON](https://www.jcgt.org/published/0014/01/06/), §§3–4. Diffuse response and sampling. |
-| GGX sampling | [Dupuy and Benyoub](https://arxiv.org/abs/2306.05044) on spherical caps · [Tokuyoshi and Eto](https://gpuopen.com/download/Bounded_VNDF_Sampling_for_the_Smith-GGX_BRDF.pdf), equation 6 on bounding the cap. |
+| GGX sampling | [Dupuy and Benyoub](https://arxiv.org/abs/2306.05044) on spherical caps · [Tokuyoshi and Eto](https://gpuopen.com/download/Bounded_VNDF_Sampling_for_the_Smith-GGX_BRDF.pdf), equation 6 on bounding the cap for reflection only. |
 | Rough glass | [Walter et al.](https://www.cs.cornell.edu/~srm/publications/EGSR07-btdf.pdf), equations 16–17. Refraction and its change of variables. |
 | Multiple scattering | [Turquin](https://blog.selfshadow.com/publications/turquin/ms_comp_final.pdf), §§3.1–3.2. Compare with the [GGX escape fractions](src/albedo.rs). |
 | Clear coat | [OpenPBR course notes](https://blog.selfshadow.com/publications/s2025-shading-course/openpbr/s2025_pbs_openpbr_notes_v1.3.pdf), equation 86. Roughness under a coating. |
 | Subsurface diffusion | [Jensen et al.](https://graphics.stanford.edu/papers/bssrdf/bssrdf.pdf), equation 4. See `dipole_sample` for the floor. |
 | Caustics | [Progressive Photon Mapping](https://cs.uwaterloo.ca/~thachisu/ppm.pdf) · [Knaus and Zwicker](https://www.cs.jhu.edu/~misha/ReadingSeminar/Papers/Knaus11.pdf), equation 15 for `photon_area`. See [photon storage and gathering](src/photons.wgsl). |
-| Experimental path reuse | [Generalized resampling and ReSTIR PT](https://research.nvidia.com/labs/rtr/publication/lin2022generalized/index.html) · [ReSTIR BDPT](https://research.nvidia.com/labs/rtr/publication/hedstrom2025restir/). |
+| Experimental path reuse | [Generalized resampling and ReSTIR PT](https://research.nvidia.com/labs/rtr/publication/lin2022generalized/index.html) · [ReSTIR BDPT](https://research.nvidia.com/labs/rtr/publication/hedstrom2025restir/). Our [experimental variants](src/reuse.wgsl) reuse path samples. BDPT also connects and projects light paths. |
+
+## Light sources and HDR environments
+
+| Setting | Reference and use in Light Studio |
+| --- | --- |
+| Point and spot output | PBRT 4e · [Light interface](https://pbr-book.org/4ed/Light_Sources/Light_Interface) and [Point lights](https://www.pbr-book.org/4ed/Light_Sources/Point_Lights) · [Khronos punctual lights](https://github.com/KhronosGroup/glTF/blob/main/extensions/2.0/Khronos/KHR_lights_punctual/README.md). [Light conversion](src/lighting.rs) divides isotropic point lumens by 4π to obtain candela. Spots take candela directly. |
+| Area and surface emission | PBRT 4e · [Area lights](https://pbr-book.org/4ed/Light_Sources/Area_Lights). Resizing an emitter at fixed total output changes its luminance. See [light conversion](src/lighting.rs) and [emissive geometry sampling](src/emitters.rs). |
+| Sun diameter | [NASA Hubble glossary, angular size](https://science.nasa.gov/mission/hubble/multimedia/hubble-glossary/). The default 0.53° is the full apparent diameter. |
+| HDR sky | [Debevec, Rendering Synthetic Objects into Real Scenes (1998)](https://www.pauldebevec.com/Research/IBL/debevec-siggraph98.pdf). Preserve relative incident lighting. Light Studio builds its own [sky sampling distribution](src/picture.rs) weighted by brightness and solid angle. |
 
 ## Further reading
 
@@ -62,7 +74,8 @@ These papers, talks and samples cover other workloads or alternatives that can c
 <details>
 <summary>Lighting, path guiding and reuse</summary>
 
-- [Path guiding for wavefront path tracing](https://arxiv.org/html/2405.06997) · [Illumination-aware spatial subdivision](https://momentsingraphics.de/EGSR2026.html) · [Neural product importance sampling](https://iliyan.com/publications/NeuralProductSampling/).
+- [Path guiding for wavefront path tracing](https://arxiv.org/html/2405.06997) · [Illumination-aware spatial subdivision](https://momentsingraphics.de/EGSR2026.html).
+- HDR sampling alternatives considered in the lighting audit · [Efficient Environment Map Rendering Based on Decomposition](https://scholar.ntpu.edu.tw/en/publications/efficient-environment-map-rendering-based-on-decomposition/) (`10.1111/cgf.15264`) · [Neural Product Importance Sampling via Warp Composition](https://iliyan.com/publications/NeuralProductSampling/) (`10.1145/3680528.3687566`).
 - [One-more-vertex next event estimation](https://graphics.unizar.es/projects/OneMoreVertex26/static/omv_nee_paper_26.pdf) · [Massively parallel path space filtering](https://arxiv.org/html/1902.05942v2) · [ORCA online radiance caching](https://advances.realtimerendering.com/s2026/index.html#orca_ea_seed).
 - [Compatibility-guided neighbor selection for ReSTIR](https://research.nvidia.com/labs/rtr/publication/junkins2026compatibility/) · [Paper](https://research.nvidia.com/labs/rtr/publication/junkins2026compatibility/junkins2026compatibility.pdf) · [Supplement](https://research.nvidia.com/labs/rtr/publication/junkins2026compatibility/junkins2026compatibility_supplemental.pdf).
 - [ReSTIR PT Enhanced](https://research.nvidia.com/labs/rtr/publication/lin2026restirptenhanced/) · [§6.2.2 on selective replay](https://research.nvidia.com/labs/rtr/publication/lin2026restirptenhanced/lin2026restirptenhanced.pdf#page=10) · [Gradient-domain ReSTIR](https://research.nvidia.com/labs/rtr/publication/wang2026gradient/) · [Stochastic pairwise MIS](https://research.nvidia.com/labs/rtr/publication/hedstrom2026stochastic/).
