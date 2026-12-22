@@ -846,8 +846,22 @@ fn check_caustics(r: &mut Renderer, dir: &std::path::Path) -> Result<()> {
     lens.center = vec3(-0.17, 0.285, 0.05);
     lens.material.color = [0.13, 0.65, 0.9];
     lens.material.tint_strength = 2.5;
-    render(r, &focus, &[lens], [480, 300])?;
+    render(r, &focus, std::slice::from_ref(&lens), [480, 300])?;
     std::fs::rename(r.export()?, dir.join("floor-focus.png"))?;
+    focus.floor.specular = 1.;
+    focus.floor.reflectivity = 1.;
+    focus.floor.roughness = 0.58;
+    focus.lighting.sky.is_enabled = false;
+    let glossy = render(r, &focus, std::slice::from_ref(&lens), [480, 300])?;
+    std::fs::rename(r.export()?, dir.join("floor-glossy.png"))?;
+    focus.caustic_size = 0;
+    let fallback = render(r, &focus, &[lens], [480, 300])?;
+    let brighter = glossy
+        .iter()
+        .zip(&fallback)
+        .filter(|(a, b)| a[2] > b[2] + 0.01)
+        .count();
+    println!("Glossy floor pixels above analytic fallback: {brighter}");
     sphere.material.ior = 1.;
     let measure = |r: &mut Renderer, s: &Scene, shapes: &[Shape]| -> Result<f64> {
         let pixels = render(r, s, shapes, [96, 64])?;
@@ -870,6 +884,17 @@ fn check_caustics(r: &mut Renderer, dir: &std::path::Path) -> Result<()> {
             transmitted / direct
         );
         valid &= direct > 0. && (transmitted / direct - 1.).abs() < 0.025;
+    }
+    let mut glossy_scene = scene.clone();
+    glossy_scene.floor.reflectivity = 1.;
+    glossy_scene.floor.specular = 1.;
+    glossy_scene.floor.roughness = 0.58;
+    glossy_scene.lighting.sun.intensity = 2.;
+    let direct = measure(r, &glossy_scene, &[])?;
+    let through = measure(r, &glossy_scene, std::slice::from_ref(&sphere))?;
+    println!("Glossy index-matched ratio={}", through / direct);
+    if brighter < 10 || direct <= 0. || (through / direct - 1.).abs() > 0.03 {
+        return Err("Glossy floor photon response mismatch".into());
     }
     scene.lighting.sun.intensity = 2.;
     for samples in [4, 16, 64, 256] {

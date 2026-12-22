@@ -16,7 +16,7 @@ struct Settings {
     sun:vec4f, sun_direction:vec3f, sky_turn:f32, sky:vec3f, grid_width:f32,
     floor_surface:vec4f, finishes:vec4f,
     lamps:array<Lamp,8>, figures:array<Figure,8>,
-    figure_layers:array<Layers,8>, floor_layer:Layers, floor_half:vec2f,
+    figure_layers:array<Layers,8>, floor_layer:Layers, floor_half:vec2f, photon_radius:f32,
 }
 @group(0) @binding(0) var<uniform> cfg: Settings;
 @group(0) @binding(1) var output: texture_storage_2d<rgba8unorm,write>;
@@ -400,8 +400,8 @@ fn visibility(p:vec3f,dir:vec3f,distance:f32,focus:bool)->vec3f{
 var<private> receiver:bool;
 fn lighting(path:CoatPath,p:vec3f,n:vec3f,view:vec3f,h:Hit,eta:f32,strength:f32)->vec3f{
     var l=vec3f(0.);
-    receiver=h.kind==0u && object_id==1u && cfg.finishes.z>0. && all(abs(p.xz)*CELLS_PER_UNIT<vec2f(cfg.grid_width*.5-1.));
-    if receiver {l+=floor_radiance(path,p.xz,n,view,h.surface);}
+    receiver=(h.kind==0u || (h.kind==1u && h.surface.w>0.)) && object_id==1u && cfg.finishes.z>0. && all(abs(p.xz)*CELLS_PER_UNIT<vec2f(cfg.grid_width*.5-1.));
+    if receiver {l+=floor_radiance(path,p.xz,n,view,h);}
     if any(cfg.sun.rgb>vec3f(0.)){
         if h.kind!=0u && h.surface.w==0.{
             // A perfectly smooth surface sees the solar disc directly.
@@ -576,11 +576,13 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
     var previous_pdf=0.;
     var sky_path_pdf=0.;
     var lamp_path_pdf=0.;
+    var is_floor_path=false;
+    var is_photon_path=false;
     var media:Media;
     initialize_media(&media,start,dir);
     for(var i=0u;i<MAX_STEPS;i++){
         var h=trace(origin,ray);
-        if diffuse==0. {
+        if diffuse==0. && !is_photon_path {
             let emitter=source_hit(origin,ray,h.t,i==0u,lamp_path_pdf);
             if emitter.w<h.t{
                 light+=weight*absorption(media.current.rgb,emitter.w)*emitter.rgb;
@@ -740,12 +742,20 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
         let direct=h.kind==0u || (diffuse==0. && (entering || h.kind!=2u));
         previous_pdf=0.;
         lamp_path_pdf=0.;
-        let connect_transmission=h.kind==2u && h.surface.w>0. && diffuse==0. && b.eta!=1.;
+        // Once a glossy floor ray reaches a solid dielectric, the photon
+        // gather owns its analytic light paths. Sky and mesh emission stay live.
+        is_floor_path=is_floor_path && h.kind>=2u;
+        is_photon_path=is_floor_path && (is_photon_path || h.kind==2u);
+        receiver=false;
+        let connect_transmission=!is_photon_path && h.kind==2u && h.surface.w>0. && diffuse==0. && b.eta!=1.;
         if connect_transmission{
             light+=weight*transmitted_lighting(path,p-.0005*geometric,outward,geometric,-ray,h,b.eta,strength,b.next.rgb);
         }
         if direct{
-            light+=weight*lighting(path,origin,outward,-ray,h,b.eta,select(strength,0.,scatter));
+            if !is_photon_path {
+                light+=weight*lighting(path,origin,outward,-ray,h,b.eta,select(strength,0.,scatter));
+                is_floor_path=is_floor_path || (receiver && h.kind==1u);
+            }
             light+=weight*direct_emission(path,origin,outward,-ray,h,b.eta,strength,h.kind!=0u || diffuse<cfg.depth);
         }
         light+=weight*direct_sky(path,p,select(geometric,outward,scatter),outward,-ray,h,b.eta,strength,h.kind==0u && diffuse>=cfg.depth);

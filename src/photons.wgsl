@@ -25,10 +25,9 @@ fn deposit(path:u32,p:vec2f,wi:vec3f,power:vec3f){
 }
 fn photon_word(i:u32)->f32{return bitcast<f32>(atomicLoad(&flux[i]));}
 
-fn floor_radiance(path:CoatPath,p:vec2f,n:vec3f,view:vec3f,surface:vec4f)->vec3f{
-    // Progressive density estimation with radius proportional to N^(-1/6).
+fn floor_radiance(path:CoatPath,p:vec2f,n:vec3f,view:vec3f,h:Hit)->vec3f{
     // The disk kernel 2(1-r²/R²)/(pi R²) integrates to one.
-    let radius=pow(cfg.sample_id+1.,-1./6.);
+    let radius=cfg.photon_radius;
     let inv_area=CELLS_PER_UNIT*CELLS_PER_UNIT/(radius*radius);
     let width=u32(cfg.grid_width);
     let grid=floor_grid(p);
@@ -47,11 +46,11 @@ fn floor_radiance(path:CoatPath,p:vec2f,n:vec3f,view:vec3f,surface:vec4f)->vec3f
                 let t=vec2f(photon_word(base+3u),photon_word(base+4u));
                 let wi=vec3f(t.x,sqrt(max(0.,1.-dot(t,t))),t.y);
                 let power=vec3f(photon_word(base+5u),photon_word(base+6u),photon_word(base+7u));
-                result+=coat_filter(path,dot(n,wi))*kernel*power*diffuse_response(surface,n,view,wi);
+                result+=coat_filter(path,dot(n,wi))*kernel*power*response(h.surface,n,view,wi,h.kind,1.,1.);
             }
         }
     }
-    return result*(2.*INV_PI*INV_PI*inv_area);
+    return result*(2.*INV_PI*inv_area);
 }
 
 @compute @workgroup_size(64)

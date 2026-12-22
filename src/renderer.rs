@@ -83,6 +83,7 @@ pub struct Renderer {
     pipelines: Pipelines,
     alternate: Option<Pipelines>,
     flux: Buffer,
+    photon_area: f64,
     photon_group: Option<BindGroup>,
     hardware: Option<crate::ray_query::RayScene>,
     params: Buffer,
@@ -140,6 +141,7 @@ impl Renderer {
             mapping: crate::display::Mapping::new(d),
             pipelines: Pipelines::new(d, is_hardware && hardware.is_some()),
             alternate: None,
+            photon_area: 1.,
             flux: buffer(
                 caustic_bytes(0),
                 BufferUsages::STORAGE | BufferUsages::COPY_DST,
@@ -788,6 +790,14 @@ impl Renderer {
             PHOTON_COUNT
         };
         if size_units > 0 {
+            // Knaus & Zwicker, eq. 15. The first pass covers one cell radius.
+            let i = f64::from(self.samples);
+            self.photon_area = if self.samples == 0 {
+                1.
+            } else {
+                self.photon_area * (i - 1. + 2. / 3.) / i
+            };
+            data[FLOOR_BOUNDS + 2] = self.photon_area.sqrt() as f32;
             data[35] = grid_width(size_units) as f32;
             data[42] = rays as f32;
             data[43] = glass as f32;
