@@ -1,5 +1,5 @@
-@group(0) @binding(14) var old_paths:texture_2d<u32>;
-@group(0) @binding(15) var new_paths:texture_storage_2d<rg32uint,write>;
+@group(0) @binding(14) var old_paths:texture_2d_array<u32>;
+@group(0) @binding(15) var new_paths:texture_storage_2d_array<rg32uint,write>;
 struct PathReservoir {key:u32,score:f32,total:f32}
 fn path_hash(value:u32)->u32{
     var x=(value^(value>>16u))*0x7feb352du;

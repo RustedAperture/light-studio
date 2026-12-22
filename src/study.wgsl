@@ -17,7 +17,7 @@ struct Settings {
     floor_surface:vec4f, finishes:vec4f,
     lamps:array<Lamp,8>, figures:array<Figure,8>,
     figure_layers:array<Layers,8>, floor_layer:Layers, floor_half:vec2f, photon_radius:f32, connection_id:f32, sensor:vec2f,
-    corners:f32, ceiling:f32, outline:array<vec4f,128>, camera_row:u32, solid_count:f32, glass_figures:f32, adaptive:f32,
+    corners:f32, ceiling:f32, outline:array<vec4f,128>, camera_row:u32, solid_count:f32, glass_figures:f32, adaptive:f32, reconnect:f32,
 }
 @group(0) @binding(0) var<uniform> cfg: Settings;
 @group(0) @binding(1) var output: texture_storage_2d<rgba8unorm,write>;
@@ -766,6 +766,8 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
         var h:Hit;
         if QUEUED && is_resuming && i==first{
             h=walk.surface;face=walk.normal;object_id=walk.id;
+        }else if REUSE==3u && i==1u && selected_path.weight>0.{
+            h=selected_path.surface;face=selected_path.normal;object_id=selected_path.id;
         }else{h=trace(origin,ray);}
         if QUEUED {
             if i==0u{primary_id=object_id;}
@@ -965,6 +967,12 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
         if !DIRECT_STUDIO && cfg.ao>0. && diffuse==0.{weight*=ambient_shading(origin,outward);}
         let lobe=diffuse_lobe(outward,view,h.surface.w);
         ray=diffuse_direction(lobe,vec2f(random(),random()));
+        if REUSE==3u && cfg.reconnect>0. && i==0u && !scatter {
+            selected_path=resample_diffuse(origin,outward,view,h.surface.w,ray,seed);
+            ray=selected_path.direction;
+            seed=selected_path.key;
+            weight*=selected_path.weight;
+        }
         previous_pdf=diffuse_pdf(lobe,ray);
         if previous_pdf<=0.{break;}
         weight*=coat_filter(path,dot(outward,ray))*diffuse_response(vec4f(colour,h.surface.w),outward,view,ray)*(dot(outward,ray)*INV_PI/previous_pdf);
@@ -1042,7 +1050,7 @@ fn camera_pixel(index:u32,size:vec2u){
     let origin=cfg.camera.xyz+cfg.camera.w*shift;
     var c=vec3f(0.);
     let pass_id=u32(cfg.sample_id);
-    let candidates=select(1u,3u,REUSE>0u && pass_id%8u!=0u);
+    let candidates=select(1u,3u,REUSE>0u && REUSE!=3u && pass_id%8u!=0u);
     var reservoir=PathReservoir(0u,0.,0.);
     var choice=path_hash(index^path_hash(pass_id+8427u));
     for(var k=0u;k<candidates;k++){
@@ -1054,7 +1062,7 @@ fn camera_pixel(index:u32,size:vec2u){
             let offset=1u+(path_hash(index^pass_id)%3u);
             let axis=select(vec2u(offset,0),vec2u(0,offset),k==2u);
             let source=select(id.xy,id.xy^axis,(id.xy^axis)<size);
-            let old=textureLoad(old_paths,source,0);
+            let old=textureLoad(old_paths,source,0,0);
             key=old.x;
             correction=bitcast<f32>(old.y);
         }
@@ -1066,14 +1074,16 @@ fn camera_pixel(index:u32,size:vec2u){
         }
         let contribution=radiance(origin,ray,backdrop);
         if QUEUED && is_pending{return;}
-        if REUSE==0u{c=contribution;break;}
+        if REUSE==0u || REUSE==3u{c=contribution;break;}
         let share=1./f32(candidates);
         c+=contribution*(correction*share);
         choice=path_hash(choice+1u);
         update_path(&reservoir,key,contribution,correction*share,f32(choice>>8u)/16777216.);
     }
-    if REUSE>0u{
-        textureStore(new_paths,id.xy,vec4u(reservoir.key,bitcast<u32>(reservoir.total/reservoir.score),0u,0u));
+    if REUSE==3u{
+        store_diffuse(id.xy,c);
+    }else if REUSE>0u{
+        textureStore(new_paths,id.xy,0,vec4u(reservoir.key,bitcast<u32>(reservoir.total/reservoir.score),0u,0u));
     }
     if REUSE==2u && cfg.sensor.x>0.{c+=sensor_light(index);}
     // A single non-finite path must never contaminate later samples.

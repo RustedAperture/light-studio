@@ -116,7 +116,13 @@ On Windows, install stable Rust with the Visual Studio C++ build tools and a cur
 
 Open the folder icon and choose **Project → Rendering**. Turn **Path tracing** off for direct light with reflections and glass. Turn it on to restore the last diffuse bounce count. The project stores zero bounces when off. **Standard** is the default. The renderer choice and the previous nonzero bounce count last for the session.
 
-**ReSTIR PT** reuses paths from neighbouring pixels. **ReSTIR BDPT** also traces caustics onto visible surfaces. Both are experimental and can use more time and GPU memory. Launch with `--restir-pt` or `--restir-bdpt` to select one. Use `--workspace project` to open the rendering controls.
+**ReSTIR PT** reuses paths from neighbouring pixels. **ReSTIR BDPT** also traces caustics onto visible surfaces. All reuse modes are experimental and can use more time and GPU memory. Launch with `--restir-pt` or `--restir-bdpt` to select one. Use `--workspace project` to open the rendering controls.
+
+**ReSTIR PT Enhanced** (`--restir-pt-enhanced`) is Light Studio’s adaptation for stationary accumulation. It alternates reciprocal pixel pairs with same-pixel reuse. At a diffuse primary hit it combines a fresh continuation and a previous reservoir, checks visibility and projected footprints, and traces only the selected continuation. Repeated seeds in a 5×5 neighbourhood reduce the influence of history. Every eighth pass starts fresh. Camera and scene changes discard history.
+
+Direct lighting is sampled fresh. Glass, scattering and other unsupported primary paths use fresh transport. Picture planes can change visibility stochastically, so scenes containing them disable reconnection. The two reservoirs use 96 bytes per pixel in total (about 190 MiB at 1080p or 759 MiB at 4K). Lower the viewport cap if needed. Standard remains the default.
+
+Run `--enhanced-check --ray-query` or `--enhanced-check --compute` without a window. The studio test uses BodyChan and two shapes. The area test adds a mirror and glass under an area light. The stress test keeps the mirror and glass under default lighting. Rare bright paths can dominate the stress test at eight samples, so it reports energy drift without applying the 1.5% limit used for the other scenes. Floor caustic photons are disabled to isolate camera paths. Times include per-pass synchronization and exclude shader warmup, readback and presentation. Linear RGB RMSE and summed RGB energy use Standard passes 33–160 as a reference. Compare both elapsed time and error when choosing a mode.
 
 **Viewport** limits the height of the rendered scene. The interface stays at the window’s native resolution. At 3440 × 1440, choosing 1080p renders 2580 × 1080 with the same framing. The cap never enlarges a smaller viewport. Movement previews halve each dimension again. Images stay within 2160 rows and the 3840 × 2160 pixel budget.
 

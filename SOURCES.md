@@ -58,6 +58,7 @@ The shader comments identify the equations used in [surface transport](src/trans
 | Clear coat | [OpenPBR course notes](https://blog.selfshadow.com/publications/s2025-shading-course/openpbr/s2025_pbs_openpbr_notes_v1.3.pdf), equation 86. Roughness under a coating. |
 | Subsurface diffusion | [Jensen et al.](https://graphics.stanford.edu/papers/bssrdf/bssrdf.pdf), equation 4. See `dipole_sample` for the floor. |
 | Caustics | [Progressive Photon Mapping](https://cs.uwaterloo.ca/~thachisu/ppm.pdf) · [Knaus and Zwicker](https://www.cs.jhu.edu/~misha/ReadingSeminar/Papers/Knaus11.pdf), equation 15 for `photon_area`. See [photon storage and gathering](src/photons.wgsl). |
+| Enhanced diffuse reuse | [ReSTIR PT Enhanced](https://research.nvidia.com/labs/rtr/publication/lin2026restirptenhanced/) §§3–6. [Our adaptation](src/enhanced.wgsl) pairs pixels with tile reflections, tests diffuse footprints and counts local duplicate seeds on demand. It samples one continuation before replay. It does not implement the paper’s full path tree, compacted queues or motion reprojection. |
 | Experimental path reuse | [Generalized resampling and ReSTIR PT](https://research.nvidia.com/labs/rtr/publication/lin2022generalized/index.html) · [ReSTIR BDPT](https://research.nvidia.com/labs/rtr/publication/hedstrom2025restir/). Our [experimental variants](src/reuse.wgsl) reuse path samples. BDPT also connects and projects light paths. |
 
 ## Light sources and HDR environments

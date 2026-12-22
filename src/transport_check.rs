@@ -1676,3 +1676,107 @@ fn check_connections(r: &mut Renderer) -> Result<()> {
     }
     Ok(())
 }
+
+pub fn enhanced(r: &mut Renderer) -> Result<()> {
+    use crate::renderer::Reuse;
+    use std::time::Instant;
+    let size = [640, 360];
+    println!(
+        "{} hardware={} 640x360, reference passes 33-160, median of three batches",
+        r.gpu.adapter.get_info().name,
+        r.is_hardware_enabled()
+    );
+    for name in ["studio", "area", "stress"] {
+        let is_stress = name == "stress";
+        let shapes = &crate::shapes::STUDY;
+        let mut scene = Scene {
+            samples: 32,
+            figures: vec![crate::scene::Mannequin::new("BodyChan")],
+            caustic_size: 0,
+            is_optical: name != "studio",
+            ..Default::default()
+        };
+        if name == "area" {
+            scene.lighting.sky.is_enabled = false;
+            scene.lighting.sun.is_enabled = false;
+            scene.lighting.lamps = vec![Lamp::area()];
+            let lamp = &mut scene.lighting.lamps[0];
+            lamp.source.intensity = 24.;
+            lamp.position = vec3(-1.4, 2.6, 2.1);
+            lamp.target = vec3(0., 0.6, 1.);
+        }
+        r.set_reuse(Reuse::Off);
+        let prefix = render(r, &scene, shapes, size)?;
+        scene.samples = 160;
+        let mut reference = render(r, &scene, shapes, size)?;
+        for (p, q) in reference.iter_mut().zip(prefix) {
+            for k in 0..3 {
+                p[k] = (p[k] * 160. - q[k] * 32.) / 128.;
+            }
+        }
+        let energy = |p: &[[f32; 4]]| p.iter().map(|v| f64::from(v[0] + v[1] + v[2])).sum::<f64>();
+        for (mode, label, samples) in [
+            (Reuse::Off, "Standard", 8),
+            (Reuse::Off, "Standard", 24),
+            (Reuse::Path, "PT", 8),
+            (Reuse::Enhanced, "Enhanced", 8),
+            (Reuse::Enhanced, "Enhanced", 16),
+        ] {
+            if is_stress && samples != 8 {
+                continue;
+            }
+            r.set_reuse(mode);
+            scene.samples = 1;
+            render(r, &scene, shapes, size)?;
+            let mut times = [0.; 3];
+            let mut pixels = Vec::new();
+            for t in &mut times {
+                r.samples = 0;
+                scene.samples = samples;
+                let start = Instant::now();
+                for _ in 0..samples {
+                    r.render_export_sample(&scene, shapes, size);
+                }
+                *t = start.elapsed().as_secs_f64() * 1000.;
+                pixels = r.read_linear()?;
+                if pixels
+                    .iter()
+                    .any(|p| p[3] != samples as f32 || !p.iter().all(|x| x.is_finite()))
+                {
+                    return Err("Incomplete or nonfinite sample".into());
+                }
+            }
+            times.sort_by(f64::total_cmp);
+            let rmse = (pixels
+                .iter()
+                .zip(&reference)
+                .map(|(p, q)| (0..3).map(|k| f64::from(p[k] - q[k]).powi(2)).sum::<f64>())
+                .sum::<f64>()
+                / (3 * pixels.len()) as f64)
+                .sqrt();
+            let drift = energy(&pixels) / energy(&reference) - 1.;
+            println!(
+                "{name} {label} {samples}spp ms={times:.2?} RMSE={rmse:.6} energy={:.3}%",
+                drift * 100.
+            );
+            if drift.abs() > 0.015 && !is_stress {
+                return Err("Energy drift over 1.5%".into());
+            }
+        }
+        if is_stress {
+            continue;
+        }
+        scene.samples = 4;
+        let size = [97, 65];
+        render(r, &scene, shapes, size)?;
+        scene.camera = scene.camera.relative_to(vec3(0.2, 0., 0.), 1.);
+        let edited = render(r, &scene, shapes, size)?;
+        r.set_reuse(Reuse::Off);
+        r.set_reuse(Reuse::Enhanced);
+        if edited != render(r, &scene, shapes, size)? {
+            return Err("Stale reservoir after camera edit".into());
+        }
+        println!("Camera edit matched reset");
+    }
+    Ok(())
+}

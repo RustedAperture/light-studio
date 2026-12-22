@@ -8,7 +8,7 @@ const LAYER_FLOATS: usize = 24;
 const FLOOR_BOUNDS: usize = LAYER_START + LAYER_FLOATS * (crate::scene::MAX_FIGURES + 1);
 const OUTLINE_START: usize = FLOOR_BOUNDS + 8;
 const BAND_OFFSET: usize = OUTLINE_START + 4 * crate::room::MAX_CORNERS;
-const UNIFORM_FLOATS: usize = BAND_OFFSET + 4;
+const UNIFORM_FLOATS: usize = BAND_OFFSET + 8;
 const SHAPE_BYTES: u64 = std::mem::size_of::<[[f32; 4]; 11]>() as u64;
 use crate::scene::{Figure, Scene};
 use crate::shapes::Shape;
@@ -139,7 +139,9 @@ const PHOTON_WORDS:u32={PHOTON_WORDS}u;
                 "\n",
                 include_str!("emission.wgsl"),
                 "\n",
-                include_str!("reuse.wgsl")
+                include_str!("reuse.wgsl"),
+                "\n",
+                include_str!("enhanced.wgsl")
             ),
             include_str!("study.wgsl"),
             include_str!("photons.wgsl")
@@ -223,6 +225,7 @@ pub enum Reuse {
     Off,
     Path,
     Bidirectional,
+    Enhanced,
 }
 impl WalkPass {
     fn new(d: &Device, traversal: Traversal, height: u32) -> Self {
@@ -562,11 +565,11 @@ impl Renderer {
         };
         let slots = [0, 1].map(|_| {
             d.create_texture(&TextureDescriptor {
-                label: Some("Path seed and inverse selection weight"),
+                label: Some("Path reservoirs"),
                 size: Extent3d {
                     width: rw,
                     height: rh,
-                    depth_or_array_layers: 1,
+                    depth_or_array_layers: if self.reuse == Reuse::Enhanced { 6 } else { 1 },
                 },
                 mip_level_count: 1,
                 sample_count: 1,
@@ -575,7 +578,10 @@ impl Renderer {
                 usage: TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING,
                 view_formats: &[],
             })
-            .create_view(&Default::default())
+            .create_view(&TextureViewDescriptor {
+                dimension: Some(TextureViewDimension::D2Array),
+                ..Default::default()
+            })
         });
         let order = self.pipelines.pixel_order(&self.gpu, width, height);
         let camera_height = self.profile.as_ref().map_or(TILE_HEIGHT, |p| p.height);
@@ -1088,6 +1094,11 @@ impl Renderer {
         data[BAND_OFFSET + 1] = self.glass_shapes as f32;
         data[BAND_OFFSET + 2] = glass_figures as f32;
         data[BAND_OFFSET + 3] = f32::from(self.is_adaptive);
+        data[BAND_OFFSET + 4] = f32::from(
+            self.reuse == Reuse::Enhanced
+                && depth > 0
+                && shapes.iter().all(|shape| shape.image.is_none()),
+        );
         let size_units = if glass > 0 && s.floor.translucency == 0. {
             s.caustic_size
         } else {

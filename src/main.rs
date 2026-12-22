@@ -101,16 +101,20 @@ struct App {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().collect();
     let is_benchmark = args.iter().any(|a| a == "--benchmark");
+    let is_enhanced_check = args.iter().any(|a| a == "--enhanced-check");
     let is_trace = args.iter().any(|a| a == "--trace-check");
     #[cfg(not(feature = "optix-trace"))]
     if is_trace {
         return Err("Rebuild with --features optix-trace".into());
     }
     let is_optix_check = args.iter().any(|a| a == "--optix-check");
-    let is_headless = args.iter().any(|a| a == "--headless") || is_optix_check || is_trace;
+    let is_headless =
+        args.iter().any(|a| a == "--headless") || is_optix_check || is_trace || is_enhanced_check;
     let is_transport = args.iter().any(|a| a == "--transport-check");
     let is_reuse_check = args.iter().any(|a| a == "--reuse-check");
-    if is_headless && ((!is_benchmark && !is_optix_check && !is_trace) || is_reuse_check) {
+    if is_headless
+        && ((!is_benchmark && !is_optix_check && !is_trace && !is_enhanced_check) || is_reuse_check)
+    {
         return Err("Use --headless with --benchmark and without --reuse-check.".into());
     }
     let profile = args
@@ -137,6 +141,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let is_ray_query = is_trace || args.iter().any(|a| a == "--ray-query");
     let is_hardware_preferred = is_ray_query || !args.iter().any(|a| a == "--compute");
     ray_query::configure(&mut options, is_ray_query, profile.is_some());
+    let is_enhanced = args.iter().any(|a| a == "--restir-pt-enhanced");
     let is_pt = args.iter().any(|a| a == "--restir-pt");
     let is_bdpt = args.iter().any(|a| a == "--restir-bdpt");
     let create_renderer = move |gpu| -> Result<Renderer, String> {
@@ -146,7 +151,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "Vulkan ray queries unavailable. Start without --ray-query for compute.".into(),
             );
         }
-        if is_pt {
+        if is_enhanced {
+            r.set_reuse(renderer::Reuse::Enhanced);
+        } else if is_pt {
             r.set_reuse(renderer::Reuse::Path);
         }
         if is_bdpt {
@@ -165,6 +172,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         #[cfg(feature = "optix-trace")]
         if is_trace {
             return renderer::trace::check(&mut renderer);
+        }
+        if is_enhanced_check {
+            return transport_check::enhanced(&mut renderer);
         }
         if is_optix_check {
             return optix::check(&mut renderer);
@@ -720,7 +730,7 @@ fn path_controls(
         inspector::popup(
             ui,
             "Path tracing",
-            "Switch off for direct light, reflections and glass. Switch on to restore diffuse bounces. ReSTIR PT reuses nearby paths. ReSTIR BDPT also traces light through glass onto visible surfaces.",
+            "Switch off for direct light, reflections and glass. Switch on to restore diffuse bounces. ReSTIR PT reuses nearby paths. Enhanced reconnects diffuse paths unless the scene has picture planes. ReSTIR BDPT also traces light through glass onto visible surfaces.",
         );
     });
     if !enabled {
@@ -731,6 +741,7 @@ fn path_controls(
         (Reuse::Off, "Standard"),
         (Reuse::Path, "ReSTIR PT"),
         (Reuse::Bidirectional, "ReSTIR BDPT"),
+        (Reuse::Enhanced, "ReSTIR PT Enhanced"),
     ];
     egui::ComboBox::from_id_salt("transport")
         .selected_text(methods[*method as usize].1)
@@ -742,6 +753,7 @@ fn path_controls(
         });
     if *method != Reuse::Off {
         ui.small(match method {
+            Reuse::Enhanced => "Experimental · Reconnects diffuse paths",
             Reuse::Path => "Experimental · Reuses nearby paths",
             _ => "Experimental · Traces glass caustics",
         })
