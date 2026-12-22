@@ -27,7 +27,7 @@ fn fon_integral(c:f32)->f32{
     return INV_PI*s*(acos(c)-s*c+(2./3.)*(c*(1.+s+s*s)/(1.+s)-1.));
 }
 
-// BRDF times pi also gives the throughput for cosine-weighted continuation.
+// BRDF scaled by pi.
 fn diffuse_response(surface:vec4f,n:vec3f,v:vec3f,l:vec3f)->vec3f{
     let rho=surface.rgb;
     let r=surface.w;
@@ -128,12 +128,62 @@ fn sample_surface(h:Hit,ray:vec3f,n:vec3f,g:vec3f,eta:f32,strength:f32,is_camera
     return SurfaceEvent(normalize(wi),weight,c,crosses);
 }
 
+// EON section 4, listings 2–4. A uniform component covers directions
+// outside the fitted clipped linearly transformed cosine (CLTC) lobe.
+struct DiffuseLobe {
+    frame:mat3x3f,
+    transform:mat3x3f,
+    uniform_weight:f32,
+    area:f32,
+}
+fn diffuse_lobe(n:vec3f,v:vec3f,r:f32)->DiffuseLobe{
+    let mu=clamp(dot(n,v),0.,1.);
+    let a=1.+r*(.303392+mu*(.111709*mu-.518982)+r*(.335918*mu-.276266));
+    let b=r*(1.15859*mu-1.16407+r*(.150815-.150105*mu))/(mu*mu*mu-1.43545);
+    let c=1.+r*(.20013+mu*(.261777*mu-.506373));
+    let d=r*(.540852+mu*(.475392*mu-1.01625))/(mu*(.0725628+mu)-1.0743);
+    let matrix=mat3x3f(vec3f(a,0,d),vec3f(0,c,0),vec3f(b,0,1));
+    var y=cross(n,v);
+    if dot(y,y)<1e-10{y=cross(n,select(vec3f(0,0,1),vec3f(1,0,0),abs(n.z)>.99));}
+    y=normalize(y);
+    let frame=mat3x3f(cross(y,n),y,n);
+    let mixture=pow(r,.1)*(.162925+mu*(-.372058+mu*(.538233-.290822*mu)));
+    return DiffuseLobe(frame,matrix,mixture,.5*(1.+inverseSqrt(1.+d*d)));
+}
+
+fn diffuse_direction(lobe:DiffuseLobe,u:vec2f)->vec3f{
+    let phi=6.283185307*u.y;
+    let azimuth=vec2f(cos(phi),sin(phi));
+    let p=lobe.uniform_weight;
+    if u.x<p{
+        let z=1.-u.x/p;
+        return lobe.frame*vec3f(sqrt(max(0.,1.-z*z))*azimuth,z);
+    }
+    var disk=sqrt((u.x-p)/(1.-p))*azimuth;
+    // The fitted shear changes sign very close to normal incidence.
+    let edge=sqrt(max(0.,1.-disk.y*disk.y));
+    disk.x=mix(select(-edge,edge,lobe.transform[0].z>0.),disk.x,lobe.area);
+    let wh=vec3f(disk,sqrt(max(0.,1.-dot(disk,disk))));
+    return normalize(lobe.frame*(lobe.transform*wh));
+}
+
+fn diffuse_pdf(lobe:DiffuseLobe,wi:vec3f)->f32{
+    let m=lobe.transform;
+    let local=wi*lobe.frame;
+    if local.z<=0.{return 0.;}
+    let adj=mat3x3f(cross(m[1],m[2]),cross(m[2],m[0]),cross(m[0],m[1]));
+    let wh=local*adj;
+    let jacobian=determinant(m)/dot(wh,wh);
+    let density=max(0.,wh.z)*jacobian*jacobian/lobe.area;
+    return INV_PI*mix(density,.5,lobe.uniform_weight);
+}
+
 // Density in solid angle, conditional on the selected material lobe.
 fn reflection_pdf(h:Hit,n:vec3f,v:vec3f,l:vec3f,eta:f32,strength:f32)->f32{
     let nl=dot(n,l);
     let nv=dot(n,v);
     if nl<=0. || nv<=0.{return 0.;}
-    if h.kind==0u{return nl*INV_PI;}
+    if h.kind==0u{return diffuse_pdf(diffuse_lobe(n,v,h.surface.w),l);}
     let a=h.surface.w*h.surface.w;
     if a==0.{return 0.;}
     let m=normalize(v+l);

@@ -106,7 +106,7 @@ fn photons(@builtin(global_invocation_id) id:vec3u){
         let p=origin+h.t*ray;
         power*=absorption(media.current.rgb,h.t);
         let layer=layers(object_id,h);
-        h.surface.w=coated_roughness(layer,h.surface.w);
+        h.surface.w=coated_roughness(layer,h.surface.w,h.ior);
         let strength=layer.specular;
         if h.kind>=2u{power*=transmission_fraction(layer,h,dot(face,ray));}
         if h.kind!=3u{

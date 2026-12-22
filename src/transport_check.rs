@@ -58,6 +58,23 @@ pub fn run(r: &mut Renderer) -> Result<()> {
             return Err(format!("linear sky: {px:?}").into());
         }
     }
+    check_sequence(r)?;
+    let coats = [
+        [0., 1.5, 0., -4.],
+        [1., 1., 0., -4.],
+        [0.5, 1.5, 0., -4.],
+        [1., 1.5, 0., -4.],
+    ];
+    let values = r.probe(&coats, 64)?;
+    for (i, [weight, ior, _, _]) in coats.into_iter().enumerate() {
+        let broadened =
+            (0.3_f64.powi(4) + 2. * (1. - 1. / f64::from(ior)) * 0.7_f64.powi(4)).powf(0.25);
+        let expected = 0.3 + f64::from(weight) * (broadened - 0.3);
+        let actual = values[coats.len() + i * 64][0];
+        if (f64::from(actual) - expected).abs() > 1e-5 {
+            return Err(format!("Coat IOR {ior} expected {expected}, got {actual}").into());
+        }
+    }
     check_sampling(r)?;
     check_boundaries(r, s.clone(), &dir)?;
     check_interfaces(r, s.clone())?;
@@ -678,42 +695,106 @@ fn check_sampling(r: &Renderer) -> Result<()> {
     let cases = [
         [0., 1., 0., -2.],
         [1., 1., 0., -2.],
+        [0.36, 0.65, 0., -2.],
         [1., 0.5, 0., -2.],
         [1., 0.1, 0., -2.],
     ];
-    let data = r.probe(&cases, 4096)?;
-    for (case, rows) in cases.iter().zip(data[cases.len()..].chunks_exact(4096)) {
-        let mean = |k: usize| rows.iter().map(|v| f64::from(v[k])).sum::<f64>() / 4096.;
-        println!(
-            "rough={} cosine={} grey={} white={} valid={} pdf={}",
-            case[0],
-            case[1],
-            mean(0),
-            mean(1),
-            mean(2),
-            mean(3)
-        );
-    }
-    let normal = &data[cases.len() + 4096..cases.len() + 8192];
-    let grey = normal.iter().map(|v| f64::from(v[0])).sum::<f64>() / 4096.;
+    const LANES: usize = 4096;
+    let data = r.probe(&cases, LANES as u32)?;
+    let (evaluated, sampled) = data[cases.len()..].split_at(cases.len() * LANES);
+    let mean = |rows: &[[f32; 4]], k: usize| {
+        rows.iter().map(|v| f64::from(v[k])).sum::<f64>() / LANES as f64
+    };
+    let variance = |rows: &[[f32; 4]], k: usize| {
+        rows.iter()
+            .map(|v| (f64::from(v[k]) - 1.).powi(2))
+            .sum::<f64>()
+            / LANES as f64
+    };
     let pi = std::f64::consts::PI;
-    let a = 1. / (1.5 - 2. / (3. * pi));
-    let avg = a * (1. + 2. / 3. - 28. / (15. * pi));
-    let expected = 0.5 * a + 0.5 * avg / (1. + avg) * (1. - a);
-    if (grey - expected).abs() > 0.001 {
-        return Err(format!("EON expected {expected}, got {grey}").into());
-    }
-    for rows in data[cases.len()..].chunks_exact(4096).take(cases.len()) {
-        let energy = rows.iter().map(|v| f64::from(v[1])).sum::<f64>() / 4096.;
-        if (energy - 1.).abs() > 0.002
-            || rows.iter().any(|v| {
+    for ((case, eval), samples) in cases
+        .iter()
+        .zip(evaluated.chunks_exact(LANES))
+        .zip(sampled.chunks_exact(LANES))
+    {
+        let rough = f64::from(case[0]);
+        let c = f64::from(case[1]);
+        let sin = (1. - c * c).sqrt();
+        let a = 1. / (1. + rough * (0.5 - 2. / (3. * pi)));
+        let avg = a * (1. + rough * (2. / 3. - 28. / (15. * pi)));
+        let g = sin * (c.acos() - sin * c) + (2. / 3.) * (sin / c * (1. - sin.powi(3)) - sin);
+        let single = a * (1. + rough * g / pi);
+        let grey = 0.5 * single + 0.5 * avg / (1. + avg) * (1. - single);
+        println!(
+            "rough={rough} cosine={c} grey={} white={} valid={} pdf={} sampled={} mass={} variance cosine={} CLTC={}",
+            mean(eval, 0),
+            mean(eval, 1),
+            mean(eval, 2),
+            mean(eval, 3),
+            mean(samples, 0),
+            mean(samples, 1),
+            variance(eval, 1),
+            variance(samples, 0)
+        );
+        if (mean(eval, 0) - grey).abs() > 0.001
+            || (mean(eval, 1) - 1.).abs() > 0.002
+            || eval.iter().any(|v| {
                 !v.iter().all(|x| x.is_finite())
                     || v[2] != 1.
                     || (f64::from(v[3]) - 0.5 / pi).abs() > 1e-5
             })
         {
-            return Err("Diffuse furnace or bounded GGX density mismatch".into());
+            return Err(format!("EON or bounded GGX mismatch at {case:?}").into());
         }
+        if (mean(samples, 0) - 1.).abs() > 0.003
+            || (mean(samples, 1) - 1.).abs() > 0.003
+            || samples
+                .iter()
+                .any(|v| v[2] < 0. || v[3] <= 0. || !v.iter().all(|x| x.is_finite()))
+        {
+            return Err(format!("Diffuse sampling energy or density mismatch at {case:?}").into());
+        }
+        if c < 0.6 && variance(samples, 0) >= variance(eval, 1) {
+            return Err("No grazing variance reduction".into());
+        }
+    }
+    Ok(())
+}
+
+fn check_sequence(r: &Renderer) -> Result<()> {
+    let data = r.probe(&[[0., 0., 0., -3.]; 64], 256)?;
+    let sequences = &data[64..64 + 256 * 64];
+    let mut worst = 0;
+    for bits in [6, 7, 8] {
+        let count = 1 << bits;
+        let mut squared = 0.;
+        for pixel in sequences.chunks_exact(256) {
+            let hits = pixel[..count]
+                .iter()
+                .filter(|p| p[0] + 0.7 * p[1] < 0.8)
+                .count();
+            squared += (hits as f64 / count as f64 - 0.45).powi(2);
+            for x in 0..=bits {
+                for y in 0..=bits - x {
+                    let z = bits - x - y;
+                    let mut bins = [0u16; 256];
+                    for p in &pixel[..count] {
+                        let cell = |i: usize, b: usize| (p[i] * (1usize << b) as f32) as usize;
+                        let index = (cell(0, x) << (y + z)) + (cell(1, y) << z) + cell(2, z);
+                        bins[index] += 1;
+                        worst =
+                            worst.max(bins[index].saturating_sub(if bits == 7 { 2 } else { 1 }));
+                    }
+                }
+            }
+        }
+        println!(
+            "Subpixel edge {count} spp RMSE {:.6}",
+            (squared / 64.).sqrt()
+        );
+    }
+    if worst != 0 {
+        return Err(format!("3D sample strata overfilled by {worst}").into());
     }
     Ok(())
 }

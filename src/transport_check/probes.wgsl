@@ -3,6 +3,19 @@
 fn probe(@builtin(global_invocation_id) id:vec3u,@builtin(num_workgroups) groups:vec3u){
     let params=history[id.y];
     let index=groups.y+id.y*groups.x*64u+id.x;
+    if params.w == -4.{
+        var layer:Layers;
+        layer.coat=params.x;
+        layer.coat_roughness=.7;
+        history[index]=vec4f(coated_roughness(layer,.3,params.y));
+        return;
+    }
+    if params.w == -3.{
+        let primary=primary_sample(id.y,id.x);
+        first_dimension=primary.z;
+        history[index]=vec4f(primary.xy,random(),0.);
+        return;
+    }
     if params.w == -2.{
         let n=vec3f(0,0,1);
         let c=params.y;
@@ -12,11 +25,20 @@ fn probe(@builtin(global_invocation_id) id:vec3u,@builtin(num_workgroups) groups
         let event=sample_surface(h,-n,n,n,1.,1.,true);
         let pdf=reflection_pdf(h,n,n,n,1.,1.);
         let surface=vec4f(.5,1.,1.,params.x);
-        let mu=sqrt((f32(id.x)+.5)/4096.);
-        let phi=6.283185307*f32(reverseBits(id.x))*2.3283064365386963e-10;
+        let lanes=groups.x*64u;
+        let u=vec2f((f32(id.x)+.5)/f32(lanes),f32(reverseBits(id.x))*2.3283064365386963e-10);
+        let mu=sqrt(u.x);
+        let phi=6.283185307*u.y;
         let l=vec3f(sqrt(1.-mu*mu)*vec2f(cos(phi),sin(phi)),mu);
         let diffuse=response(surface,n,v,l,0u,1.,0.);
         history[index]=vec4f(diffuse.xy/INV_PI,select(0.,1.,event.weight>0.),pdf);
+        let matte=Hit(0.,n,surface,0u,1.,0.);
+        let sampled=diffuse_direction(diffuse_lobe(n,v,params.x),u);
+        let density=reflection_pdf(matte,n,v,sampled,1.,0.);
+        let throughput=response(surface,n,v,sampled,0u,1.,0.).y*sampled.z/density;
+        let uniform=vec3f(sqrt(1.-u.x*u.x)*vec2f(cos(phi),sin(phi)),u.x);
+        let mass=reflection_pdf(matte,n,v,uniform,1.,0.)*6.283185307;
+        history[index+groups.y*lanes]=vec4f(throughput,mass,sampled.z,density);
         return;
     }
     if params.w<0.{

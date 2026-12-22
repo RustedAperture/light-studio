@@ -23,7 +23,30 @@ struct Settings {
 @group(0) @binding(2) var<storage,read_write> history: array<vec4f>;
 @group(0) @binding(3) var<storage,read> mask: array<f32>;
 var<private> seed: u32;
+// Ahmed, Pharr & Huang (2026), Fig. 15. Apply the common O2m3
+// transform to all axes together, with a per-pixel digital shift.
+fn primary_sample(pixel:u32,sample_id:u32)->vec3f{
+    let v=reverseBits(sample_id);
+    let adjacent=((v>>1u)&0x45145145u)^((v<<1u)&0x8a28a28au);
+    var q=vec3u(v,adjacent^(v&0xb5eb5eb5u),adjacent^(v&0x7ad7ad7au));
+    q^=((q<<vec3u(2))&vec3u(0xf3cf3cf3u))^((q<<vec3u(3))&vec3u(0x41041041u));
+    q^=(q<<vec3u(4))&vec3u(0x3f03f03fu);
+    q^=(q<<vec3u(8))&vec3u(0x0fff000fu);
+    q^=(q<<vec3u(16))&vec3u(0x00ffffffu);
+    var shift=3u*vec3u(pixel)+vec3u(1,2,3);
+    shift=(shift^(shift>>vec3u(16)))*0x7feb352du;
+    shift=(shift^(shift>>vec3u(15)))*0x846ca68bu;
+    shift^=shift>>vec3u(16);
+    return vec3f((q^shift)>>vec3u(8))/16777216.;
+}
+
+var<private> first_dimension:f32 = -1.;
 fn random()->f32{
+    if first_dimension>=0.{
+        let value=first_dimension;
+        first_dimension=-1.;
+        return value;
+    }
     seed=seed*1664525u+1013904223u;
     var x=seed;
     x=(x^(x>>16u))*2246822519u;
@@ -349,7 +372,7 @@ fn visibility(p:vec3f,dir:vec3f,distance:f32,focus:bool)->vec3f{
         if focus && receiver && h.kind==2u{return vec3f(0);}
         let cosine=dot(face,dir);
         let layer=layers(object_id,h);
-        h.surface.w=coated_roughness(layer,h.surface.w);
+        h.surface.w=coated_roughness(layer,h.surface.w,h.ior);
         transmission*=transmission_fraction(layer,h,cosine);
         let strength=layer.specular;
         if focus && h.radius>0. && cosine<0.{
@@ -455,14 +478,15 @@ fn layers(id:u32,h:Hit)->Layers{
     return Layers(h.surface.rgb,0.,select(0.,1.,h.kind==1u),select(0.,1.,h.kind==2u),1.,0.,0.,0.,0.,1.,vec4f(0.));
 }
 
-// The coat also scatters light returning from the base. Combine the
-// two GGX slope widths without sharpening a rough substrate.
-fn coated_roughness(m:Layers,rough:f32)->f32{
-    if m.coat==0. || m.coat_roughness==0.{return rough;}
-    let width=m.coat*m.coat_roughness*m.coat_roughness;
-    return sqrt(mix(rough*rough,1.,width));
+// OpenPBR (2025), eq. 86. The reflected path crosses the coat twice.
+// The current material supplies one IOR for both interfaces.
+fn coated_roughness(m:Layers,rough:f32,ior:f32)->f32{
+    if m.coat==0. || m.coat_roughness==0. || ior<=1.{return rough;}
+    let a=rough*rough;
+    let coat=m.coat_roughness*m.coat_roughness;
+    let variance=a*a+2.*(1.-1./ior)*coat*coat;
+    return mix(rough,sqrt(sqrt(min(1.,variance))),m.coat);
 }
-
 
 fn coat_fraction(m:Layers,cosine:f32,ior:f32)->f32{
     if m.coat==0.{return 0.;}
@@ -573,7 +597,8 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
             if previous_pdf>0.{balance=mis(previous_pdf,surface_pdf(emission,h.t,abs(dot(face,ray))));}
             light+=weight*emission.rgb*balance;
         }
-        h.surface.w=coated_roughness(layer,h.surface.w);
+        let diffuse_roughness=h.surface.w;
+        h.surface.w=coated_roughness(layer,h.surface.w,h.ior);
         let strength=layer.specular;
         let is_exit=h.kind==2u && !entering;
         var scatter=false;
@@ -602,6 +627,7 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
                     }else{
                         weight*=1.+shine;
                         h.kind=0u;
+                        h.surface.w=diffuse_roughness;
                         scatter=layer.depth>0. && random()<layer.scattering;
                         if !scatter {weight*=1.-layer.absorption;}
                     }
@@ -693,9 +719,11 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
         let colour=select(min(h.surface.rgb,vec3f(1.)),h.surface.rgb,diffuse==0.);
         let view=-ray;
         if cfg.ao>0. && diffuse==0.{weight*=ambient_shading(origin,outward);}
-        ray=normalize(outward+sphere_direction());
-        weight*=diffuse_response(vec4f(colour,h.surface.w),outward,view,ray);
-        previous_pdf=max(0.,dot(outward,ray))*INV_PI;
+        let lobe=diffuse_lobe(outward,view,h.surface.w);
+        ray=diffuse_direction(lobe,vec2f(random(),random()));
+        previous_pdf=diffuse_pdf(lobe,ray);
+        if previous_pdf<=0.{break;}
+        weight*=diffuse_response(vec4f(colour,h.surface.w),outward,view,ray)*(dot(outward,ray)*INV_PI/previous_pdf);
         sky_path_pdf=previous_pdf;
         if diffuse>=cfg.depth{
             light+=weight*mis(previous_pdf,sky_pdf(ray))*environment(ray)*visibility(origin,ray,1000.,false);
@@ -711,7 +739,9 @@ fn main(@builtin(global_invocation_id) id:vec3u){
     if any(id.xy>=size){return;}
     let index=id.y*size.x+id.x;
     seed=index+u32(cfg.sample_id)*79219u;
-    let uv=(vec2f(id.xy)+vec2f(random(),random())-.5*vec2f(size))/f32(size.y);
+    let primary=primary_sample(index,u32(cfg.sample_id));
+    first_dimension=primary.z;
+    let uv=(vec2f(id.xy)+primary.xy-.5*vec2f(size))/f32(size.y);
     let shift=uv.x*cfg.right.xyz-uv.y*cfg.up.xyz;
     let ray=normalize(cfg.forward.xyz+(1.-cfg.camera.w)*shift);
     let backdrop=normalize(cfg.forward.xyz+shift/cfg.backdrop_scale);
