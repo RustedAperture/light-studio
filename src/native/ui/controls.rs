@@ -27,7 +27,24 @@ impl Field {
                 _ => {}
             }
         }
-        app.nav.is_locked && matches!(self, Self::OrthoHeight | Self::Zoom | Self::Pivot(_))
+        app.nav.is_locked
+            && matches!(
+                self,
+                Self::OrthoHeight
+                    | Self::Focal
+                    | Self::SensorWidth
+                    | Self::SensorHeight
+                    | Self::Ratio
+                    | Self::Zoom
+                    | Self::Pivot(_)
+            )
+    }
+    pub fn is_display_only(self, app: &App) -> bool {
+        matches!(
+            self,
+            Self::Exposure | Self::Iso | Self::WhiteBalance | Self::Tint
+        ) || (matches!(self, Self::Focus | Self::Aperture)
+            && (app.nav.is_sharp_preview || app.s.camera.pupil_radius() == 0.))
     }
     fn is_light_output(self) -> bool {
         matches!(
@@ -38,6 +55,9 @@ impl Field {
     fn slider_step(self, value: f32) -> f32 {
         if self == Self::Temperature {
             return 100.;
+        }
+        if self == Self::Exposure {
+            return 1. / 3.;
         }
         if matches!(self, Self::Joint(..)) {
             return 0.5;
@@ -82,7 +102,11 @@ impl Field {
         let suffix = self.suffix();
         match self {
             Self::SamplePower => (1u32 << shown.round() as u32).to_string(),
-            Self::Temperature | Self::WhiteBalance | Self::Bounces => format!("{shown:.0}{suffix}"),
+            Self::Aperture => format!("f/{shown:.2}"),
+            Self::Ratio => format!("{shown:.4}"),
+            Self::Iso | Self::Temperature | Self::WhiteBalance | Self::Bounces => {
+                format!("{shown:.0}{suffix}")
+            }
             Self::Finish(_) if !suffix.is_empty() => {
                 let number = format!("{shown:.4}");
                 return format!(
@@ -134,6 +158,9 @@ impl Field {
             | Self::SkyRotation
             | Self::SunSize => "°",
             Self::Temperature | Self::WhiteBalance => " K",
+            Self::SensorWidth | Self::SensorHeight | Self::Focal => " mm",
+            Self::Focus => " m",
+            Self::Exposure => " EV",
             Self::FlySpeed => " m/s",
             _ if self.factor() != 1. => " m",
             _ => "",
@@ -152,6 +179,17 @@ impl Scrub {
             let count: u32 = text.parse().ok()?;
             return (count.is_power_of_two() && count <= 1 << scene::MAX_SAMPLE_POWER)
                 .then(|| count.ilog2() as f32);
+        }
+        if self.field == Field::Ratio
+            && let Some((a, b)) = text.split_once(':')
+        {
+            let a = a.trim().parse::<f32>().ok()?;
+            let b = b.trim().parse::<f32>().ok()?;
+            if a <= 0. || b <= 0. {
+                return None;
+            }
+            let ratio = a / b;
+            return (self.min..=self.max).contains(&ratio).then_some(ratio);
         }
         let value = text.parse::<f32>().ok()? / self.field.factor();
         value.is_finite().then(|| value.clamp(self.min, self.max))
@@ -433,7 +471,15 @@ impl Studio {
                     move |x| x.ln_1p() / span,
                     move |t| (t * span).exp_m1().min(max),
                 ))
-            } else if matches!(field, Field::FlySpeed | Field::OrthoHeight) {
+            } else if matches!(
+                field,
+                Field::FlySpeed
+                    | Field::Focal
+                    | Field::Focus
+                    | Field::Iso
+                    | Field::Aperture
+                    | Field::OrthoHeight
+            ) {
                 slider.mapping(gpui::base::ValueMapping::Logarithmic)
             } else {
                 slider
@@ -447,7 +493,7 @@ impl Studio {
                     s.app.begin_edit();
                     s.drag = Some(Drag::Slider);
                     s.app.adjust(field, v.start());
-                    s.submit(true);
+                    s.submit(!field.is_display_only(&s.app));
                     cx.notify();
                 }
                 SliderEvent::Release(_) => s.release(cx),
@@ -521,7 +567,7 @@ impl Studio {
         let is_compact = is_nested || !matches!(field, Field::Finish(_)) && label.len() >= 11;
         row()
             .min_h(px(26.))
-            .gap(px(6.))
+            .gap(px(if field == Field::Exposure { 2. } else { 6. }))
             .min_w_0()
             .child(
                 row()
@@ -554,7 +600,15 @@ impl Studio {
             )
             .child(
                 row()
-                    .w(px(if is_compact { 52. } else { 65. }))
+                    .w(px(
+                        if matches!(field, Field::Exposure | Field::Focal | Field::Iso) {
+                            76.
+                        } else if is_compact {
+                            52.
+                        } else {
+                            65.
+                        },
+                    ))
                     .flex_shrink_0()
                     .child(self.number(field, value, [min, max], cx)),
             )
@@ -1154,5 +1208,40 @@ impl gpui::RenderOnce for ColorSelect {
                 .child(Input::new(picker.hex_input()).small()),
         );
         base.child(popup.child(content))
+    }
+}
+
+#[test]
+fn physical_camera_ratio_entry() {
+    let input = Scrub {
+        field: Field::Ratio,
+        start: 0.,
+        value: 1.5,
+        min: 0.2,
+        max: 5.,
+        step: 0.01,
+        is_dragged: false,
+    };
+    for (text, value) in [
+        ("16:9", Some(16. / 9.)),
+        ("2 : 3", Some(2. / 3.)),
+        ("1.25", Some(1.25)),
+        ("1:0", None),
+        ("-3:-2", None),
+    ] {
+        assert_eq!(input.parse(text), value);
+    }
+}
+
+#[test]
+fn physical_camera_drag_uses_active_lens() {
+    let mut app = App::new().unwrap();
+    for sharp in [true, false] {
+        app.nav.is_sharp_preview = sharp;
+        for field in [Field::Focus, Field::Aperture] {
+            assert_eq!(field.is_display_only(&app), sharp);
+        }
+        assert!(Field::Exposure.is_display_only(&app));
+        assert!(!Field::Focal.is_display_only(&app));
     }
 }

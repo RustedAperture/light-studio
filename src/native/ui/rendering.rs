@@ -255,7 +255,9 @@ impl Studio {
             "Export",
             "Viewport",
             self.export_size,
-            self.app.settings.extent(self.size, self.export_size),
+            self.app
+                .settings
+                .camera_extent(self.app.s.camera, self.size, self.export_size),
             !is_exporting,
             cx,
             |s, v, cx| {
@@ -298,7 +300,10 @@ impl Studio {
 
     fn render_controls(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let settings = self.app.settings;
-        let is_adaptive_available = settings.reuse_for(self.app.s.depth) == Reuse::Off;
+        let is_lens_active =
+            self.app.s.camera.pupil_radius() > 0. && !self.app.nav.is_sharp_preview;
+        let is_adaptive_available =
+            is_lens_active || settings.reuse_for(self.app.s.depth) == Reuse::Off;
         let is_hardware_available = self
             .progress
             .as_ref()
@@ -323,7 +328,7 @@ impl Studio {
             "Viewport",
             "Native",
             settings.viewport,
-            settings.extent(self.size, Resolution::Automatic),
+            settings.camera_extent(self.app.s.camera, self.size, Resolution::Automatic),
             true,
             cx,
             |s, v, cx| {
@@ -413,7 +418,9 @@ impl Studio {
                     )),
                 ),
             ));
-            if settings.reuse != Reuse::Off {
+            if settings.reuse != Reuse::Off && is_lens_active {
+                body = body.child(note("Depth of field uses Standard rendering"));
+            } else if settings.reuse != Reuse::Off {
                 body = body.child(note(match settings.reuse {
                     Reuse::Enhanced => "Experimental · Reconnects diffuse paths",
                     Reuse::Path => "Experimental · Reuses nearby paths",

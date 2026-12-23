@@ -12,6 +12,7 @@ mod editor;
 mod editor_ui;
 mod emitters;
 mod figures;
+mod focus;
 mod history;
 mod inspector;
 mod light_ui;
@@ -538,6 +539,7 @@ impl eframe::App for App {
                 let h = rect.height().min(rect.width() / 1.49);
                 let view =
                     egui::Rect::from_center_size(rect.center(), vec2(rect.width().min(2.4 * h), h));
+                let view = self.s.camera.frame(view);
                 let mut moving =
                     !self.files.blocks_flight() && self.nav.input(&ctx, view, &mut self.s.camera);
                 let camera = self.s.camera;
@@ -550,6 +552,19 @@ impl eframe::App for App {
                 );
                 let is_editable =
                     !self.files.is_busy() && !ctx.input(|i| i.pointer.secondary_down());
+                let is_focusing = is_editable
+                    && !camera.is_ortho
+                    && camera.lens.is_some()
+                    && surface.clicked()
+                    && ui.input(|i| i.modifiers.shift);
+                if is_focusing
+                    && let Some(p) = surface.interact_pointer_pos()
+                    && let Some(depth) = self.focus_at(view, p)
+                    && let Some(l) = &mut self.s.camera.lens
+                {
+                    l.focus_m = depth;
+                }
+                let is_editable = is_editable && !is_focusing;
                 if is_editable && self.tab != Tab::Materials && !self.nav.is_clean {
                     if self.tab == Tab::Stage
                         && surface.clicked()
@@ -646,20 +661,28 @@ impl eframe::App for App {
                     && ctx.input(|i| i.pointer.primary_down())
                     && self.history.changes_render(&self.s, &self.editors);
                 let geometry = self.s.room.geometry(stages[self.s.is_study as usize]);
-                self.r.set_reuse(if self.s.depth == 0 {
-                    renderer::Reuse::Off
-                } else {
-                    self.transport
-                });
-                let was_complete = self.r.samples == self.s.samples;
-                let visible;
-                let scene =
-                    if self.s.is_figure_visible && self.s.figures.iter().all(|f| f.is_visible) {
-                        &self.s
+                self.r
+                    .set_reuse(if self.s.depth == 0 || camera.pupil_radius() > 0. {
+                        renderer::Reuse::Off
                     } else {
-                        visible = self.s.visible_scene();
-                        &visible
-                    };
+                        self.transport
+                    });
+                let was_complete = self.r.samples == self.s.samples;
+                let mut visible;
+                let scene = if !self.nav.is_sharp_preview
+                    && self.s.is_figure_visible
+                    && self.s.figures.iter().all(|f| f.is_visible)
+                {
+                    &self.s
+                } else {
+                    visible = self.s.visible_scene();
+                    if self.nav.is_sharp_preview
+                        && let Some(l) = &mut visible.camera.lens
+                    {
+                        l.is_enabled = false;
+                    }
+                    &visible
+                };
                 let id = self.r.render(scene, &geometry, size, moving);
                 if !was_complete && self.r.samples == self.s.samples {
                     ctx.request_repaint();

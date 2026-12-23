@@ -1,3 +1,5 @@
+#[cfg(feature = "native")]
+pub mod camera;
 mod reference;
 use crate::{
     lighting::Lamp,

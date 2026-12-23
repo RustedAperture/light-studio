@@ -197,7 +197,52 @@ impl Navigation {
                             .custom_parser(crate::inspector::parse_cm)
                             .suffix(" cm"),
                     );
+                } else if let Some(l) = &mut camera.lens {
+                    ui.add(
+                        egui::Slider::new(&mut l.sensor.x, 1.0..=120.)
+                            .text("Sensor width")
+                            .suffix(" mm"),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut l.sensor.y, 1.0..=120.)
+                            .text("Sensor height")
+                            .suffix(" mm"),
+                    );
+                    let mut ratio = l.sensor.x / l.sensor.y;
+                    if ui
+                        .add(egui::Slider::new(&mut ratio, 0.2..=5.).text("Aspect ratio"))
+                        .changed()
+                    {
+                        l.set_ratio(ratio);
+                    }
+                    ui.add(
+                        egui::Slider::new(&mut l.focal_mm, 5.0..=600.)
+                            .logarithmic(true)
+                            .text("Focal length")
+                            .suffix(" mm"),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut l.aperture, 0.7..=64.)
+                            .logarithmic(true)
+                            .text("Aperture"),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut l.focus_m, 0.01..=1000.)
+                            .logarithmic(true)
+                            .text("Focus")
+                            .suffix(" m"),
+                    );
+                    let [h, v] = l.angles();
+                    ui.label(format!("Field of view {h:.1}° × {v:.1}°"));
+                    ui.checkbox(&mut self.is_sharp_preview, "Sharp preview");
+                    ui.label("Shift-click to focus");
                 } else {
+                    if ui.button("Enable physical camera").clicked() {
+                        camera.lens = Some(Lens {
+                            focal_mm: 24. / camera.span(),
+                            ..Default::default()
+                        });
+                    }
                     crate::controls::slider_row(
                         ui,
                         |ui| {
@@ -279,6 +324,7 @@ mod tests {
                 position: vec3(2.1, 2.5, 3.9),
                 yaw: -0.48,
                 pitch: -0.3,
+                lens: None,
                 fov: 49.,
                 height: 2.5,
                 is_ortho,

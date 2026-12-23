@@ -114,7 +114,21 @@ impl Studio {
         }
         self.focus.focus(w, cx);
         let p = position(e.position);
-        let view = rect(w);
+        let view = self.app.s.camera.frame(rect(w));
+        if !view.contains(p) {
+            return;
+        }
+        if e.button == MouseButton::Left
+            && e.modifiers.shift
+            && !self.app.s.camera.is_ortho
+            && self.app.s.camera.lens.is_some()
+            && self.app.tab != Tab::Builder
+        {
+            if let Some(distance) = self.app.focus_at(view, p) {
+                self.edit(cx, |a| a.adjust(ui::Field::Focus, distance));
+            }
+            return;
+        }
         if self.desk.build.detail.is_some() {
             if e.button == MouseButton::Left {
                 self.press_opening(view, p, cx);
@@ -275,10 +289,11 @@ impl Studio {
         }
         let p = position(e.position);
         let a = &mut self.app;
+        let view = a.s.camera.frame(rect(w));
         match drag {
             Drag::Build(handle) => {
                 a.begin_edit();
-                handle.change(a, rect(w), p);
+                handle.change(a, view, p);
             }
             Drag::Rotate {
                 ring,
@@ -287,12 +302,12 @@ impl Studio {
                 degrees,
                 ..
             } => {
-                let delta = ring.delta(a.s.camera, rect(w), *start, p).to_degrees();
+                let delta = ring.delta(a.s.camera, view, *start, p).to_degrees();
                 a.begin_edit();
                 *degrees = a.rotate_selected(*initial, ring.normal, delta);
             }
             Drag::Joint(joint, axis, ring, last) => {
-                let delta = ring.delta(a.s.camera, rect(w), *last, p).to_degrees();
+                let delta = ring.delta(a.s.camera, view, *last, p).to_degrees();
                 *last = p;
                 if delta == 0. {
                     return;
@@ -393,7 +408,8 @@ impl Studio {
             }
             Drag::Slider | Drag::Opening(_) => return,
         }
-        self.submit(true);
+        let moving = !matches!(drag,Drag::Scrub(scrub) if scrub.field.is_display_only(a));
+        self.submit(moving);
         cx.notify();
     }
     pub fn release(&mut self, cx: &mut Context<Self>) {
@@ -448,8 +464,14 @@ impl Studio {
         }
         cx.notify();
     }
-    pub fn zoom(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.desk.build.detail.is_some()
+    pub fn zoom(&mut self, e: &ScrollEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if !self
+            .app
+            .s
+            .camera
+            .frame(rect(w))
+            .contains(position(e.position))
+            || self.desk.build.detail.is_some()
             || (self.app.nav.is_locked && self.app.tab != Tab::Builder)
             || self.drag.is_some()
         {
@@ -481,7 +503,13 @@ impl Studio {
     }
     pub fn step(&mut self, is_redo: bool, cx: &mut Context<Self>) {
         self.release(cx);
-        self.app.step_edit(is_redo);
+        if let Some(scene_camera) = &mut self.desk.camera {
+            std::mem::swap(scene_camera, &mut self.app.s.camera);
+            self.app.step_edit(is_redo);
+            std::mem::swap(scene_camera, &mut self.app.s.camera);
+        } else {
+            self.app.step_edit(is_redo);
+        }
         if !self.app.selection.is_empty() {
             self.app.pane = None;
         }

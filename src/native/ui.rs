@@ -43,6 +43,13 @@ pub enum Field {
     Azimuth,
     Elevation,
     Exposure,
+    Iso,
+    SensorWidth,
+    SensorHeight,
+    Ratio,
+    Focal,
+    Aperture,
+    Focus,
     Bounces,
     SamplePower,
     Zoom,
@@ -190,6 +197,20 @@ impl App {
                 self.s.samples = 1 << (value.round() as u32).min(scene::MAX_SAMPLE_POWER)
             }
             Exposure => self.s.display.stops = value,
+            Iso => self.s.display.iso = value,
+            SensorWidth | SensorHeight | Ratio | Focal | Aperture | Focus => {
+                if let Some(l) = &mut self.s.camera.lens {
+                    match field {
+                        SensorWidth => l.sensor.x = value,
+                        SensorHeight => l.sensor.y = value,
+                        Ratio => l.set_ratio(value),
+                        Focal => l.focal_mm = value,
+                        Aperture => l.aperture = value,
+                        Focus => l.focus_m = value,
+                        _ => unreachable!(),
+                    }
+                }
+            }
             Zoom => self.s.camera.fov = value,
         }
     }
@@ -409,6 +430,8 @@ impl Render for Studio {
             }
             root = self.build_bar(root, rect, cx);
         }
+        let window_rect = rect;
+        let rect = self.app.s.camera.frame(rect);
         if let Some(pose) = self.pose_handles(rect) {
             root = root.child(pose.draw(self.desk.joint, self.drag.as_ref()));
         } else if self.desk.build.detail.is_none()
@@ -418,6 +441,7 @@ impl Render for Studio {
             root = self.transform_bar(root, rect, cx);
         }
         root = self.app.guides(root, rect);
+        let rect = window_rect;
         let is_compact = rect.width() < 900.;
         let is_above_tools =
             is_compact && self.app.tab == Tab::Builder && self.desk.build.detail.is_none();

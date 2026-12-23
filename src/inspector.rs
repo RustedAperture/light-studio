@@ -89,6 +89,13 @@ pub fn exposure(ui: &mut Ui, d: &mut Display) {
         crate::controls::switch(ui, &mut d.is_auto, "Auto exposure");
         help(ui, CAMERA, "Auto exposure");
     });
+    if !d.is_auto {
+        ui.add(
+            egui::Slider::new(&mut d.iso, 25.0..=102400.)
+                .logarithmic(true)
+                .text("ISO"),
+        );
+    }
     for (key, value, range, unit) in [
         ("Exposure compensation", &mut d.stops, -12.0..=12., " stops"),
         ("White balance", &mut d.kelvin, 2000.0..=12000., " K"),

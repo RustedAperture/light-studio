@@ -172,6 +172,14 @@ impl Scene {
     pub fn new_studio() -> Self {
         let mut scene = Self {
             floor_size: glam::Vec2::splat(4. / METRES_PER_UNIT),
+            camera: crate::camera::Camera {
+                lens: Some(Default::default()),
+                ..Default::default()
+            },
+            display: crate::display::Display {
+                is_auto: true,
+                ..Default::default()
+            },
             ..Default::default()
         };
         scene.lighting.sun.intensity = 100_000.;
@@ -188,6 +196,12 @@ impl Scene {
         previous.display = other.display;
         previous.is_greyscale = other.is_greyscale;
         previous.camera.orbit_point = other.camera.orbit_point;
+        if let (Some(a), Some(b)) = (&mut previous.camera.lens, other.camera.lens)
+            && (other.camera.is_ortho || (!a.is_enabled && !b.is_enabled))
+        {
+            a.focus_m = b.focus_m;
+            a.aperture = b.aperture;
+        }
         previous.samples = other.samples;
         for (figure, next) in previous.figures.iter_mut().zip(&other.figures) {
             figure.is_ground_ignored = next.is_ground_ignored;
@@ -247,4 +261,19 @@ fn hiding_a_figure_filters_only_the_render_copy() {
     assert_eq!(visible.figures.len(), 1);
     assert_eq!(visible.figures[0].model, "BodyKun");
     assert_eq!(scene.figures.len(), 2);
+}
+
+#[test]
+fn physical_camera_invalidation() {
+    let mut s = Scene::new_studio();
+    for is_enabled in [true, false] {
+        s.camera.lens.as_mut().unwrap().is_enabled = is_enabled;
+        let mut next = s.clone();
+        next.display.stops = 1.;
+        assert!(s.same_render(&next));
+        next.camera.lens.as_mut().unwrap().focus_m = 2.;
+        assert_eq!(s.same_render(&next), !is_enabled);
+        next.camera.lens.as_mut().unwrap().focal_mm = 85.;
+        assert!(!s.same_render(&next));
+    }
 }

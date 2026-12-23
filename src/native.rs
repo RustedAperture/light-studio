@@ -12,6 +12,7 @@ mod editor;
 mod emitters;
 #[path = "native/files.rs"]
 mod files;
+mod focus;
 mod history;
 #[path = "native/input.rs"]
 mod input;
@@ -32,6 +33,8 @@ mod platform;
 #[path = "native/windows.rs"]
 mod platform;
 mod poses;
+#[path = "native/present.rs"]
+mod present;
 mod project;
 mod ray_query;
 mod renderer;
@@ -174,6 +177,15 @@ impl App {
         self.s
             .lighting
             .follow_targets(&self.s.figures, self.editors.each_ref().map(Editor::shapes));
+    }
+    fn preview_frame(&mut self, size: [u32; 2], is_moving: bool, revision: u64) -> worker::Frame {
+        let mut frame = self.frame(size, is_moving, revision);
+        if self.nav.is_sharp_preview
+            && let Some(lens) = &mut frame.scene.camera.lens
+        {
+            lens.is_enabled = false;
+        }
+        frame
     }
     fn frame(&mut self, size: [u32; 2], is_moving: bool, revision: u64) -> worker::Frame {
         self.follow_targets();
@@ -390,7 +402,7 @@ impl Studio {
         }
         self.revision += 1;
         self.is_moving = is_moving;
-        let frame = self.app.frame(self.size, is_moving, self.revision);
+        let frame = self.app.preview_frame(self.size, is_moving, self.revision);
         self.worker.submit(frame, self.app.r.pending.take());
     }
     fn edit(&mut self, cx: &mut Context<Self>, apply: impl FnOnce(&mut App)) {

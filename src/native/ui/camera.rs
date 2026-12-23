@@ -143,7 +143,10 @@ impl Studio {
                         .disabled(is_locked)
                         .tooltip("Restore the starting view")
                         .on_click(cx.listener(|s, _, _, cx| {
-                            s.app.s.camera = Default::default();
+                            s.app.s.camera = camera::Camera {
+                                lens: s.app.s.camera.lens.map(|_| Default::default()),
+                                ..Default::default()
+                            };
                             s.submit(false);
                             cx.notify();
                         })),
@@ -161,28 +164,86 @@ impl Studio {
         )
         .disabled(is_locked);
         body = body.child(with_help(div().child(projection), "Framing", "Projection"));
-        let (field, label, key, value, limits) = if c.is_ortho {
-            (
-                Field::OrthoHeight,
-                "Visible height",
-                "Visible height",
-                c.height,
-                [0.25, 16.],
-            )
+        if !c.is_ortho
+            && let Some(l) = c.lens
+        {
+            body = body
+                .child(self.control(Field::Focal, "Focal length", l.focal_mm, [5., 600.], w, cx))
+                .child(self.control(Field::Aperture, "Aperture", l.aperture, [0.7, 64.], w, cx))
+                .child(self.control(Field::Focus, "Focus", l.focus_m, [0.01, 1000.], w, cx))
+                .child(
+                    div()
+                        .text_color(rgb(MUTED))
+                        .child("Shift-click a surface to focus"),
+                )
+                .child(check(
+                    "Sharp preview",
+                    self.app.nav.is_sharp_preview,
+                    cx,
+                    |a, v| a.nav.is_sharp_preview = v,
+                ));
+            let [h, v] = l.angles();
+            body = body
+                .child(heading("Sensor"))
+                .child(self.control(Field::SensorWidth, "Width", l.sensor.x, [1., 120.], w, cx))
+                .child(self.control(Field::SensorHeight, "Height", l.sensor.y, [1., 120.], w, cx))
+                .child(self.control(
+                    Field::Ratio,
+                    "Aspect ratio",
+                    l.sensor.x / l.sensor.y,
+                    [0.2, 5.],
+                    w,
+                    cx,
+                ))
+                .child(
+                    div()
+                        .text_color(rgb(MUTED))
+                        .child(format!("Field of view   {h:.1}° × {v:.1}°")),
+                )
+                .child(
+                    div()
+                        .text_color(rgb(MUTED))
+                        .child("Enter 3:2 or 16:9 to keep the diagonal"),
+                );
         } else {
-            (
-                Field::Zoom,
-                "Field of view",
-                "Vertical field of view",
-                c.fov,
-                [10., 110.],
-            )
-        };
-        body = body.child(with_help(
-            self.control(field, label, value, limits, w, cx),
-            "Framing",
-            key,
-        ));
+            let (field, label, key, value, limits) = if c.is_ortho {
+                (
+                    Field::OrthoHeight,
+                    "Visible height",
+                    "Visible height",
+                    c.height,
+                    [0.25, 16.],
+                )
+            } else {
+                (
+                    Field::Zoom,
+                    "Field of view",
+                    "Vertical field of view",
+                    c.fov,
+                    [10., 110.],
+                )
+            };
+            body = body.child(with_help(
+                self.control(field, label, value, limits, w, cx),
+                "Framing",
+                key,
+            ));
+            if !c.is_ortho {
+                body = body.child(
+                    action("Enable physical camera")
+                        .disabled(is_locked)
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.edit(cx, |a| {
+                                let camera = &mut a.s.camera;
+                                camera.lens = Some(camera::Lens {
+                                    focal_mm: 24. / camera.span(),
+                                    ..Default::default()
+                                });
+                            });
+                        })),
+                );
+            }
+        }
         let projection = self
             .desk
             .group("projection-group", "Projection", true, true, body, cx);
@@ -274,16 +335,30 @@ impl Studio {
         let mut balance = stack();
         let exposure = "Exposure and colour";
         body = body.child(with_help(
-            check("Auto exposure", d.is_auto, cx, |a, v| {
-                a.s.display.is_auto = v
-            }),
+            check(
+                if c.lens.is_some() {
+                    "Aperture priority"
+                } else {
+                    "Auto exposure"
+                },
+                d.is_auto,
+                cx,
+                |a, v| a.s.display.is_auto = v,
+            ),
             exposure,
             "Auto exposure",
         ));
+        if !d.is_auto {
+            body = body.child(self.control(Field::Iso, "ISO", d.iso, [25., 102400.], w, cx));
+        }
         for (field, label, key, value, limits) in [
             (
                 Field::Exposure,
-                "Compensation",
+                if d.is_auto {
+                    "EV compensation"
+                } else {
+                    "Exposure trim"
+                },
                 "Exposure compensation",
                 d.stops,
                 [-20., 12.],
@@ -320,10 +395,16 @@ impl Studio {
             |s, i, cx| s.edit(cx, |a| a.s.display.curve = CURVES[i].0),
         );
         let exposure_body = body.child(with_help(div().child(curves), exposure, "Tone mapping"));
-        let balance =
-            balance.child(action("Reset exposure and colour").on_click(
-                cx.listener(|s, _, _, cx| s.edit(cx, |a| a.s.display = Default::default())),
-            ));
+        let balance = balance.child(action("Reset exposure and colour").on_click(cx.listener(
+            |s, _, _, cx| {
+                s.edit(cx, |a| {
+                    a.s.display = display::Display {
+                        is_auto: a.s.camera.lens.is_some(),
+                        ..Default::default()
+                    }
+                })
+            },
+        )));
         let colour = stack()
             .child(
                 self.desk
