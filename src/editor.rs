@@ -1,6 +1,7 @@
 use crate::camera::Camera;
 use crate::material::Material;
-use crate::shapes::{Kind, STUDY, Shape};
+pub use crate::objects::Editor;
+use crate::shapes::Kind;
 use eframe::egui::{self, Color32, DragValue, Pos2, Rect, Sense, Ui, Vec2, vec2};
 
 const AXES: [(&str, Color32); 3] = [
@@ -8,18 +9,6 @@ const AXES: [(&str, Color32); 3] = [
     ("Y", Color32::from_rgb(107, 225, 150)),
     ("Z", Color32::from_rgb(95, 175, 255)),
 ];
-
-#[derive(Default, Clone)]
-pub(crate) struct Objects {
-    pub(crate) items: Vec<Shape>,
-    pub(crate) selected: Option<usize>,
-}
-
-#[derive(Default, Clone)]
-pub struct Editor {
-    pub(crate) is_floor_selected: bool,
-    pub(crate) objects: Objects,
-}
 
 pub(crate) enum SceneIcon {
     Figure,
@@ -33,7 +22,7 @@ pub(crate) fn scene_row(
     selected: bool,
     material: Option<Material>,
 ) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 31.), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 21.), Sense::click());
     response
         .widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, name));
     let p = ui.painter();
@@ -53,7 +42,7 @@ pub(crate) fn scene_row(
     } else {
         crate::controls::TEXT
     };
-    let c = rect.left_center() + vec2(16., 0.);
+    let c = rect.left_center() + vec2(11., 0.);
     let stroke = egui::Stroke::new(1.35_f32, ink);
     let line = |points: &[(f32, f32)]| {
         p.add(egui::Shape::line(
@@ -63,11 +52,11 @@ pub(crate) fn scene_row(
     };
     match icon {
         SceneIcon::Figure => {
-            p.circle_stroke(c - vec2(0., 4.), 3., stroke);
-            line(&[(-6., 7.), (-5., 3.), (0., 1.), (5., 3.), (6., 7.)]);
+            p.circle_stroke(c - vec2(0., 3.5), 2.5, stroke);
+            line(&[(-5., 6.), (-4., 3.), (0., 1.), (4., 3.), (5., 6.)]);
         }
         SceneIcon::Shape(Kind::Plane) => {
-            line(&[(-8., 4.), (-3., -4.), (8., -4.), (3., 4.), (-8., 4.)])
+            line(&[(-6., 4.), (-2., -4.), (6., -4.), (2., 4.), (-6., 4.)])
         }
         SceneIcon::Shape(Kind::Sphere) => {
             p.circle_stroke(c, 6.5, stroke);
@@ -88,12 +77,10 @@ pub(crate) fn scene_row(
                 (6., -4.),
             ]);
         }
-        SceneIcon::Shape(Kind::Block) => {
-            crate::workspace::glyph(p, c, crate::Tab::Stage, ink, 0.72)
-        }
+        SceneIcon::Shape(Kind::Block) => crate::workspace::glyph(p, c, crate::Tab::Stage, ink, 0.6),
     }
     p.text(
-        c + vec2(16., 0.),
+        c + vec2(12., 0.),
         egui::Align2::LEFT_CENTER,
         name,
         egui::FontId::proportional(13.),
@@ -112,50 +99,6 @@ pub(crate) fn scene_row(
 }
 
 impl Editor {
-    pub fn study() -> Self {
-        Self::from_shapes(STUDY.to_vec())
-    }
-    pub fn from_shapes(items: Vec<Shape>) -> Self {
-        Self {
-            objects: Objects {
-                items,
-                selected: None,
-            },
-            ..Default::default()
-        }
-    }
-    pub fn selected_plane(&mut self) -> Option<&mut Shape> {
-        self.objects
-            .items
-            .get_mut(self.objects.selected?)
-            .filter(|s| s.kind == Kind::Plane)
-    }
-    pub fn selected_center(&self) -> Option<glam::Vec3> {
-        self.objects.selected.map(|i| self.objects.items[i].center)
-    }
-
-    pub fn shapes(&self) -> &[Shape] {
-        &self.objects.items
-    }
-    pub fn add(&mut self, kind: Kind, at: Option<glam::Vec2>) {
-        let i = self.objects.items.len();
-        let mut shape = Shape::new(kind, i);
-        if let Some(at) = at {
-            shape.center.x = at.x;
-            shape.center.z = at.y;
-            shape.constrain();
-        } else {
-            while self
-                .shapes()
-                .iter()
-                .any(|s| s.center.distance(shape.center) < 0.1)
-            {
-                shape.center.y += shape.size.y;
-            }
-        }
-        self.objects.items.push(shape);
-        self.objects.selected = Some(i);
-    }
     pub fn surfaces(
         &mut self,
         ui: &mut Ui,
@@ -245,7 +188,11 @@ impl Editor {
                 crate::builder::dimensions(ui, s);
                 ui.horizontal(|ui| {
                     s.material.colour_control(ui);
-                    if ui.button("Floor").clicked() {
+                    if ui
+                        .button("Floor")
+                        .on_hover_text("Place the base on the ground without moving it sideways")
+                        .clicked()
+                    {
                         s.center.y = s.floor_height();
                     }
                 });
@@ -394,7 +341,11 @@ pub fn figure_controls(ui: &mut Ui, p: &mut glam::Vec3, bottom: f32) {
             }
         });
         ui.horizontal(|ui| {
-            if ui.button("Floor").clicked() {
+            if ui
+                .button("Floor")
+                .on_hover_text("Place the base on the ground without moving it sideways")
+                .clicked()
+            {
                 p.y = -bottom;
             }
             if ui.button("Reset position").clicked() {

@@ -1,0 +1,13 @@
+[Project]
+Export — Viewport uses the rendered size. A fixed height preserves the camera framing. PNGs use the full sample count without denoising. You can cancel while sampling. Changing the scene also stops sampling.
+
+[Rendering]
+Viewport — Limit the height of the image while keeping the interface at native resolution. Smaller windows stay at their native size. Movement previews halve both dimensions.
+Denoise — Spatial blends nearby colours to reduce noise in the viewport. PNG exports keep the unfiltered image.
+Adaptive sampling — After 32 passes, stable pixels take fewer samples. This can miss rare highlights. Select Standard or switch off path tracing to enable it. ReSTIR pauses this setting.
+Hardware ray tracing — Use Vulkan ray queries for figure meshes and dense geometry. Switch off to use compute rendering.
+Path tracing — Switch off for direct light, reflections and glass. Switch on to restore the previous method and diffuse bounce count.
+Method — Standard traces fresh paths. ReSTIR PT reuses nearby paths. BDPT traces light through glass. Enhanced reconnects diffuse paths unless the scene has picture planes. ReSTIR uses extra GPU memory.
+Diffuse bounces — Set how many times light can bounce between diffuse surfaces. More bounces can brighten indirectly lit areas and increase render time.
+Floor caustics area — Set the area around the floor origin that can receive focused light. Larger areas use more GPU memory.
+Samples — Drag to double or halve the target, or click the number and enter a power of two from 1 to 4,096. More samples reduce noise and take longer.

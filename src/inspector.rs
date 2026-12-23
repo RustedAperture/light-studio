@@ -65,7 +65,7 @@ pub fn popup(ui: &mut Ui, title: &str, text: &str) {
     });
 }
 pub fn inventory(ui: &mut Ui, doc: &str) {
-    ui.collapsing("Setting guide", |ui| {
+    ui.collapsing(egui::RichText::new("Setting guide").strong(), |ui| {
         let mut section = "";
         for line in doc.lines() {
             if line.starts_with('[') && !line.starts_with("[ ]") {

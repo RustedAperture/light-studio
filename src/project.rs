@@ -81,7 +81,7 @@ const BODY_CREDITS: &str = "BodyChan - BodyKun Posable Drawing Figures, supplied
 #[derive(Serialize, Deserialize, PartialEq)]
 pub struct Project {
     version: u32,
-    scene: Scene,
+    pub(crate) scene: Scene,
     active_model: Option<String>,
     rigs: BTreeMap<String, SavedRig>,
     credits: Option<String>,
@@ -287,6 +287,9 @@ impl Project {
             if !(0.0..=1.).contains(&lamp.radius)
                 || !(0.0..=1.).contains(&lamp.sharpness)
                 || !valid(lamp.source)
+                || !(-180.0..=180.).contains(&lamp.vertical_azimuth)
+                || !(-180.0..=180.).contains(&lamp.spot_roll)
+                || (lamp.is_manual && lamp.follow.is_some())
                 || !lamp.position.is_finite()
                 || !lamp.target.is_finite()
                 || lamp.follow.is_some_and(|t| {
@@ -416,7 +419,6 @@ impl Project {
         app.selected = 0;
         app.selection.clear();
         app.history = Default::default();
-        app.windows.pane = None;
         app.r.install(models);
         for figure in &mut self.scene.figures {
             figure.constrain_ground(app.r.rig_for(&figure.model));
@@ -442,11 +444,7 @@ impl Project {
         app.nav.speed = self.fly_speed;
         app.nav.is_clean = self.is_clean;
         app.nav.is_locked = self.is_locked;
-        app.is_placing = true;
-        app.builder = Default::default();
-        app.tab = crate::Tab::Stage;
-        app.lights = crate::light_ui::LightEditor::for_scene(&app.s.lighting);
-        app.export_message.clear();
+        app.reset_project_ui();
         Ok(())
     }
 }
@@ -734,6 +732,25 @@ mod tests {
         assert_eq!(scene.room.outline, expected);
     }
 
+    #[test]
+    fn renamed_manual_light_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("manual.lightstudy");
+        let mut project = example();
+        let lamp = &mut project.scene.lighting.lamps[0];
+        lamp.name = "Key".into();
+        lamp.toggle_aim();
+        lamp.rotate(vec3(15., 20., 35.));
+        let expected = lamp.record();
+        project.write(&path).unwrap();
+        let loaded = Project::read(&path).unwrap();
+        let lamp = &loaded.scene.lighting.lamps[0];
+        assert!(lamp.is_manual);
+        assert_eq!(lamp.label(0), "Key");
+        for (a, b) in expected.into_iter().zip(lamp.record()) {
+            assert!((a - b).abs() < 1e-5);
+        }
+    }
     #[test]
     fn centimetres_round_trip_without_rescaling() {
         let dir = tempfile::tempdir().unwrap();

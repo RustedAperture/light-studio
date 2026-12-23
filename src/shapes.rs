@@ -128,7 +128,7 @@ impl Shape {
             (self.size * 0.5).extend(self.material.kind()).to_array(),
             self.material.record(),
             u.extend(self.material.ior).to_array(),
-            // Wall planes use the negative image slot to select the reverse face colour.
+            // Wall blocks use the negative image slot to select the reverse face colour.
             v.extend(if self.is_wall { -1. } else { 0. }).to_array(),
             layer,
             weights,

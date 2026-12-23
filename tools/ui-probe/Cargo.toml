@@ -1,0 +1,10 @@
+[package]
+name="ui-probe"
+version="0.1.0"
+edition="2024"
+[dependencies]
+gpui="=0.3.0"
+gpui_platform={version="=0.3.0",features=["wayland","x11"]}
+floem={version="=0.2.0",default-features=false,features=["vger"]}
+eframe={version="=0.34.3",default-features=false,features=["wgpu","wayland","x11","default_fonts"]}
+floem_renderer="=0.2.0"

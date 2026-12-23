@@ -1,0 +1,614 @@
+use super::*;
+use emath::{Pos2, Rect, Vec2, pos2, vec2};
+use gpui::{CursorStyle, component::scroll::ScrollableElement};
+use std::{cell::Cell, rc::Rc};
+
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Tab {
+    #[default]
+    Scene,
+    Lights,
+    Materials,
+    Camera,
+    Builder,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Panel {
+    Project,
+    Scene,
+    Objects,
+    Environment,
+    Lights,
+    Lighting,
+    Surfaces,
+    Material,
+    Views,
+    Camera,
+    Builder,
+    Snap,
+}
+use Panel::*;
+impl Panel {
+    fn title(self) -> &'static str {
+        match self {
+            Scene => "Scene",
+            Objects => "Objects",
+            Environment => "Environment",
+            Lights => "Lights",
+            Lighting => "Lighting",
+            Surfaces => "Surfaces",
+            Material => "Material",
+            Views => "Saved views",
+            Camera => "Camera",
+            Builder => "Builder",
+            Snap => "Snap",
+            Project => "Project",
+        }
+    }
+    fn width(self) -> f32 {
+        match self {
+            Lighting => 344.,
+            Environment => 264.,
+            Material | Camera | Project => 330.,
+            Snap | Objects | Views => 232.,
+            Builder => 228.,
+            _ => 202.,
+        }
+    }
+    fn min_width(self) -> f32 {
+        match self {
+            Material | Lighting | Camera | Project => 298.,
+            Environment => 250.,
+            Builder | Snap | Views => 220.,
+            _ => 176.,
+        }
+    }
+    fn left(self) -> bool {
+        matches!(self, Project | Scene | Lights | Surfaces | Views | Builder)
+    }
+}
+impl Tab {
+    fn panels(self) -> &'static [Panel] {
+        match self {
+            Self::Scene => &[Scene, Environment],
+            Self::Lights => &[Lights, Lighting],
+            Self::Materials => &[Surfaces, Material],
+            Self::Camera => &[Views, Camera],
+            Self::Builder => &[Builder, Snap, Objects],
+        }
+    }
+}
+#[derive(Default)]
+struct Floating {
+    position: Option<Pos2>,
+    size: Option<Vec2>,
+    is_pinned: bool,
+    is_closed: bool,
+    measured: Rc<Cell<Option<Rect>>>,
+}
+#[derive(Default)]
+pub struct Desk {
+    panels: HashMap<Panel, Floating>,
+    visible: Vec<Panel>,
+    screen: Option<Rect>,
+    front: Option<Panel>,
+    pub text: Option<(Entry, Entity<gpui::component::input::InputState>)>,
+    pub is_properties_folded: bool,
+    pub is_emission_folded: bool,
+    pub is_picker_open: bool,
+    pub is_posing: bool,
+    pub joint: usize,
+    pub(super) pose_target: Option<(usize, String)>,
+    pub pose_draft: Option<pose_panel::Draft>,
+    pub camera: Option<camera::Camera>,
+    pub build: room_tools::Building,
+    pub surfaces: surfaces::Inspector,
+    pub colours:
+        HashMap<controls::ColourTarget, Entity<gpui::component::color_picker::ColorPickerState>>,
+    pub is_material_guide_open: bool,
+    pub is_camera_guide_open: bool,
+    pub is_navigation_open: bool,
+    pub view_name: Option<Entity<gpui::component::input::InputState>>,
+    pub is_light_guide_open: bool,
+    pub is_artistic_open: bool,
+    pub is_project_open: bool,
+}
+pub struct PanelDrag {
+    panel: Panel,
+    origin: Pos2,
+    bounds: Rect,
+    edge: [i8; 2],
+}
+fn rail() -> Rect {
+    Rect::from_min_size(pos2(12., 12.), vec2(34., 118.))
+}
+impl Desk {
+    pub fn panel_bounds(&self, key: Panel) -> Option<Rect> {
+        self.panels.get(&key)?.measured.get()
+    }
+    pub fn enter_builder(&mut self, app: &mut App) {
+        app.tab = Tab::Builder;
+        app.pane = None;
+        self.camera = Some(app.s.camera);
+        app.s.camera = super::scene_panel::builder_camera(&app.s);
+    }
+    pub fn move_panel(&mut self, grab: &PanelDrag, p: Pos2) {
+        let Some(screen) = self.screen else { return };
+        let delta = p - grab.origin;
+        let mut rect = grab.bounds;
+        if grab.edge == [0, 0] {
+            let others = self
+                .visible
+                .iter()
+                .filter(|&&k| k != grab.panel)
+                .filter_map(|k| self.panels[k].measured.get());
+            let pos =
+                crate::alignment::snapped(rect.translate(delta), screen, others.chain([rail()]));
+            rect = Rect::from_min_size(pos, rect.size());
+        } else {
+            let minimum = vec2(grab.panel.min_width(), 85.);
+            for (i, &edge) in grab.edge.iter().enumerate() {
+                match edge {
+                    -1 => {
+                        rect.min[i] = (rect.min[i] + delta[i])
+                            .max(0.)
+                            .min(rect.max[i] - minimum[i])
+                    }
+                    1 => {
+                        rect.max[i] = (rect.max[i] + delta[i])
+                            .min(screen.max[i])
+                            .max(rect.min[i] + minimum[i])
+                    }
+                    _ => {}
+                }
+            }
+            self.panels.get_mut(&grab.panel).unwrap().size = Some(rect.size());
+        }
+        self.panels.get_mut(&grab.panel).unwrap().position = Some(
+            rect.min
+                .clamp(screen.min, (screen.max - rect.size()).max(screen.min)),
+        );
+    }
+}
+pub fn icon(name: &'static str, size: f32) -> gpui::component::Icon {
+    gpui::component::Icon::empty()
+        .path(format!("icons/{name}.svg"))
+        .size(px(size))
+}
+pub fn icon_button(name: &'static str, label: &'static str, is_on: bool) -> Button {
+    Button::new(label)
+        .ghost()
+        .xsmall()
+        .compact()
+        .icon(
+            gpui::component::Icon::empty()
+                .path(format!("icons/{name}.svg"))
+                .size(px(15.)),
+        )
+        .accessibility_label(label)
+        .tooltip(label)
+        .aria_selected(is_on)
+        .size(px(20.))
+        .p_0()
+        .text_color(rgb(if is_on { GOLD } else { MUTED }))
+}
+pub fn action(name: &'static str) -> Button {
+    Button::new(name)
+        .label(name)
+        .xsmall()
+        .h(px(22.))
+        .px(px(6.))
+        .rounded(px(4.))
+        .bg(rgb(0x343437))
+}
+pub fn heading(name: &'static str) -> Div {
+    div()
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(rgb(GOLD))
+        .child(name)
+}
+pub fn choice(id: (&'static str, usize), name: String, is_selected: bool) -> Button {
+    Button::new(id)
+        .ghost()
+        .label(name)
+        .xsmall()
+        .aria_selected(is_selected)
+        .flex_1()
+        .min_w_0()
+        .h(px(21.))
+        .px(px(4.))
+        .rounded(px(4.))
+        .when(is_selected, |b| {
+            b.bg(rgb(0x60472d)).text_color(rgb(0xffcc89))
+        })
+}
+impl Studio {
+    pub fn switch_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        let previous = self.app.tab;
+        self.app.tab = tab;
+        if previous == Tab::Builder && tab != Tab::Builder {
+            self.desk.build = Default::default();
+            self.app.s.camera = self.desk.camera.take().unwrap_or_default();
+            self.submit(false);
+        }
+        if tab == Tab::Builder && previous != Tab::Builder {
+            self.desk.enter_builder(&mut self.app);
+            self.submit(false);
+        }
+        self.desk.front = None;
+        for &key in tab.panels() {
+            self.desk.panels.entry(key).or_default().is_closed = false;
+        }
+        cx.notify();
+    }
+    pub fn delete(&mut self, cx: &mut Context<Self>) {
+        if self.desk.build.detail.is_some() {
+            self.delete_opening(cx);
+            return;
+        }
+        match self.app.tab {
+            Tab::Lights => self.edit(cx, |a| a.lights.delete(&mut a.s.lighting)),
+            Tab::Builder
+                if self.desk.build.tool != room_tools::Tool::Object
+                    || self.desk.build.wall.is_some() =>
+            {
+                self.delete_part(cx)
+            }
+            Tab::Scene | Tab::Builder => self.edit(cx, App::remove_selected),
+            _ => {}
+        }
+    }
+    fn start_panel(
+        &mut self,
+        key: Panel,
+        edge: [i8; 2],
+        event: &gpui::MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let state = &self.desk.panels[&key];
+        if !state.is_pinned
+            && let Some(bounds) = state.measured.get()
+        {
+            self.drag = Some(Drag::Panel(PanelDrag {
+                panel: key,
+                origin: input::position(event.position),
+                bounds,
+                edge,
+            }));
+            self.desk.front = Some(key);
+            cx.notify();
+        }
+        cx.stop_propagation();
+    }
+    fn floating(
+        &mut self,
+        key: Panel,
+        name: String,
+        body: Div,
+        screen: Rect,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let left = key.left();
+        let compact = screen.width() < 900.;
+        let is_above = |k: Panel| {
+            let p = &self.desk.panels[&k];
+            let stacks = match key {
+                Project => k.left() && k != Project && p.position.is_none(),
+                Objects => k == Snap && p.position.is_none(),
+                _ => false,
+            };
+            stacks || (k != key && k.left() == left && p.is_pinned)
+        };
+        let stack_top = self
+            .desk
+            .visible
+            .iter()
+            .filter(|&&k| is_above(k))
+            .filter_map(|k| self.desk.panels[k].measured.get())
+            .map(|r| r.max.y + 8.)
+            .fold(12., f32::max);
+        let is_project_below = left
+            && key != Project
+            && self.desk.is_project_open
+            && self
+                .desk
+                .panels
+                .get(&Project)
+                .is_some_and(|p| p.position.is_none());
+        let state = self.desk.panels.entry(key).or_default();
+        let is_pinned = state.is_pinned;
+        let width = state
+            .size
+            .map_or_else(
+                || {
+                    if compact {
+                        key.width().min(key.min_width().max(240.))
+                    } else {
+                        key.width()
+                    }
+                },
+                |s| s.x,
+            )
+            .min(screen.width() - 16.);
+        let narrow = compact && !left && key != Snap && key != Objects && state.position.is_none();
+        let y = if key == Project {
+            (screen.height() - 510.).max(stack_top)
+        } else if narrow {
+            // Reserve space for the three joint axes, reset controls and inline validation.
+            let height = (screen.height() * 0.5).max(if key == Environment { 342. } else { 0. });
+            (screen.height() - height).max(stack_top)
+        } else if is_pinned {
+            12.
+        } else {
+            stack_top
+        };
+        let x = if left {
+            54.
+        } else {
+            screen.width() - width - 12.
+        };
+        let pos = state.position.unwrap_or(pos2(x, y));
+        let max_y = (screen.height() - 90.).max(0.);
+        let top = pos.y.clamp(0., max_y);
+        let bottom = if is_project_below && state.position.is_none() {
+            screen.height() - 178.
+        } else {
+            screen.height() - 10.
+        };
+        let height = state
+            .size
+            .map_or(screen.height(), |s| s.y)
+            .min((bottom - top).max(80.));
+        let measured = state.measured.clone();
+        let header = row()
+            .mr(px(6.))
+            .relative()
+            .h(px(22.))
+            .flex_shrink_0()
+            .border_b_1()
+            .border_color(rgba(0xffffff20))
+            .child(
+                row()
+                    .flex_1()
+                    .h_full()
+                    .min_w_0()
+                    .when(!is_pinned, |d| d.cursor(CursorStyle::OpenHand))
+                    .child(heading(key.title()))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, e, _, cx| s.start_panel(key, [0, 0], e, cx)),
+                    ),
+            )
+            .child(
+                row()
+                    .gap(px(1.))
+                    .child(
+                        icon_button("pin", "Pin window", is_pinned).on_click(cx.listener(
+                            move |s, _, _, cx| {
+                                let p = s.desk.panels.get_mut(&key).unwrap();
+                                p.is_pinned = !p.is_pinned;
+                                if let Some(r) = p.measured.get() {
+                                    p.position = Some(r.min);
+                                }
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        icon_button("x", "Close window", false).on_click(cx.listener(
+                            move |s, _, _, cx| {
+                                let p = s.desk.panels.get_mut(&key).unwrap();
+                                p.is_closed = true;
+                                if key == Project {
+                                    s.desk.is_project_open = false;
+                                }
+                                p.is_pinned = false;
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            )
+            .when(!name.is_empty(), |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left(px(if key == Environment { 108. } else { 71. }))
+                        .right(px(if key == Environment { 48. } else { 71. }))
+                        .truncate()
+                        .text_center()
+                        .text_color(rgb(MUTED))
+                        .child(name),
+                )
+            });
+        let mut frame = panel()
+            .id(key.title())
+            .gap(px(4.))
+            .pl(px(6.))
+            .pr_0()
+            .pt(px(3.))
+            .pb(px(6.))
+            .top(px(top))
+            .left(px(pos.x.clamp(0., screen.width() - width)))
+            .w(px(width))
+            .max_h(px(height))
+            .when(state.size.is_some(), |d| d.h(px(height)))
+            .child(
+                gpui::canvas(
+                    move |bounds, w, cx| {
+                        let p = input::position(bounds.origin);
+                        let rect = Rect::from_min_size(
+                            p,
+                            vec2(bounds.size.width.into(), bounds.size.height.into()),
+                        );
+                        if measured.replace(Some(rect)) != Some(rect)
+                            && (is_project_below || key == Snap)
+                        {
+                            w.defer(cx, |w, _| w.refresh());
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+            .child(header)
+            .child(
+                div()
+                    .min_h_0()
+                    .pr(px(12.))
+                    .child(body)
+                    .overflow_y_scrollbar(),
+            );
+        if !is_pinned {
+            for edge in [[-1, 0], [1, 0], [0, -1], [0, 1]] {
+                let handle = div()
+                    .absolute()
+                    .when(edge[0] != 0, |d| {
+                        d.top_0()
+                            .h_full()
+                            .w(px(5.))
+                            .cursor(CursorStyle::ResizeLeftRight)
+                    })
+                    .when(edge[1] != 0, |d| {
+                        d.left_0()
+                            .w_full()
+                            .h(px(5.))
+                            .cursor(CursorStyle::ResizeUpDown)
+                    })
+                    .when(edge[0] < 0, |d| d.left_0())
+                    .when(edge[0] > 0, |d| d.right_0())
+                    .when(edge[1] < 0, |d| d.top_0())
+                    .when(edge[1] > 0, |d| d.bottom_0())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, e, _, cx| s.start_panel(key, edge, e, cx)),
+                    );
+                frame = frame.child(handle);
+            }
+        }
+        frame
+    }
+    pub fn workspace(
+        &mut self,
+        mut root: Div,
+        screen: Rect,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut tabs = panel().left(px(12.)).top(px(12.)).p(px(3.)).gap(px(2.));
+        for (tab, image, label) in [
+            (Tab::Scene, "box", "Environment"),
+            (Tab::Lights, "sun", "Lighting"),
+            (Tab::Materials, "layers", "Materials"),
+            (Tab::Camera, "camera", "Camera"),
+        ] {
+            let active = self.app.tab == tab;
+            tabs = tabs.child(
+                icon_button(image, label, active)
+                    .small()
+                    .size(px(26.))
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_color(if active { rgb(GOLD) } else { rgba(0) })
+                    .when(active, |d| d.bg(rgb(0x60472d)).text_color(rgb(GOLD)))
+                    .on_click(cx.listener(move |s, _, _, cx| s.switch_tab(tab, cx))),
+            );
+        }
+        root = root.child(tabs).child(
+            panel()
+                .bottom(px(48.))
+                .left(px(12.))
+                .p(px(5.))
+                .child(
+                    icon_button(
+                        "folder-open",
+                        "Project, rendering and export",
+                        self.desk.is_project_open,
+                    )
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.desk.is_project_open = !s.desk.is_project_open;
+                        let state = s.desk.panels.entry(Project).or_default();
+                        state.is_closed = !s.desk.is_project_open;
+                        if state.is_closed {
+                            state.is_pinned = false;
+                        }
+                        s.desk.front = Some(Project);
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    icon_button("rotate-ccw", "Reset layout", false).on_click(cx.listener(
+                        |s, _, _, cx| {
+                            s.desk.panels.clear();
+                            s.desk.front = None;
+                            cx.notify();
+                        },
+                    )),
+                ),
+        );
+        self.desk.screen = Some(screen);
+        let mut visible = if self.desk.build.detail.is_some() {
+            vec![Builder, Snap]
+        } else {
+            self.app.tab.panels().to_vec()
+        };
+        if self.desk.is_project_open {
+            visible.push(Project);
+        }
+        visible.retain(|key| !self.desk.panels.entry(*key).or_default().is_closed);
+        for (&key, p) in &self.desk.panels {
+            if p.is_pinned && !visible.contains(&key) {
+                visible.push(key);
+            }
+        }
+        visible.sort_by_key(|k| Some(*k) == self.desk.front);
+        self.desk.visible = visible.clone();
+        for key in visible {
+            let mut name = String::new();
+            let body = match key {
+                Project => self.project_controls(w, cx),
+                Lights => self.light_list(cx),
+                Lighting => {
+                    name = self.app.lights.title(&self.app.s.lighting);
+                    self.lighting(w, cx)
+                        .child(self.artistic(w, cx))
+                        .child(controls::guide(
+                            controls::LIGHT,
+                            self.desk.is_light_guide_open,
+                            cx,
+                            |desk| &mut desk.is_light_guide_open,
+                        ))
+                }
+                Scene | Objects | Surfaces => self.object_list(key, cx),
+                Environment => {
+                    if let Some(&item) = self.app.selection.last() {
+                        name = scene_panel::item_name(&self.app, item);
+                    }
+                    self.environment(w, cx)
+                }
+                Camera | Views if self.app.tab == Tab::Builder => controls::stack().child(
+                    action("Return to camera")
+                        .on_click(cx.listener(|s, _, _, cx| s.switch_tab(Tab::Camera, cx))),
+                ),
+                Camera => self.camera_controls(w, cx),
+                Views => self.views(w, cx),
+                Material => {
+                    name = self.app.surface_title();
+                    self.material_controls(w, cx)
+                }
+                Builder if self.desk.build.detail.is_some() => self.wall_controls(cx),
+                Builder if self.app.tab != Tab::Builder => controls::stack().child(
+                    action("Build room")
+                        .on_click(cx.listener(|s, _, _, cx| s.switch_tab(Tab::Builder, cx))),
+                ),
+                Builder => self.builder(w, cx),
+                Snap => self.snap(cx),
+            };
+            root = root.child(self.floating(key, name, body, screen, cx));
+        }
+        root
+    }
+}

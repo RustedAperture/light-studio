@@ -22,3 +22,17 @@ pub fn import(mask: &mut Vec<f32>, bytes: Vec<u8>) -> image::ImageResult<()> {
         .collect();
     Ok(())
 }
+
+impl crate::lighting::Stencil {
+    pub fn import(path: &std::path::Path) -> Result<Self, String> {
+        let mut values = Vec::new();
+        import(&mut values, std::fs::read(path).map_err(|e| e.to_string())?)
+            .map_err(|_| "Choose a valid PNG image.".to_owned())?;
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        Ok(Self::new(name, values))
+    }
+}

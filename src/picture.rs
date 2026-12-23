@@ -391,3 +391,33 @@ mod tests {
         }
     }
 }
+
+pub(crate) fn set_plane_image(
+    editors: &mut [crate::editor::Editor; 2],
+    is_study: bool,
+    image: Picture,
+) -> Result<(), String> {
+    let bytes: usize = editors
+        .iter()
+        .flat_map(|e| e.shapes())
+        .filter_map(|s| s.image.as_ref())
+        .map(Picture::bytes)
+        .sum();
+    let plane = editors[is_study as usize]
+        .selected_plane()
+        .ok_or("Select a plane first.")?;
+    if bytes - plane.image.as_ref().map_or(0, Picture::bytes) + image.bytes()
+        > crate::picture::PLANE_BUDGET
+    {
+        return Err("Plane images would exceed 32 MiB. Use a smaller image.".to_owned());
+    }
+    let height = 2. * plane.half_height();
+    let aspect = image.aspect();
+    let width = plane.size.x.min(5. * aspect);
+    plane.size.x = width.max(0.02);
+    plane.size.y = (width / aspect).clamp(0.02, 5.);
+    plane.resize_from_base(height);
+    plane.material.color = [1.; 3];
+    plane.image = Some(image);
+    Ok(())
+}

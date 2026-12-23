@@ -1,4 +1,4 @@
-use eframe::wgpu::*;
+use wgpu::*;
 
 pub struct Albedo {
     view: TextureView,

@@ -16,27 +16,49 @@ use std::{
     thread,
 };
 
-#[derive(Default, Clone, Copy, PartialEq)]
-pub enum Resolution {
-    #[default]
-    Automatic,
-    Hd,
-    FullHd,
-    Qhd,
-    Uhd,
+pub fn configure(
+    options: &mut eframe::NativeOptions,
+    is_vulkan_required: bool,
+    is_profiling: bool,
+) {
+    use eframe::egui_wgpu::WgpuSetup;
+    let WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup else {
+        return;
+    };
+    if is_vulkan_required || is_profiling {
+        setup.instance_descriptor.backends = Backends::VULKAN;
+    }
+    let default = setup.device_descriptor.clone();
+    setup.device_descriptor = Arc::new(move |adapter| {
+        let mut desc = default(adapter);
+        if is_profiling {
+            desc.required_features |= adapter.features() & Features::TIMESTAMP_QUERY;
+        }
+        if adapter
+            .features()
+            .contains(Features::EXPERIMENTAL_RAY_QUERY)
+        {
+            desc.required_features |= Features::EXPERIMENTAL_RAY_QUERY;
+            // Hardware traversal binds the mesh index buffer alongside the walk queue.
+            if adapter.limits().max_storage_buffers_per_shader_stage >= 9 {
+                desc.required_limits.max_storage_buffers_per_shader_stage = desc
+                    .required_limits
+                    .max_storage_buffers_per_shader_stage
+                    .max(9);
+            }
+            desc.required_limits = desc
+                .required_limits
+                .using_acceleration_structure_values(adapter.limits());
+            // wgpu features are fixed at device creation. Only the hardware
+            // renderer builds acceleration structures from validated meshes.
+            desc.experimental_features = unsafe { ExperimentalFeatures::enabled() };
+        }
+        desc
+    });
 }
 
+use crate::resolution::Resolution;
 impl Resolution {
-    fn height(self) -> Option<u32> {
-        match self {
-            Self::Automatic => None,
-            Self::Hd => Some(720),
-            Self::FullHd => Some(1080),
-            Self::Qhd => Some(1440),
-            Self::Uhd => Some(2160),
-        }
-    }
-
     pub fn control(&mut self, ui: &mut egui::Ui, label: &str, automatic: &str) {
         let choices = [
             (Self::Automatic, automatic),
@@ -57,28 +79,7 @@ impl Resolution {
         });
     }
 
-    fn extent(self, size: egui::Vec2, is_export: bool) -> [u32; 2] {
-        let size = size.max(egui::Vec2::splat(1.));
-        let target = self.height().map_or(size.y, |h| h as f32);
-        let height = if is_export {
-            target
-        } else {
-            target.min(size.y)
-        };
-        // Keep the camera framing on ultrawide screens and stay within a 4K history buffer.
-        let aspect = size.x / size.y;
-        let h = height
-            .min(2160.)
-            .min((3840. * 2160. / aspect).sqrt())
-            .floor()
-            .max(1.);
-        [
-            (h * aspect)
-                .round()
-                .clamp(1., (3840. * 2160. / h).floor().min(8192.)) as u32,
-            h as u32,
-        ]
-    }
+
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -122,12 +123,7 @@ impl Request {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Denoiser {
-    Off,
-    Spatial,
-    Optix,
-}
+use crate::display::Denoiser;
 
 enum Job {
     Filter(Buffer, [u32; 2]),
@@ -243,6 +239,7 @@ pub struct Viewport {
     pub model_limit: usize,
     ui: RenderState,
     pub capacity: usize,
+    pub static_meshes: crate::models::StaticMeshes,
     pub rigs: HashMap<Figure, Rig>,
     pub models: Vec<(String, Figure)>,
     pending_models: Option<Models>,
@@ -250,6 +247,7 @@ pub struct Viewport {
     is_hardware: bool,
     reuse: Reuse,
     direct: Option<Renderer>,
+    registered: Option<(Texture, egui::TextureId)>,
     worker: Option<Worker>,
     request: Option<Arc<Request>>,
     is_busy: bool,
@@ -276,6 +274,7 @@ impl Viewport {
             model_limit: r.gpu.device.limits().max_storage_buffer_binding_size as usize,
             ui: ui.clone(),
             capacity: r.capacity,
+            static_meshes: r.static_meshes.clone(),
             rigs: r.rigs.clone(),
             models: r.models.clone(),
             pending_models: None,
@@ -283,6 +282,7 @@ impl Viewport {
             is_hardware: r.is_hardware_enabled(),
             reuse: r.reuse(),
             direct: None,
+            registered: None,
             worker: None,
             request: None,
             is_busy: false,
@@ -309,6 +309,21 @@ impl Viewport {
         }
         view
     }
+    pub fn register(&mut self, texture: Texture) -> egui::TextureId {
+        if let Some((previous, id)) = &self.registered
+            && previous == &texture
+        {
+            return *id;
+        }
+        let mut ui = self.ui.renderer.write();
+        if let Some((_, id)) = self.registered.take() {
+            ui.free_texture(&id);
+        }
+        let view = texture.create_view(&Default::default());
+        let id = ui.register_native_texture(&self.ui.device, &view, FilterMode::Linear);
+        self.registered = Some((texture, id));
+        id
+    }
     pub fn direct(&mut self) -> &mut Renderer {
         self.direct.as_mut().unwrap()
     }
@@ -321,6 +336,7 @@ impl Viewport {
     }
     pub fn install(&mut self, models: Models) {
         self.capacity = models.capacity(self.model_limit);
+        self.static_meshes = models.static_meshes.clone();
         self.rigs = models.rigs.clone();
         self.models = models.labels.clone();
         self.samples = 0;
@@ -499,10 +515,10 @@ impl Viewport {
         if let Some(r) = &mut self.direct {
             r.set_hardware(self.is_hardware);
             r.set_reuse(self.reuse);
-            let id = r.render(s, shapes, size, is_moving);
+            let texture = r.render(s, shapes, size, is_moving).clone();
             self.samples = r.samples;
             self.frames += 1;
-            return Some(id);
+            return Some(self.register(texture));
         }
         let view = View {
             size,
@@ -690,4 +706,24 @@ fn viewport_caps_preserve_framing_and_export_can_exceed_the_window() {
     }
     let [w, h] = Uhd.extent(egui::vec2(3440., 1440.), true);
     assert!(w * h <= 3840 * 2160 && (w as f32 / h as f32 - 3440. / 1440.).abs() < 0.001);
+}
+
+impl crate::benchmark::Benchmark {
+    pub fn show(&mut self, ui: &mut eframe::egui::Ui, viewport: &mut Viewport) {
+        use eframe::egui;
+        let pixels = ui.ctx().pixels_per_point();
+        let available = ui.max_rect().size() * pixels;
+        let Some(texture) = self.next_texture(viewport.direct(), [available.x as u32, available.y as u32]) else {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        };
+        let id = viewport.register(texture);
+        let rect = egui::Rect::from_center_size(ui.max_rect().center(), egui::vec2(1920., 1080.) / pixels);
+        ui.painter().image(
+            id, rect,
+            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+            egui::Color32::WHITE,
+        );
+        ui.ctx().request_repaint();
+    }
 }

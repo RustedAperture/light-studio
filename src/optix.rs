@@ -1,5 +1,5 @@
 use crate::renderer::Renderer;
-use eframe::wgpu::{
+use wgpu::{
     Buffer, BufferUsages,
     util::{BufferInitDescriptor, DeviceExt},
 };

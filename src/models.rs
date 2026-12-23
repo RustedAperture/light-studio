@@ -15,7 +15,9 @@ pub const STATIC: [(&str, &str); 2] = [
     ("CG Male", "models/male.obj"),
 ];
 
+pub type StaticMeshes = HashMap<Figure, std::sync::Arc<[[f32; 4]]>>;
 pub struct Models {
+    pub static_meshes: StaticMeshes,
     pub data: Vec<u8>,
     pub rigs: HashMap<Figure, Rig>,
     pub labels: Vec<(String, Figure)>,
@@ -38,6 +40,7 @@ impl Models {
         let mut bank = Self {
             data: Vec::new(),
             rigs: HashMap::new(),
+            static_meshes: HashMap::new(),
             labels: Vec::new(),
         };
         for (name, asset) in BUNDLED {
@@ -86,6 +89,8 @@ impl Models {
                 continue;
             }
             bank.data.extend_from_slice(bytemuck::cast_slice(&records));
+            bank.static_meshes
+                .insert(Figure::Static(offset as u32), records.into());
             bank.labels
                 .push((name.into(), Figure::Static(offset as u32)));
         }

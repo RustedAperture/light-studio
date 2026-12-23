@@ -7,12 +7,49 @@ A desktop lighting reference for 2D artists. Pose a mannequin and study how the 
 - [ ] Open **Lighting** to aim a light, soften its shadows or add a stencil.
 - [ ] Open **Materials** to edit colour, roughness, reflective finishes and glass.
 
+## Run Light Studio
+
+Light Studio opens the native GPUI editor by default. On Linux, use Wayland, Vulkan and Rust 1.100.1. GPUI Kit draws the controls. A separate Vulkan device presents the viewport beneath them. Its worker keeps the latest edit, renders a smaller preview during interaction and refines the image when you stop.
+
+```sh
+cargo run --locked --release
+```
+
+- Append `-- --project Evening.lightstudy --workspace lighting` to start with an existing project and its light controls.
+- Choose a starting workspace with `--workspace scene`, `pose`, `build`, `lighting`, `materials`, `camera` or `project`.
+- Try `-- --workspace pose --model bodykun --seated` for a new scene. An existing project supplies its own model, pose and lighting.
+- Use `--compute` to start in compute mode or `--ray-query` to require hardware ray queries. The renderer prefers a GPU over software Vulkan.
+- Drag empty space to orbit. Hold Alt to orbit over an object. Right-drag to look, use WASD to fly and scroll to zoom.
+- Click a figure or shape to select it. Ctrl-click extends the selection. Drag the selection or an axis handle to move it.
+- Drag a window by its title bar or resize it from an edge. Pin it to keep it in place across workspaces. Click the active workspace icon to reopen closed windows.
+- Drag a numbered light in the viewport to move it. In **Lighting**, double-click a local light to rename it. Use **Detach** for independent rotation. In **Emission**, the last colour or Kelvin edit wins. Drag a number to adjust it or click to type.
+- In **Scene**, switch a rigged figure to **Pose**, select a joint dot and drag a coloured ring or adjust the matching axis. Locked axes become available when you switch off **Joint limits**. Use **Move** for position, ground collision and floor placement. Select a 2D plane to import an image.
+- Beside **Pose**, use **+** to save the current pose or the pencil to update one. Press Enter to save or Escape to cancel. The pose library is shared across projects and compatible figures. Deleting a pose leaves the figure as it is.
+- Choose **Build room** to edit the floor outline, walls and objects. In **Object** mode, right-click empty grid space to place an item or right-click an item to resize it. Drag a coloured ring to rotate the selection. The angle follows the current snap increment. Right-click a wall and choose **Windows** or **Doors**. Drag a corner to resize an opening. **Done** returns to Builder and **Return to scene** restores the camera.
+- In **Materials**, pick the floor, a figure, a shape or a window pane. Start with a preset or edit the individual layers. The colour picker also works with lights, gels and wall paint.
+- In **Camera**, choose **Point** and drag the crosshair to set the pivot. Lock the camera to keep the framing while adjusting exposure and tone mapping.
+- In **Saved views**, enter a unique name and press Enter or click **Save**. Click a name to recall its framing. The circular arrows update a view. Save the project to keep your views.
+- Open **Project** from the folder at bottom left. Drag **Samples** or click the number and enter a power of two from 1 to 4,096. ReSTIR pauses adaptive sampling and preserves your preference.
+- **Export** shows the actual PNG dimensions. When viewport sampling finishes, click **Export PNG**. Cancel while sampling or wait for the file in `references/`.
+- Ctrl+N, Ctrl+O, Ctrl+S and Ctrl+Shift+S manage projects. If you edit during a save, press Ctrl+S again to include those changes. Undo with Ctrl+Z and redo with Ctrl+Y or Ctrl+Shift+Z.
+- On Wayland, `--capture study.png` requires grim 1.5 or later and compositor support for capturing an individual window. The Nix shell includes grim. Use **Export PNG** for the rendered image alone.
+
+### Deprecated egui editor
+
+The egui/eframe editor is deprecated and planned for removal. Use GPUI for new work. Default Linux and Windows builds exclude egui and eframe. Both editors still use the same project format.
+
+For X11 or to compare the original editor, opt in to the legacy build.
+
+```sh
+cargo run --locked --release --no-default-features --features legacy --bin light-studio-legacy
+```
+
 ## Floating workspaces
 
 - Use the upper-left icons to switch between **Environment**, **Lighting**, **Materials** and **Camera**.
 - Select on the left and adjust on the right. Drag a title bar to move a window. Nearby windows align within 12 px with an 8 px gap. Pin a window to lock it in place across workspaces.
 - Click the active workspace icon to reopen closed windows. Use **↺** to reset their positions.
-- Open **File** for project actions, undo, rendering settings and PNG export.
+- Open **Project** for project actions, rendering settings and PNG export. Undo and Redo sit above the viewport.
 
 ## Save and reopen projects
 
@@ -26,9 +63,9 @@ BodyChan and BodyKun travel with the project, including both meshes and their cr
 
 ## Build a room
 
-- Open **Environment → Build room** to work in isometric view. **Return to scene** restores the camera.
+- Open **Scene → Build room**. Left-drag empty space in Object mode to orbit around the floor’s area centroid. **Return to scene** restores the camera.
 - Choose **Floor → New outline** and click each corner. The moving node follows Snap. Edge labels show metres and a dotted guide previews closure. Close it on the first corner. Drag a corner or an edge midpoint to reshape it. Right-click a corner to remove it.
-- Drag each **Wall** separately. Right-click the wall to edit it, add windows or doors, or remove it. Use the **Visible face** and **Opposite face** swatches to colour each side independently. In Wall detail, drag across the wall to cut an opening, then drag its corners to resize it.
+- Drag each **Wall** separately. Right-click the wall to edit it, add windows or doors, or remove it. Use **Wall colour** for the side facing the camera. Orbit to edit the other side. In Wall detail, drag across the wall to cut an opening, then drag its corners to resize it.
 - **Outdoor** hides walls and the ceiling. Switching back to Indoor restores them.
 - In **Object**, right-click the grid to add an item. Drag arrows to move, rings to rotate and right-click a selection for size controls.
 - **Snap** shares grid spacing across floor, wall and placement tools. Choose a separate rotation increment in the same menu.
@@ -66,16 +103,17 @@ Older projects load with their active base colour or optical tint and roughness.
 
 ## Lighting
 
-- Start with **Sun**, **Sky** and **Spot 1**. Click a light’s name to edit intensity and colour temperature (2,000–12,000 K). The checkbox switches it off and keeps its settings. Pick **RGB** or click the swatch to use a custom light colour. **Temperature** returns to the Kelvin setting.
+- Start with **Sun**, **Sky** and **Spot 1**. Click a light’s name to edit placement and dimensions in **Properties** or intensity and colour temperature (2,000–12,000 K) in **Emission**. Switching a light off keeps its settings. Open **Light colour** and adjust the colour field or Kelvin slider. The last edit sets the colour. Double-click a local light to rename it. Sun and Sky have fixed names.
 - Under **Sky**, choose **Desert** for the included panorama, **Studio** for the plain backdrop or **Import HDR / EXR** for a 2∶1 equirectangular image. Drop an HDR or EXR on the Lighting tab to change the sky. In Environment or Materials a selected plane gets the image instead. Rotate the environment to align landmarks and reflections.
 - **Sky → Backdrop scale** changes the apparent size of the panorama from 0.25× to 3×. Try 0.6× when a room looks too large. The camera, scene, illumination and reflection directions stay fixed. This changes the framing of the background image, so reflected features may no longer line up with it.
 - **AO intensity** adds contact shading where nearby surfaces block ambient and bounced light. Zero preserves normal ray-traced occlusion. Try 1–2 around feet or folds. For a stronger gradient on an isolated curved surface, lower Sky intensity and add a light to one side.
 - The skybox provides background, reflections and directional fill. The engine preserves the panorama’s relative brightness by default and stores up to 2,048 × 1,024 pixels in RGBE. Use Sky intensity to adjust brightness. The direct Sun is independent.
 - New scenes use [Klippad Dawn 2](https://polyhaven.com/a/klippad_dawn_2) by Greg Zaal via Poly Haven, [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
 - Set the sun’s azimuth around the stage, elevation above the horizon and softness in degrees. Zero softness makes sharp shadows. Sky provides independent fill.
-- Add up to eight local lights in any combination of **+ Spot**, **+ Area** and **+ Point**. Drag a numbered circle or rectangle to move it parallel to the camera. Type or drag the X, Y and Z fields for precise placement.
+- Use **+** to add up to eight Spot, Area or Point lights. Ctrl-click local lights to select several and use the trash button to delete them together. Drag a numbered circle or rectangle to move it parallel to the camera. Type or drag the X, Y and Z fields for precise placement.
+- **Detach** keeps the light’s position and orientation. In manual mode use X, Y and Z to rotate it. **Link aim** reconnects to a manual point along the beam. **Reset aim** points at the default target.
 - **Point** shines in every direction and has no aim target. Set position, colour, intensity, source visibility and radius. A larger radius softens shadows. Increasing **Sharpness** concentrates the glow toward the centre of the sphere from every viewing angle. A radius of zero gives a point source with hard shadows.
-- Choose a mannequin or shape under **Aim target** to keep a spot or area light pointed at it as it moves. Projects remember the link. Deleting the target leaves the light pointed at the last position.
+- Choose a mannequin or shape under **Light Aim → Target** to keep a spot or area light pointed at it as it moves. Projects remember the link. Deleting the target leaves the light pointed at the last position.
 - Select **Manual point**, drag the **Show aim handle** crosshair or edit the target coordinates to stop following. **Reset aim** points back to the centre of the figure’s starting position.
 - For spots and area lights, **Orbit around aim target** moves the light while keeping it pointed at the target. **Distance** sets the radius in scene units. **Altitude** tilts the orbit from −90° below to +90° overhead. **Azimuth** turns around the target from +Z at 0° toward +X at 90°. Dragging the light or target updates these values.
 - Set the spot’s full cone angle with **Spread**. **Source radius** controls the visible disc, its reflection and shadow softness. At zero the light still illuminates the scene as a point source with no visible disc. Increase **Sharpness** for a crisper cone edge.
@@ -84,7 +122,7 @@ Older projects load with their active base colour or optical tint and roughness.
 - **Show source** makes the emitting face visible directly to the camera. Position yourself in the beam to see it. Turn this off to hide the face while keeping the light and its reflections. A zero-radius spot has no visible disc.
 - Select a spot and drop a PNG onto the window. Black blocks its beam and white transmits it. Adjust the stencil’s offset, scale and rotation. Uncheck **Stencil** to bypass it or drop another image to replace it. Each spotlight has its own mask.
 
-Output uses the source-specific units in [Engine validation](#engine-validation). Colour temperature approximates blackbody colour. Area panels default to one-sided emission. The existing inspector retains its legacy slider ranges until UI integration.
+Output uses the source-specific units in [Engine validation](#engine-validation). Colour temperature approximates blackbody colour. Area panels default to one-sided emission. Click a numeric value to type or drag it to adjust the value.
 
 ## Frame a reference
 
@@ -112,6 +150,18 @@ cargo run --release -- --benchmark --ray-query
 ```
 
 On Windows, install stable Rust with the Visual Studio C++ build tools and a current GPU driver, then run `cargo build --locked --release`. Launch `target\release\light-studio.exe` from the project root.
+
+To build the Windows x64 editor on Linux, run the following from the repository root. The build uses Nix, zsh, rustup with Rust 1.100.1, jq, curl and Wine. The first run needs network access for missing dependencies.
+
+```sh
+nix develop --offline -c zsh tools/build-windows.zsh
+```
+
+The script uses pinned MinGW tools and Cargo’s normal release settings. The executable is `x86_64-pc-windows-gnu/release/light-studio.exe` under `CARGO_TARGET_DIR` (default `target`). Copy just the executable to Windows. The Vulkan renderer and GPUI shaders are embedded.
+
+On the first build, Wine runs a small shader compiler against the GPUI source selected by `Cargo.lock`. The script verifies the compiler DLL by SHA-256 and caches the 16 compiled shaders under the Cargo target directory. Set `GPUI_SHADERS_DIR` to matching precompiled shaders to skip Wine. For the optional NVIDIA build, set `CUDA_INCLUDE` and `OPTIX_INCLUDE` to the Windows header directories on Linux and append `--features optix`. Both builds write the same executable path.
+
+Both Linux-built releases ran on Windows 11 with an RTX 3070 Ti. The standard capture and the OptiX editor’s before-and-after lighting screenshots matched the earlier Windows-built MinGW version pixel for pixel. The separate `--optix-check --ray-query` run reduced linear RGB error against the 64-sample reference. The earlier Windows build also saved a Linux project that reopened on Linux with its lighting and camera edits intact. MSVC remains untested.
 
 Open the folder icon and choose **Project → Rendering**. Turn **Path tracing** off for direct light with reflections and glass. Turn it on to restore the last diffuse bounce count. The project stores zero bounces when off. **Standard** is the default. The renderer choice and the previous nonzero bounce count last for the session.
 
@@ -152,7 +202,7 @@ Each size preserves 64 grid cells per scene unit. Doubling the side length from 
 BodyChan and BodyKun are built into the app. Each figure keeps its own pose, joint limits and material. The benchmark uses BodyKun in its default T-pose.
 
 - Choose **Objects → +** in Scene or Builder. Add up to eight figures, subject to GPU capacity.
-- Use the eye to hide an item from the viewport, lighting and exports. Ctrl-click to select several rows or objects. Click empty space to deselect. Trash deletes the selection in one undo step.
+- Use the visibility switch to hide an item from the viewport, lighting and exports. Ctrl-click to select several rows or objects. Click empty space to deselect. Trash deletes the selection in one undo step.
 - Choose **Model** and adjust **Height** in metres. The standing height scales the whole figure regardless of pose.
 - Enable **Move** in Environment to drag the white centre or an axis tip. You can also enter X, Y and Z offsets, drop the figure to the floor or reset its position. The placement stays the same when switching models or poses.
 
@@ -219,7 +269,7 @@ Both renderers use the [bundled BodyKun model](#rebuild-the-bundled-models). Run
 - Run `cargo run --release --locked -- --reuse-check --compute` or use `--ray-query` to compare standard and experimental rendering, including pose and lighting edits, room geometry and caustics.
 
 - Run `cargo run --release --locked -- --transport-check --compute` or use `--ray-query`. The process exits after the checks and writes PNGs and linear RGBA32F samples under `references/<backend>/`. Alpha holds the sample count.
-- Use `--benchmark --headless --ray-query` or `--benchmark --headless --compute` to run three render-only passes without a window or display server. The older `--transport-check --benchmark` combination also runs headlessly. Matte, optics and frosted glass use the same pose and moving light. Timings include CPU submission and waiting for completion.
+- Use `--benchmark --headless --ray-query` or `--benchmark --headless --compute` to run three render-only passes without a window or display server. The older `--transport-check --benchmark` combination runs the same headless benchmark. Matte, optics and frosted glass use the same pose and moving light. Timings include CPU submission and waiting for completion.
 - On Windows, keep `tools/benchmark.ps1` beside this version of `light-studio.exe`. Run `.\benchmark.ps1` from an existing PowerShell session or background runner. It uses the current console and writes timestamped logs beside the executable. Use `-Backend compute` for compute. Older executables ignore `--headless` and can open fullscreen. The benchmark still loads the GPU.
 - Project version 11 stores lengths in cm. The internal mesh coordinate basis maps the 2.12-unit reference figure to 190 cm. Version 10 retains the lighting rig, camera and saved views. Relative light intensities reset to calibrated defaults. Earlier versions reset lighting and framing. Keep a copy for older builds.
 - Linear RGB uses sRGB primaries and luminance weights 0.2126, 0.7152 and 0.0722. Custom colours and gels accept linear triples or sRGB hex strings. Only the source is luminance-normalised. A gel absorbs light.
@@ -238,6 +288,6 @@ Tested on Linux Wayland with an RX 9070 XT, Mesa 26.3.2 RADV and Vulkan. The dri
 | Vulkan ray queries | Matte | 1.535 ms | 2.355 ms | 4.175 ms | 4.198 ms | 239.5 |
 | Vulkan ray queries | Mirror and glass | 2.000 ms | 2.205 ms | 4.167 ms | 4.182 ms | 240.0 |
 
-Render times include submission and waiting for GPU completion. Window intervals include presentation. The Windows x64 executable opened a multi-figure project under Wine. Native Windows, RTX 3070 and entry-level GPU measurements remain open.
+Render times include submission and waiting for GPU completion. Window intervals include presentation. The Windows x64 executable opened a multi-figure project under Wine. RTX 3070 and entry-level GPU measurements remain open.
 
 [Rendering papers and sources](SOURCES.md) · [UI design and mockups](docs/ui/design.md) · [Original design](docs/superpowers/specs/2026-12-20-light-study-design.md) · [GNU GPL v3.0](LICENSE)

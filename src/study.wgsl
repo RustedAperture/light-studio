@@ -150,7 +150,6 @@ fn primitive(shape:Primitive){
         let q=p+t*d;
         if abs(dot(q,shape.u.xyz))<=r.x && abs(dot(q,shape.v.xyz))<=r.y{
             var color=shape.color;
-            if shape.v.w<0. && den>0. { color=vec4f(shape.layer.under,color.w); }
             if !DIRECT_STUDIO && shape.v.w>0.{
                 let uv=.5+vec2f(dot(q,shape.u.xyz),-dot(q,shape.v.xyz))/(2.*r.xy);
                 let pixel=picture(u32(shape.v.w),uv);
@@ -178,7 +177,9 @@ fn primitive(shape:Primitive){
         let t=select(far,near,entering);
         if t<hit.t {
             let n=select(sign(ray)*step(hi,vec3f(t)),-sign(ray)*step(vec3f(t),lo),entering);
-            hit=Hit(t,basis*normalize(n),shape.color,u32(shape.finish),shape.u.w,0.);
+            var color=shape.color;
+            if shape.v.w<0. && n.z<0. {color=vec4f(shape.layer.under,color.w);}
+            hit=Hit(t,basis*normalize(n),color,u32(shape.finish),shape.u.w,0.);
         }
         return;
     }
@@ -227,22 +228,61 @@ fn in_floor(q:vec2f)->bool{
     }
     return inside;
 }
+fn slab_corner(i:u32)->vec2f{
+    if cfg.corners>0.{return cfg.outline[i].xy;}
+    return cfg.floor_half*vec2f(select(-1.,1.,i==1u || i==2u),select(-1.,1.,i>=2u));
+}
+// The planar photon map and floor emitter sampler cover only the upper face.
+fn is_floor_top(id:u32,h:Hit)->bool{
+    return id==1u && h.n.y>0.;
+}
+fn slab_hit(t:f32,n:vec3f,is_ground:bool){
+    object_id=0u;
+    hit=Hit(t,n,vec4f(.75,.75,.75,1),0u,1.,0.);
+    if is_ground{
+        object_id=1u;
+        hit=Hit(t,n,cfg.floor_surface,select(u32(cfg.finishes.x),3u,cfg.finishes.x==2.),cfg.finishes.y,0.);
+    }
+}
+fn slab(bottom:f32,top:f32,is_ground:bool){
+    if (o.y>top && d.y>=0.) || (o.y<bottom && d.y<=0.){return;}
+    if abs(d.y)>1e-7{
+        let between=o.y>bottom && o.y<top;
+        let is_top=(d.y<0.)!=between;
+        let height=select(bottom,top,is_top);
+        let t=(height-o.y)/d.y;
+        if t>.0001 && t<hit.t && in_floor(o.xz+t*d.xz){
+            slab_hit(t,vec3f(0,select(-1.,1.,is_top),0),is_ground);
+            // Between the caps a nearer edge may precede the exit face.
+            if !between{return;}
+        }
+    }
+    if cfg.corners==0. && cfg.floor_half.x==0.{return;}
+    let edges=select(4u,u32(cfg.corners),cfg.corners>0.);
+    var a=slab_corner(edges-1u);
+    for(var i=0u;i<edges;i++){
+        let b=slab_corner(i);
+        let edge=b-a;
+        let n=vec2f(-edge.y,edge.x);
+        let den=dot(d.xz,n);
+        if abs(den)>1e-7{
+            let t=dot(a-o.xz,n)/den;
+            let y=o.y+d.y*t;
+            if t>.0001 && t<hit.t && y>=bottom && y<=top{
+                let along=dot(o.xz+t*d.xz-a,edge);
+                if along>=0. && along<=dot(edge,edge){
+                    slab_hit(t,normalize(vec3f(n.x,0,n.y))*-sign(den),is_ground);
+                }
+            }
+        }
+        a=b;
+    }
+}
 fn trace_analytic(origin:vec3f,dir:vec3f){
     o=origin;d=dir;object_id=0u;
     hit=Hit(1000.,vec3f(0),vec4f(0),0u,1.,0.);
-    if d.y<0. && o.y>0.{
-        let t=-o.y/d.y;
-        if in_floor(o.xz+t*d.xz){
-            object_id=1u;
-            hit=Hit(t,vec3f(0,1,0),cfg.floor_surface,select(u32(cfg.finishes.x),3u,cfg.finishes.x==2.),cfg.finishes.y,0.);
-        }
-    }
-    if cfg.ceiling>0. && abs(d.y)>1e-7{
-        let t=(cfg.ceiling-o.y)/d.y;
-        if t>0.0001 && t<hit.t && in_floor(o.xz+t*d.xz){
-            object_id=0u;hit=Hit(t,vec3f(0,-1,0),vec4f(.75,.75,.75,1),0u,1.,0.);
-        }
-    }
+    slab(-ROOM_THICKNESS,0.,true);
+    if cfg.ceiling>0.{slab(cfg.ceiling,cfg.ceiling+ROOM_THICKNESS,false);}
     if cfg.corners==0. && pictures[0]==0u && d.z<0. && o.z> -1.7{
         let t=(-1.7-o.z)/d.z;
         if t<hit.t{object_id=0u;hit=Hit(t,vec3f(0,0,1),vec4f(.32,.36,.42,1),0u,1.,0.);}
@@ -492,7 +532,7 @@ var<private> is_connecting:bool;
 var<private> is_projected:bool;
 fn lighting(path:CoatPath,p:vec3f,n:vec3f,view:vec3f,h:Hit,eta:f32,strength:f32)->vec3f{
     var l=vec3f(0.);
-    receiver=(h.kind==0u || (h.kind==1u && h.surface.w>0.)) && object_id==1u && cfg.finishes.z>0. && all(abs(p.xz)*CELLS_PER_UNIT<vec2f(cfg.grid_width*.5-1.));
+    receiver=(h.kind==0u || (h.kind==1u && h.surface.w>0.)) && is_floor_top(object_id,h) && cfg.finishes.z>0. && all(abs(p.xz)*CELLS_PER_UNIT<vec2f(cfg.grid_width*.5-1.));
     if receiver {l+=floor_radiance(path,p.xz,n,view,h);}
     is_connecting=REUSE==2u && cfg.connection_id>0. && !receiver && h.kind==0u && object_id!=u32(cfg.connection_id);
     if is_connecting {l+=connect_light(path,p,n,view,h);}
@@ -797,7 +837,7 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
         let geometric=select(-face,face,entering);
         var outward=shading_normal(h.n,geometric,ray);
         let id=object_id;
-        if id==1u && cfg.hide_sky==0. && i==0u && pictures[0]!=0u && cfg.floor_half.x==0. && cfg.corners==0. {
+        if is_floor_top(id,h) && cfg.hide_sky==0. && i==0u && pictures[0]!=0u && cfg.floor_half.x==0. && cfg.corners==0. {
             // Blend the distant floor into the panorama beyond all caustic grids.
             let horizon=smoothstep(18.,60.,length(p.xz));
             if horizon>0.{
@@ -809,7 +849,7 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
         let emission=layer.emission;
         if (id!=1u || cfg.floor_half.x>0. || cfg.corners>0.) && any(emission.rgb>vec3f(0.)) && (entering || emission.w>0.){
             var balance=1.;
-            if previous_pdf>0.{balance=mis(previous_pdf,surface_pdf(emission,h.t,abs(dot(face,ray))));}
+            if previous_pdf>0. && (id!=1u || is_floor_top(id,h)){balance=mis(previous_pdf,surface_pdf(emission,h.t,abs(dot(face,ray))));}
             light+=weight*coated_emission(layer,dot(face,ray))*balance;
         }
         h.surface.w=coated_roughness(layer,h.surface.w,layer.coat_optics.w);
@@ -856,7 +896,7 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
             var travel=0.;
             var ballistic=false;
             let sheet=id>=2u && id<2u+u32(cfg.count) && shapes[id-2u].kind==3.;
-            if id==1u{
+            if is_floor_top(id,h){
                 let profile=dipole_sample(depth,-coefficient,max(1.,h.ior),vec2f(random(),random()));
                 let phi=6.283185307*random();
                 p+=profile.radius*vec3f(cos(phi),0,sin(phi));
@@ -934,7 +974,7 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
         }
         if direct{
             if !is_photon_path {
-                is_projected=REUSE==2u && cfg.sensor.x>0. && i==0u && h.kind==0u && layer.translucency==0. && layer.depth==0. && (id!=1u || cfg.grid_width<=2.);
+                is_projected=REUSE==2u && cfg.sensor.x>0. && i==0u && h.kind==0u && layer.translucency==0. && layer.depth==0. && (!is_floor_top(id,h) || cfg.grid_width<=2.);
                 light+=weight*lighting(path,origin,outward,-ray,h,b.eta,select(strength,0.,scatter));
                 is_floor_path=is_floor_path || (receiver && h.kind==1u);
             }

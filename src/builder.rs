@@ -1,6 +1,8 @@
+use crate::room::centroid;
+mod geometry;
 use crate::{
     App, GOLD, Tab,
-    room::{Opening, Room, Wall, simple},
+    room::{Room, THICKNESS, Wall, simple},
     scene::{METRES_PER_UNIT, STANDING_METRES},
     shapes::{Kind, Shape},
 };
@@ -15,6 +17,7 @@ enum Tool {
 }
 #[derive(Clone, Copy)]
 enum Drag {
+    Orbit,
     Corner(usize),
     Endpoint(usize, usize, Vec2, Vec2),
     Draw(Vec2),
@@ -27,7 +30,9 @@ pub struct Builder {
     pub is_open: bool,
     tool: Tool,
     zoom: f32,
-    focus: Vec2,
+    angles: Vec2,
+    orbit_center: Option<Vec2>,
+    texture: Option<egui::TextureHandle>,
     draft: Option<Vec<Vec2>>,
     corner: Option<usize>,
     wall: Option<usize>,
@@ -43,23 +48,38 @@ pub struct Builder {
 struct View {
     origin: Pos2,
     k: f32,
+    right: Vec3,
+    up: Vec3,
+    eye: Vec3,
 }
 impl View {
+    fn new(center: Pos2, k: f32, angles: Vec2, focus: Vec2) -> Self {
+        let (s, c) = (angles.x + std::f32::consts::FRAC_PI_4).sin_cos();
+        let (sin, cos) = (angles.y + 0.6154797).sin_cos();
+        let right = glam::vec3(c, 0., -s);
+        let eye = glam::vec3(s * cos, sin, c * cos);
+        let mut v = Self {
+            origin: center,
+            k,
+            right,
+            up: eye.cross(right),
+            eye,
+        };
+        v.origin -= v.at(focus, 0.) - center;
+        v
+    }
     fn at(self, p: Vec2, h: f32) -> Pos2 {
-        self.origin + vec2((p.x - p.y) * 0.866, (p.x + p.y) * 0.5 - h) * self.k
+        self.project(glam::vec3(p.x, h, p.y))
     }
     fn world(self, p: Pos2) -> Vec2 {
         let q = (p - self.origin) / self.k;
-        Vec2::new(q.y + q.x / 1.732, q.y - q.x / 1.732)
+        self.right.xz() * q.x - self.up.xz() * (q.y / self.eye.y.powi(2))
     }
     fn project(self, p: Vec3) -> Pos2 {
-        self.at(p.xz(), p.y)
+        self.origin + vec2(self.right.dot(p), -self.up.dot(p)) * self.k
     }
 }
-pub fn segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
-    let d = b - a;
-    p.distance(a + d * ((p - a).dot(d) / d.length_sq().max(0.001)).clamp(0., 1.))
-}
+pub use crate::selection::segment;
 fn label(ui: &Ui, p: Pos2, text: &str) {
     ui.painter().text(
         p,
@@ -83,9 +103,18 @@ impl Builder {
     }
     pub fn snap_controls(ui: &mut Ui, room: &mut Room) {
         ui.horizontal(|ui| {
-            crate::controls::switch(ui, &mut room.is_snapping, "Snap");
-            ui.menu_button(
-                format!("{:.2} m · {}°", room.grid * METRES_PER_UNIT, room.angle),
+            crate::controls::switch(ui, &mut room.is_snapping, "").on_hover_text("Toggle snapping");
+            ui.label("Snap");
+            let menu = ui.menu_button(
+                format!(
+                    "{:.2} m · {}    ",
+                    room.grid * METRES_PER_UNIT,
+                    if room.angle == 0. {
+                        "Free".to_string()
+                    } else {
+                        format!("{}°", room.angle)
+                    }
+                ),
                 |ui| {
                     ui.horizontal(|ui| {
                         ui.label("Grid (m)");
@@ -113,20 +142,24 @@ impl Builder {
                     });
                 },
             );
+            let tip = menu.response.rect.right_center() - vec2(9., -1.);
+            ui.painter().add(egui::Shape::line(
+                vec![tip - vec2(3., 2.), tip + vec2(0., 1.), tip + vec2(3., -2.)],
+                (1.1, Color32::WHITE),
+            ));
         });
     }
     fn toolbar(&mut self, ui: &mut Ui, room: &mut Room, floor_size: Vec2) {
-        ui.horizontal_wrapped(|ui| {
-            if self.detail.is_some() {
+        if self.detail.is_some() {
+            ui.horizontal_wrapped(|ui| {
                 if ui.button("Done").clicked() {
                     self.detail = None;
                     self.opening = None;
                 }
                 ui.selectable_value(&mut self.detail, Some(false), "Windows");
                 ui.selectable_value(&mut self.detail, Some(true), "Doors");
-                return;
-            }
-        });
+            });
+        }
         if self.detail == Some(true) {
             let d = crate::room::DOOR_PANEL * METRES_PER_UNIT;
             ui.label(format!("Door · {:.3} × {:.3} m", d.x, d.y))
@@ -313,41 +346,7 @@ impl Builder {
             self.drag = hit.or(Some(Drag::Opening(None, room.snap(from(start)), None)));
         }
         if let Some(Drag::Opening(id, a, corner)) = self.drag {
-            let b = room.snap(from(pointer)).clamp(Vec2::ZERO, size);
-            let old = id.and_then(|j| wall.openings.get(j)).copied();
-            let door = old.map_or(self.detail == Some(true), |o| o.is_door);
-            let mut o = if let Some(old) = old.filter(|_| corner.is_none()) {
-                let wh = old.max - old.min;
-                let offset = if old.is_door {
-                    Vec2::new(wh.x * size.x * 0.5, 0.)
-                } else {
-                    Vec2::ZERO
-                };
-                let min = ((room.snap(from(pointer) - a + offset) - offset) / size)
-                    .clamp(Vec2::ZERO, Vec2::ONE - wh);
-                Opening {
-                    min,
-                    max: min + wh,
-                    ..old
-                }
-            } else {
-                Opening {
-                    min: a.min(b) / size,
-                    max: a.max(b) / size,
-                    is_door: door,
-                    pane: old.map_or_else(crate::room::glass, |o| o.pane),
-                    is_open: old.is_some_and(|o| o.is_open),
-                }
-            };
-            if door {
-                if let Some(old) = old
-                    && corner.is_none_or(|p| p.y < 0.001)
-                {
-                    o.max.y = old.max.y;
-                }
-                o.min.y = 0.;
-            }
-            let valid = wall.fits(o, id) && (id.is_some() || wall.openings.len() < 32);
+            let (o,valid)=room.opening_candidate(i,id,a,corner,from(pointer),self.detail==Some(true));
             painter.rect_stroke(
                 Rect::from_two_pos(to(o.min * size), to(o.max * size)),
                 0.,
@@ -380,7 +379,7 @@ impl Builder {
                     .put(
                         Rect::from_center_size(
                             face.center_bottom() + vec2(-60., 24.),
-                            vec2(112., 25.),
+                            vec2(112., 20.),
                         ),
                         egui::Button::new(if door.is_open {
                             "Close door"
@@ -400,7 +399,7 @@ impl Builder {
                 .put(
                     Rect::from_center_size(
                         face.center_bottom() + vec2(if is_door { 60. } else { 0. }, 24.),
-                        vec2(112., 25.),
+                        vec2(112., 20.),
                     ),
                     egui::Button::new(name),
                 )
@@ -531,7 +530,7 @@ impl Builder {
                     .put(
                         Rect::from_center_size(
                             r.rect.center_bottom() - vec2(0., 74.),
-                            vec2(120., 26.),
+                            vec2(106., 20.),
                         ),
                         egui::Button::new("Delete corner"),
                     )
@@ -550,62 +549,76 @@ impl Builder {
         start: Pos2,
     ) -> bool {
         let mut hit = None;
+        let mut closest = f32::INFINITY;
+        let mut parts = Vec::new();
+        let mut panes = Vec::new();
+        let mut faces = Vec::new();
+        let art = ui.painter();
+        let q = (start - v.origin) / v.k;
+        let ray = v.right * q.x - v.up * q.y;
+        for (i, w) in room.walls.iter().enumerate() {
+            let selected = self.wall == Some(i);
+            w.parts(room.wall_height, &mut parts, &mut panes);
+            for part in parts.drain(..).chain(panes.drain(..)) {
+                let front = part.center.dot(v.eye) + part.size.length();
+                if let Some(t) = part.hit(ray + v.eye * front, -v.eye)
+                    && t - front < closest
+                {
+                    closest = t - front;
+                    hit = Some(i);
+                }
+                let (x, y) = part.plane_axes();
+                let axes = [x, y, x.cross(y)];
+                let base = if part.is_wall {
+                    w.colours[w.visible_side(v.eye.xz())]
+                } else {
+                    part.material.color
+                };
+                for j in 0..3 {
+                    let facing = axes[j].dot(v.eye);
+                    if facing.abs() < 1e-5 {
+                        continue;
+                    }
+                    let centre = part.center + axes[j] * (facing.signum() * part.size[j] * 0.5);
+                    let half = |k: usize| axes[k % 3] * (part.size[k % 3] * 0.5);
+                    let u = half(j + 1);
+                    let d = half(j + 2);
+                    let points = [
+                        centre - u - d,
+                        centre + u - d,
+                        centre + u + d,
+                        centre - u + d,
+                    ]
+                    .map(|pt| v.project(pt));
+                    let color = if part.material.translucency > 0. {
+                        Color32::from_rgba_unmultiplied(129, 197, 230, 100)
+                    } else {
+                        preview_colour(
+                            base.map(|c| c * [0.55, 1., 0.82][j]),
+                            if part.is_wall { 0.72 } else { 1. },
+                        )
+                    };
+                    let stroke = if selected {
+                        Stroke::new(1.5_f32, GOLD)
+                    } else {
+                        Stroke::new(
+                            0.75_f32,
+                            Color32::from_white_alpha(if part.is_wall { 55 } else { 90 }),
+                        )
+                    };
+                    faces.push((
+                        centre.dot(v.eye),
+                        egui::Shape::convex_polygon(points.to_vec(), color, stroke),
+                    ));
+                }
+            }
+        }
+        faces.sort_by(|a, b| a.0.total_cmp(&b.0));
+        art.extend(faces.into_iter().map(|(_, face)| face));
         for (i, w) in room.walls.iter().enumerate() {
             let a = v.at(w.start, 0.);
             let b = v.at(w.end, 0.);
-            let c = v.at(w.end, room.wall_height);
-            let d = v.at(w.start, room.wall_height);
             let selected = self.wall == Some(i);
-            let stroke = Stroke::new(
-                if selected { 3_f32 } else { 2_f32 },
-                if selected { GOLD } else { Color32::WHITE },
-            );
-            let art = ui.painter();
-            {
-                art.add(egui::Shape::convex_polygon(
-                    vec![a, b, c, d],
-                    preview_colour(w.colours[w.visible_side()], 0.72),
-                    stroke,
-                ));
-                for o in &w.openings {
-                    let f = |x: f32, y: f32| v.at(w.start.lerp(w.end, x), room.wall_height * y);
-                    art.add(egui::Shape::convex_polygon(
-                        vec![
-                            f(o.min.x, o.min.y),
-                            f(o.max.x, o.min.y),
-                            f(o.max.x, o.max.y),
-                            f(o.min.x, o.max.y),
-                        ],
-                        if o.is_door {
-                            if o.is_open {
-                                Color32::from_black_alpha(125)
-                            } else {
-                                Color32::from_rgb(137, 88, 57)
-                            }
-                        } else {
-                            Color32::from_rgba_unmultiplied(129, 197, 230, 104)
-                        },
-                        (3., Color32::from_rgb(232, 222, 203)),
-                    ));
-                    if o.is_door && !o.is_open {
-                        let handle = o.min + (o.max - o.min) * Vec2::new(0.82, 0.47);
-                        art.circle_filled(f(handle.x, handle.y), 3., GOLD);
-                    }
-                }
-            }
-            art.line_segment([a, b], stroke);
-            let t = if (b.x - a.x).abs() < 0.001 {
-                0.
-            } else {
-                ((start.x - a.x) / (b.x - a.x)).clamp(0., 1.)
-            };
-            let line = a.lerp(b, t);
-            if segment(start, a, b) < 9.
-                || segment(start, c, d) < 9.
-                || segment(start, line, line + (d - a)) < 6.
-            {
-                hit = Some(i);
-            }
             if selected {
                 for (k, q) in [a, b, a.lerp(b, 0.5)].into_iter().enumerate() {
                     art.circle_filled(q, 6., GOLD);
@@ -675,13 +688,11 @@ impl Builder {
     }
     fn wall_menu(&mut self, ui: &mut Ui, room: &mut Room, index: usize) {
         let wall = &mut room.walls[index];
-        let side = wall.visible_side();
-        for (label, index) in [("Visible face", side), ("Opposite face", 1 - side)] {
-            ui.horizontal(|ui| {
-                ui.add_sized([100., 22.], egui::Label::new(label));
-                crate::material::colour_button(ui, &mut wall.colours[index]);
-            });
-        }
+        let side = wall.visible_side(View::new(Pos2::ZERO, 1., self.angles, Vec2::ZERO).eye.xz());
+        ui.horizontal(|ui| {
+            ui.label("Wall colour");
+            crate::material::colour_button(ui, &mut wall.colours[side]);
+        });
         ui.separator();
         if ui.button("Edit wall").clicked() {
             self.detail = None;
@@ -705,7 +716,7 @@ impl Builder {
 }
 fn counter(ui: &mut Ui, title: &str, x: &mut f32, step: f32, min: f32, max: f32) {
     ui.horizontal(|ui| {
-        ui.add_sized([65., 22.], egui::Label::new(title));
+        ui.add_sized([65., 19.], egui::Label::new(title));
         if ui.small_button("−").clicked() {
             *x = (*x - step).max(min);
         }
@@ -816,7 +827,7 @@ fn gizmo(
             .collect();
         for pair in ring.windows(2) {
             let d = segment(start, pair[0], pair[1]);
-            if r.drag_started() && d < nearest {
+            if r.drag_started() && d < nearest && (a.x * b.y - a.y * b.x).abs() > 0.01 {
                 nearest = d;
                 *drag = Some(Drag::Rotate(i, initial_angles, angle(start)));
             }
@@ -825,15 +836,8 @@ fn gizmo(
         if let Some(Drag::Rotate(axis, initial, t)) = *drag
             && axis == i
         {
-            let mut d = (angle(p) - t).to_degrees();
-            if room.is_snapping && room.angle > 0. {
-                d = (d / room.angle).round() * room.angle;
-            }
-            let a = initial * std::f32::consts::PI / 180.;
-            let rot = glam::Quat::from_axis_angle(axes[i], d.to_radians())
-                * glam::Quat::from_euler(glam::EulerRot::YXZ, a.y, a.x, a.z);
-            let (y, x, z) = rot.to_euler(glam::EulerRot::YXZ);
-            *angles = glam::vec3(x, y, z) * (180. / std::f32::consts::PI);
+            let d = room.snap_angle((angle(p) - t).to_degrees());
+            *angles = crate::room::rotate_object(initial, axes[i], d);
             label(ui, p - vec2(0., 16.), &format!("{:.1}°", d));
         }
     }
@@ -870,122 +874,7 @@ impl Builder {
         p: Pos2,
         start: Pos2,
     ) {
-        let editor = &mut app.editors[app.s.is_study as usize];
-        let mut hit = None;
-        for (i, s) in editor
-            .shapes()
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.is_visible)
-        {
-            let q = v.project(s.center);
-            let color = Color32::from(egui::Rgba::from_rgb(
-                s.material.color[0],
-                s.material.color[1],
-                s.material.color[2],
-            ));
-            let radius = (s.size.x * v.k * 0.45).max(7.);
-            if s.kind == Kind::Cylinder {
-                let a = s.rotation * std::f32::consts::PI / 180.;
-                let rot = glam::Quat::from_euler(glam::EulerRot::YXZ, a.y, a.x, a.z);
-                let ring = |h: f32| {
-                    (0..32)
-                        .map(|i| {
-                            let t = std::f32::consts::TAU * i as f32 / 32.;
-                            v.project(
-                                s.center + rot * (glam::vec3(t.cos(), h, t.sin()) * s.size * 0.5),
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                };
-                let lower = ring(-1.);
-                let upper = ring(1.);
-                for i in 0..32 {
-                    let j = (i + 1) % 32;
-                    ui.painter().add(egui::Shape::convex_polygon(
-                        vec![lower[i], lower[j], upper[j], upper[i]],
-                        color.gamma_multiply(0.8),
-                        Stroke::NONE,
-                    ));
-                }
-                ui.painter().add(egui::Shape::convex_polygon(
-                    upper,
-                    color,
-                    (1., Color32::WHITE),
-                ));
-            } else if s.kind == Kind::Sphere {
-                ui.painter().circle_filled(q, radius, color);
-            } else {
-                let a = s.rotation * std::f32::consts::PI / 180.;
-                let rot = glam::Quat::from_euler(glam::EulerRot::YXZ, a.y, a.x, a.z);
-                for side in [-1., 1.] {
-                    for k in 0..3 {
-                        let pts = [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)].map(|(x, y)| {
-                            let mut pt = Vec3::ZERO;
-                            pt[k] = side;
-                            pt[(k + 1) % 3] = x;
-                            pt[(k + 2) % 3] = y;
-                            v.project(s.center + rot * (pt * s.size * 0.5))
-                        });
-                        ui.painter().add(egui::Shape::convex_polygon(
-                            pts.to_vec(),
-                            color.gamma_multiply(0.68),
-                            (1., Color32::LIGHT_GRAY),
-                        ));
-                    }
-                }
-            }
-            if start.distance(q) < radius.max(16.) {
-                hit = Some((Some(i), 0));
-            }
-        }
-        if app.s.is_figure_visible {
-            for (i, f) in app
-                .s
-                .figures
-                .iter()
-                .enumerate()
-                .filter(|(_, f)| f.is_visible)
-            {
-                let q = v.project(f.center());
-                let h = v.k * f.scale;
-                let art = ui.painter();
-                if let Some(rig) = app.r.rig_for(&f.model) {
-                    rig.restore(f.pose());
-                    let joints: [Pos2; 15] =
-                        std::array::from_fn(|j| v.project(f.position + rig.position(j) * f.scale));
-                    for (j, parent) in crate::rig::PARENT.into_iter().enumerate().skip(1) {
-                        let width = match j {
-                            1 => 0.31,
-                            6 | 7 | 12 | 13 => 0.15,
-                            _ => 0.105,
-                        };
-                        art.line_segment(
-                            [joints[parent], joints[j]],
-                            (width * h, Color32::from_rgb(218, 204, 182)),
-                        );
-                        art.circle_filled(
-                            joints[j],
-                            width * h * 0.45,
-                            Color32::from_rgb(170, 151, 124),
-                        );
-                        if segment(start, joints[parent], joints[j]) < 10. {
-                            hit = Some((None, i));
-                        }
-                    }
-                    art.circle_filled(
-                        joints[2] + (joints[2] - joints[1]).normalized() * h * 0.12,
-                        h * 0.14,
-                        Color32::from_rgb(235, 220, 198),
-                    );
-                } else {
-                    art.circle_filled(q, h * 0.2, Color32::LIGHT_GRAY);
-                }
-                if (start.x - q.x).abs() < h * 0.23 && (start.y - q.y).abs() < h {
-                    hit = Some((None, i));
-                }
-            }
-        }
+        let hit = geometry::paint(ui, app, v, start, &mut self.texture);
         if self.tool != Tool::Object {
             return;
         }
@@ -1159,11 +1048,14 @@ impl Builder {
             self.detail_view(ui, rect, room, i);
         } else {
             let k = (rect.height() / 10.) * self.zoom.exp();
-            let mut v = View {
-                origin: rect.center() + vec2(0., rect.height() * 0.08),
-                k,
+            let pivot = centroid(&room.outline);
+            let focus = if r.drag_started() {
+                self.orbit_center = Some(pivot);
+                pivot
+            } else {
+                self.orbit_center.unwrap_or(pivot)
             };
-            v.origin -= v.at(self.focus, 0.) - v.origin;
+            let v = View::new(rect.center(), k, self.angles, focus);
             let n = (12. / room.grid).ceil() as i32;
             for j in -n..=n {
                 let a = j as f32 * room.grid;
@@ -1178,11 +1070,24 @@ impl Builder {
                 }
             }
             let outline = self.draft.as_ref().unwrap_or(&room.outline);
-            let mut path: Vec<_> = outline.iter().map(|&x| v.at(x, 0.)).collect();
-            if self.draft.is_none() && !path.is_empty() {
-                paint_floor(ui, v, outline, 0., preview_colour(app.s.floor.color, 0.48));
+            let is_closed = self.draft.is_none() && !outline.is_empty();
+            let path_at = |height| {
+                let mut path: Vec<_> = outline.iter().map(|&point| v.at(point, height)).collect();
+                if is_closed {
+                    path.push(path[0]);
+                }
+                path
+            };
+            if is_closed {
+                paint_slab(
+                    ui,
+                    v,
+                    outline,
+                    -THICKNESS,
+                    preview_colour(app.s.floor.color, 0.48),
+                );
                 if room.has_ceiling && !room.is_outside {
-                    paint_floor(
+                    paint_slab(
                         ui,
                         v,
                         outline,
@@ -1190,18 +1095,15 @@ impl Builder {
                         Color32::from_white_alpha(22),
                     );
                 }
-                path.push(path[0]);
             }
-            if path.len() > 1 {
+            if outline.len() > 1 {
                 if room.has_ceiling && !room.is_outside {
                     ui.painter().add(egui::Shape::line(
-                        path.iter()
-                            .map(|q| *q - vec2(0., k * room.wall_height))
-                            .collect(),
+                        path_at(room.wall_height),
                         (2., Color32::from_white_alpha(96)),
                     ));
                 }
-                ui.painter().add(egui::Shape::line(path, (2., GOLD)));
+                ui.painter().add(egui::Shape::line(path_at(0.), (2., GOLD)));
             }
             if self.tool == Tool::Floor && !room.outline.is_empty() {
                 self.floor(ui, v, &r, room, p, start);
@@ -1223,6 +1125,16 @@ impl Builder {
                 app.choose(None, false);
             }
             self.objects(ui, app, v, &r, p, start);
+            if self.drag.is_none() && r.drag_started_by(egui::PointerButton::Primary) {
+                self.drag = Some(Drag::Orbit);
+            }
+            if matches!(self.drag, Some(Drag::Orbit)) && r.dragged_by(egui::PointerButton::Primary)
+            {
+                ctx.request_repaint();
+                let delta = r.drag_delta();
+                self.angles.x -= delta.x * 0.008;
+                self.angles.y = (self.angles.y + delta.y * 0.008).clamp(-0.49, 0.91);
+            }
         }
         if self.tool == Tool::Object
             && !app.selection.is_empty()
@@ -1234,6 +1146,7 @@ impl Builder {
             app.remove_selected();
         }
         if !ctx.input(|i| i.pointer.primary_down()) {
+            self.orbit_center = None;
             self.drag = None;
         }
         egui::Area::new("tools".into())
@@ -1261,8 +1174,9 @@ impl Builder {
                         if ui.button("+").clicked() {
                             self.zoom = (self.zoom + 0.2).min(1.5);
                         }
-                        if ui.button("Centre selection").clicked() {
-                            self.focus = app.orbit_selection().xz();
+                        if ui.button("Reset view").clicked() {
+                            self.angles = Vec2::ZERO;
+                            self.zoom = 0.;
                         }
                     })
                 });
@@ -1368,13 +1282,13 @@ impl App {
         };
         let ink = Color32::from_rgb(39, 27, 14);
         let button = ui.add_sized(
-            [ui.available_width(), 33.],
+            [ui.available_width(), 23.],
             egui::Button::new(egui::RichText::new(title).strong().color(ink)).fill(GOLD),
         );
         let dir = if is_builder { -1. } else { 1. };
         ui.painter().arrow(
-            button.rect.center() + vec2(dir * (button.rect.width() * 0.5 - 28.), 0.),
-            vec2(dir * 13., 0.),
+            button.rect.center() + vec2(dir * (button.rect.width() * 0.5 - 20.), 0.),
+            vec2(dir * 11., 0.),
             (1.6, ink),
         );
         if button.clicked() {
@@ -1404,7 +1318,23 @@ fn inside_floor(points: &[Vec2], p: Vec2) -> bool {
                         && p.x < a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y))
             })
 }
-fn paint_floor(ui: &Ui, v: View, outline: &[Vec2], h: f32, color: Color32) {
+fn paint_slab(ui: &Ui, v: View, outline: &[Vec2], bottom: f32, color: Color32) {
+    let h = bottom + THICKNESS;
+    let winding = outline
+        .iter()
+        .zip(outline.iter().cycle().skip(1))
+        .map(|(a, b)| a.perp_dot(*b))
+        .sum::<f32>();
+    for (&a, &b) in outline.iter().zip(outline.iter().cycle().skip(1)) {
+        if (b - a).perp_dot(v.eye.xz()) * winding >= 0. {
+            continue;
+        }
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![v.at(a, bottom), v.at(b, bottom), v.at(b, h), v.at(a, h)],
+            Color32::from_black_alpha(70),
+            (1., Color32::from_white_alpha(95)),
+        ));
+    }
     crate::room::floor_tiles(outline, |points| {
         ui.painter().add(egui::Shape::convex_polygon(
             points.map(|p| v.at(p, h)).to_vec(),
@@ -1421,12 +1351,9 @@ fn object_drag_keeps_axis_displacement_on_release() {
         let ctx = egui::Context::default();
         let mut room = Room::default();
         room.is_snapping = is_snapping;
-        let view = View {
-            origin: egui::pos2(200., 200.),
-            k: 100.,
-        };
-        let axis = vec2(0.866, 0.5);
-        let from = view.origin + axis * 65.;
+        let view = View::new(egui::pos2(200., 200.), 100., Vec2::ZERO, Vec2::ZERO);
+        let axis = (view.project(Vec3::X) - view.origin) / view.k;
+        let from = view.origin + axis.normalized() * 65.;
         let to = from + axis * 40.;
         let button = |pos, pressed| Event::PointerButton {
             pos,
@@ -1476,5 +1403,28 @@ fn object_drag_keeps_axis_displacement_on_release() {
             position.abs_diff_eq(Vec3::X * expected, 1e-5),
             "{position:?}"
         );
+    }
+}
+
+#[test]
+fn orbit_preserves_floor_centroid_and_grid_coordinates() {
+    let mut outline = [
+        Vec2::ZERO,
+        Vec2::new(4., 0.),
+        Vec2::new(4., 1.),
+        Vec2::ONE,
+        Vec2::new(1., 4.),
+        Vec2::new(0., 4.),
+    ];
+    for angles in [Vec2::ZERO, Vec2::new(1.2, -0.49), Vec2::new(3.14, 0.91)] {
+        let focus = centroid(&outline);
+        assert!(focus.abs_diff_eq(Vec2::splat(9.5 / 7.), 1e-5));
+        let center = egui::pos2(320., 250.);
+        let v = View::new(center, 50., angles, focus);
+        assert!(v.at(focus, 0.).distance(center) < 0.001);
+        for p in outline {
+            assert!(v.world(v.at(p, 0.)).abs_diff_eq(p, 1e-4));
+        }
+        outline.reverse();
     }
 }

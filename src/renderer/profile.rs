@@ -144,7 +144,7 @@ impl Renderer {
         let [photon, camera, display] = p.timings(&self.gpu).unwrap();
         let threads = p.height * TILE_WIDTH;
         let info = self.gpu.adapter.get_info();
-        let size = self.output.as_ref().unwrap().2;
+        let size = self.output.as_ref().unwrap().size;
         let scene = &self.last.as_ref().unwrap().0;
         let raw = self.read_linear().unwrap();
         assert_eq!(raw.len(), size[0] as usize * size[1] as usize);

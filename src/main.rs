@@ -1,10 +1,15 @@
+extern crate wgpu29 as wgpu;
 mod albedo;
+mod alignment;
+mod light_state;
 mod benchmark;
 mod builder;
 mod camera;
+mod camera_model;
 mod controls;
 mod display;
 mod editor;
+mod editor_ui;
 mod emitters;
 mod figures;
 mod history;
@@ -14,6 +19,7 @@ mod lighting;
 mod mask;
 mod material;
 mod models;
+mod objects;
 mod optix;
 mod picture;
 mod pose_ui;
@@ -22,11 +28,13 @@ mod project;
 mod project_ui;
 mod ray_query;
 mod renderer;
+mod resolution;
 mod rig;
 mod room;
 mod scene;
 mod selection;
 mod shapes;
+mod surface;
 mod transport_check;
 mod viewport;
 mod window;
@@ -145,12 +153,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let is_ray_query = is_trace || args.iter().any(|a| a == "--ray-query");
     let is_hardware_preferred = is_ray_query || !args.iter().any(|a| a == "--compute");
-    ray_query::configure(&mut options, is_ray_query, profile.is_some());
+    viewport::configure(&mut options, is_ray_query, profile.is_some());
     let is_enhanced = args.iter().any(|a| a == "--restir-pt-enhanced");
     let is_pt = args.iter().any(|a| a == "--restir-pt");
     let is_bdpt = args.iter().any(|a| a == "--restir-bdpt");
-    let create_renderer = move |gpu| -> Result<Renderer, String> {
-        let mut r = Renderer::new(gpu, is_hardware_preferred);
+    let create_renderer = move |gpu: eframe::egui_wgpu::RenderState| -> Result<Renderer, String> {
+        let mut r = Renderer::new(
+            renderer::RenderState {
+                device: gpu.device,
+                queue: gpu.queue,
+                adapter: gpu.adapter,
+            },
+            is_hardware_preferred,
+        );
         if is_ray_query && !r.is_hardware_available() {
             return Err(
                 "Vulkan ray queries unavailable. Start without --ray-query for compute.".into(),
@@ -326,6 +341,7 @@ impl App {
                 ui,
                 &mut self.s,
                 self.editors.each_ref().map(editor::Editor::shapes),
+                &mut self.files,
             ),
             Tab::Materials => {
                 let f = self
@@ -341,9 +357,7 @@ impl App {
             }
         }
 
-        if tab == Tab::Lighting && self.lights.is_sky_selected() {
-            self.sky_controls(ui);
-        } else if tab != Tab::Lighting
+        if tab != Tab::Lighting
             && self.editors[self.s.is_study as usize]
                 .selected_plane()
                 .is_some()
@@ -449,20 +463,6 @@ impl App {
             self.s.samples = 1 << power;
         }
     }
-    fn orbit_selection(&self) -> glam::Vec3 {
-        if let Some(center) = self.editors[self.s.is_study as usize].selected_center() {
-            return center;
-        }
-        if let Some(f) = self.s.figures.get(self.selected)
-            && self.s.is_figure_visible
-            && f.is_visible
-            && !self.selection.is_empty()
-        {
-            return f.center();
-        }
-        glam::Vec3::Y
-    }
-
     fn stage(&mut self, ui: &mut egui::Ui) {
         match self.selection.last() {
             Some(selection::Item::Figure(_)) => self.figure_controls(ui),
@@ -477,7 +477,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if let Some(bench) = &mut self.bench {
-            bench.show(ui, self.r.direct());
+            bench.show(ui, &mut self.r);
             return;
         }
         self.begin_edit();
@@ -702,24 +702,20 @@ impl eframe::App for App {
                         label.push_str(&format!("    ·    {fps} FPS"));
                     }
                     let layout =
-                        |s| p.layout_no_wrap(s, egui::FontId::proportional(14.), Color32::WHITE);
+                        |s| p.layout_no_wrap(s, egui::FontId::proportional(13.), Color32::WHITE);
                     let mut text = layout(format!(
-                        "Hold right-click to look · WASD to fly    /    {label}"
+                        "Hold right-click to look · WASD to fly  /  {label}"
                     ));
-                    if text.size().x + 108. > view.width() {
+                    if text.size().x + 76. > view.width() {
                         text = layout(label);
                     }
-                    let foot = view.left_bottom() + vec2(66., -46.);
+                    let foot = view.left_bottom() + vec2(52., -text.size().y - 18.);
                     p.rect_filled(
-                        egui::Rect::from_min_size(foot, vec2(text.size().x + 24., 30.)),
+                        egui::Rect::from_min_size(foot, text.size() + vec2(12., 6.)),
                         6.,
                         Color32::from_black_alpha(175),
                     );
-                    p.galley(
-                        foot + vec2(12., (30. - text.size().y) * 0.5),
-                        text,
-                        Color32::WHITE,
-                    );
+                    p.galley(foot + vec2(6., 3.), text, Color32::WHITE);
                 }
                 if moving || (self.r.is_direct() && self.r.samples < self.s.samples) {
                     ctx.request_repaint();
@@ -819,4 +815,9 @@ fn path_tracing_switch_restores_bounces_and_reuse() {
         frame(vec![Event::PointerMoved(pos), click(true)]);
         assert_eq!(frame(vec![click(false)]).1, expected);
     }
+}
+
+// wgpu 29 returns the view directly. The native binary uses the fallible wgpu 30 API.
+fn mapped_range(buffer: &wgpu::Buffer) -> Result<wgpu::BufferView, Box<dyn std::error::Error>> {
+    Ok(buffer.slice(..).get_mapped_range())
 }

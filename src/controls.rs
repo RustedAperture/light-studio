@@ -5,9 +5,9 @@ pub const TEXT: Color32 = Color32::from_rgb(227, 225, 223);
 pub const WELL: Color32 = Color32::from_rgb(23, 23, 25);
 
 pub fn theme(style: &mut egui::Style) {
-    style.spacing.button_padding = vec2(7., 4.);
-    style.spacing.item_spacing = vec2(6., 6.);
-    style.spacing.interact_size = vec2(38., 22.);
+    style.spacing.button_padding = vec2(5., 2.);
+    style.spacing.item_spacing = vec2(4., 3.);
+    style.spacing.interact_size = vec2(28., 19.);
     style.spacing.slider_rail_height = 4.;
     style.spacing.scroll.bar_width = 5.;
     style.spacing.scroll.floating_width = 3.;
@@ -61,9 +61,9 @@ pub fn switch(ui: &mut Ui, value: &mut bool, label: &str) -> Response {
     let width = if label.is_empty() {
         28.
     } else {
-        text.size().x + 36.
+        text.size().x + 32.
     };
-    let (rect, mut r) = ui.allocate_exact_size(vec2(width, 22.), egui::Sense::click());
+    let (rect, mut r) = ui.allocate_exact_size(vec2(width, 19.), egui::Sense::click());
     if r.clicked() {
         *value = !*value;
         r.mark_changed();
@@ -89,7 +89,7 @@ pub fn switch(ui: &mut Ui, value: &mut bool, label: &str) -> Response {
         if *value { WELL } else { TEXT },
     );
     p.galley(
-        rect.left_center() + vec2(35., -text.size().y / 2.),
+        rect.left_center() + vec2(32., -text.size().y / 2.),
         text,
         TEXT,
     );
@@ -100,7 +100,7 @@ pub fn section(ui: &mut Ui, label: &str, active: bool) -> bool {
     ui.separator();
     let mut open = active;
     ui.horizontal(|ui| {
-        ui.set_min_height(26.);
+        ui.set_min_height(19.);
         let text = RichText::new(label).color(if active { GOLD } else { TEXT });
         if ui
             .add(egui::Label::new(text).sense(egui::Sense::click()))
@@ -159,11 +159,11 @@ pub fn slider_row(ui: &mut Ui, title: impl FnOnce(&mut Ui), widget: egui::Slider
 
 pub fn row(ui: &mut Ui, title: impl FnOnce(&mut Ui), content: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
-        ui.set_min_height(26.);
+        ui.set_min_height(19.);
         ui.spacing_mut().item_spacing.x = 4.;
         let width = ui.available_width().min(320.);
         ui.allocate_ui_with_layout(
-            vec2(width * 0.46, 24.),
+            vec2(width * 0.46, 19.),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.set_min_width(width * 0.46);
@@ -173,4 +173,31 @@ pub fn row(ui: &mut Ui, title: impl FnOnce(&mut Ui), content: impl FnOnce(&mut U
         ui.spacing_mut().item_spacing.x = 6.;
         content(ui);
     });
+}
+
+pub fn list_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(WELL)
+        .corner_radius(6)
+        .inner_margin(2)
+}
+pub fn delete_selection(ui: &mut Ui, is_enabled: bool) -> bool {
+    ui.add_enabled_ui(is_enabled, |ui| {
+        let (rect, r) = ui.allocate_exact_size(vec2(20., 19.), egui::Sense::click());
+        let p = ui.painter();
+        let c = rect.center();
+        let stroke = (1.5, ui.style().interact(&r).fg_stroke.color);
+        p.rect_stroke(
+            egui::Rect::from_center_size(c + vec2(0., 2.), vec2(9., 9.)),
+            2.,
+            stroke,
+            egui::StrokeKind::Inside,
+        );
+        for (w, y) in [(6., -4.), (2.5, -6.)] {
+            p.line_segment([c + vec2(-w, y), c + vec2(w, y)], stroke);
+        }
+
+        r.on_hover_text("Delete selection").clicked()
+    })
+    .inner
 }

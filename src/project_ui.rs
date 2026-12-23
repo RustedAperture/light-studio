@@ -87,9 +87,8 @@ impl Files {
     }
 }
 
-impl App {
-    pub fn sky_controls(&mut self, ui: &mut egui::Ui) {
-        let lighting = &mut self.s.lighting;
+impl Files {
+    pub fn sky_controls(&mut self, ui: &mut egui::Ui, lighting: &mut crate::lighting::Lighting) {
         let environment = &mut lighting.environment;
         ui.strong("Skybox");
         ui.horizontal_wrapped(|ui| {
@@ -129,7 +128,7 @@ impl App {
             ui.small("Lower for a smaller backdrop. Reflections and lighting stay fixed.");
         }
         if ui.button("Import HDR / EXR…").clicked() {
-            self.files.browse_image(Import::Sky);
+            self.browse_image(Import::Sky);
         }
         if let Some(image) = &environment.image {
             ui.add(egui::Label::new(&image.name).truncate());
@@ -141,6 +140,8 @@ impl App {
             }
         }
     }
+}
+impl App {
     pub fn plane_image_controls(&mut self, ui: &mut egui::Ui) {
         let Some(plane) = self.editors[self.s.is_study as usize].selected_plane() else {
             return;
@@ -169,31 +170,7 @@ impl App {
                     self.tab = crate::Tab::Lighting;
                 }
                 Import::Plane => {
-                    let bytes: usize = self
-                        .editors
-                        .iter()
-                        .flat_map(|e| e.shapes())
-                        .filter_map(|s| s.image.as_ref())
-                        .map(Picture::bytes)
-                        .sum();
-                    let plane = self.editors[self.s.is_study as usize]
-                        .selected_plane()
-                        .ok_or("Select a plane first.")?;
-                    if bytes - plane.image.as_ref().map_or(0, Picture::bytes) + image.bytes()
-                        > crate::picture::PLANE_BUDGET
-                    {
-                        return Err(
-                            "Plane images would exceed 32 MiB. Use a smaller image.".to_owned()
-                        );
-                    }
-                    let height = 2. * plane.half_height();
-                    let aspect = image.aspect();
-                    let width = plane.size.x.min(5. * aspect);
-                    plane.size.x = width.max(0.02);
-                    plane.size.y = (width / aspect).clamp(0.02, 5.);
-                    plane.resize_from_base(height);
-                    plane.material.color = [1.; 3];
-                    plane.image = Some(image);
+                    crate::picture::set_plane_image(&mut self.editors, self.s.is_study, image)?;
                 }
             }
             Ok(())

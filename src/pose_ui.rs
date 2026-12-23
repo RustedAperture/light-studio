@@ -1,7 +1,7 @@
 use crate::camera::Camera;
+use crate::camera::Ring;
 use crate::rig::{NAMES, Rig};
 use eframe::egui::{self, Color32, Rect, Stroke, Ui, vec2};
-use glam::Vec3;
 const COLORS: [Color32; 3] = [
     Color32::from_rgb(255, 120, 110),
     Color32::from_rgb(102, 226, 162),
@@ -9,62 +9,7 @@ const COLORS: [Color32; 3] = [
 ];
 const AXES: [&str; 3] = ["X", "Y", "Z"];
 
-type Preset = (&'static str, fn(&mut Rig));
-pub const PRESETS: [Preset; 5] = [
-    ("T-pose", Rig::reset_pose),
-    ("Wave", Rig::wave),
-    ("Seated", Rig::seated),
-    ("Balance", Rig::balance),
-    ("Spear", Rig::spear),
-];
-
-#[derive(Clone, Copy)]
-struct Ring {
-    pivot: Vec3,
-    normal: Vec3,
-    radius: f32,
-}
-
-impl Ring {
-    fn project(self, camera: Camera, view: Rect) -> Vec<egui::Pos2> {
-        let (u, v) = self.normal.any_orthonormal_pair();
-        (0..=96)
-            .filter_map(|i| {
-                let (s, c) = (std::f32::consts::TAU * i as f32 / 96.).sin_cos();
-                camera
-                    .project(view, self.pivot + self.radius * (u * c + v * s))
-                    .map(|p| p.0)
-            })
-            .collect()
-    }
-
-    fn delta(self, camera: Camera, view: Rect, prev: egui::Pos2, now: egui::Pos2) -> f32 {
-        let Some((center, scale)) = camera.project(view, self.pivot) else {
-            return 0.;
-        };
-        let (_, dir) = camera.ray(view, center);
-        let n = self.normal;
-        // An edge-on ring has no stable ray-plane intersection. Drag along
-        // the projected tangent of the near side in that view.
-        if dir.dot(n).abs() * self.radius * scale < 3. {
-            let tangent = n.cross(-dir).normalize();
-            return camera.drag(now - prev, scale).dot(tangent) / self.radius;
-        }
-        let radial = |p| {
-            let (o, d) = camera.ray(view, p);
-            let t = (self.pivot - o).dot(n) / d.dot(n);
-            if t <= 0. || !t.is_finite() {
-                return Vec3::ZERO;
-            }
-            (o + d * t - self.pivot).normalize_or_zero()
-        };
-        let (a, b) = (radial(prev), radial(now));
-        if a == Vec3::ZERO || b == Vec3::ZERO {
-            return 0.;
-        }
-        n.dot(a.cross(b)).atan2(a.dot(b))
-    }
-}
+pub use crate::poses::PRESETS;
 
 impl Rig {
     fn select_joint(&mut self, i: usize) {
@@ -74,16 +19,6 @@ impl Rig {
             3 | 9 => 2,
             _ => 0,
         };
-    }
-    pub fn wave(&mut self) {
-        self.reset_pose();
-        self.angles[3] = Vec3::new(-20., 65., 77.);
-        self.angles[4].x = -94.;
-        self.angles[9].z = -18.;
-        self.angles[10].x = -28.;
-        self.angles[12].x = -30.;
-        self.angles[13].x = 52.;
-        self.angles[2].z = -8.;
     }
     pub fn controls(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.y = 7.;
@@ -108,15 +43,15 @@ impl Rig {
                 );
             }
         });
-        let (lo, hi) = self.range();
+        let [lo, hi] = self.pose().editable_range(self.selected, self.axis);
         let old = self.angles[self.selected][self.axis];
-        if lo == hi && old == 0. {
+        if lo == hi {
             ui.small("Axis locked by joint limits");
         } else {
             let mut angle = old;
             if ui
                 .add(
-                    egui::Slider::new(&mut angle, lo.min(old)..=hi.max(old))
+                    egui::Slider::new(&mut angle, lo..=hi)
                         .clamping(egui::SliderClamping::Edits)
                         .suffix("°")
                         .fixed_decimals(0),
@@ -158,15 +93,10 @@ impl Rig {
                 };
                 let points = ring.project(camera, view);
                 if let Some(p) = pointer {
-                    for line in points.windows(2) {
-                        let a = line[0];
-                        let ab = line[1] - a;
-                        let t = ((p - a).dot(ab) / ab.length_sq().max(1e-8)).clamp(0., 1.);
-                        let distance = p.distance(a + ab * t);
-                        if distance < nearest {
-                            nearest = distance;
-                            pick = Some((axis, ring));
-                        }
+                    let distance = Ring::distance(&points, p);
+                    if distance < nearest {
+                        nearest = distance;
+                        pick = Some((axis, ring));
                     }
                 }
                 painter.add(egui::Shape::line(
@@ -281,4 +211,78 @@ fn drag_ring_rotates_shoulder_after_pointer_leaves_ring() {
     frame(vec![Event::PointerMoved(center + vec2(77., -15.))]);
     frame(vec![Event::PointerMoved(center + vec2(0., -110.))]);
     assert!((rig.angles[3].z - 90.).abs() < 1., "{:?}", rig.angles[3]);
+}
+
+use crate::poses::Library;
+impl Library {
+    pub fn controls(&mut self, ui: &mut egui::Ui, rig: &mut Rig) {
+        ui.horizontal(|ui| {
+            ui.label("Pose");
+            egui::ComboBox::from_id_salt("poses")
+                .selected_text(
+                    self.selected
+                        .map_or("Choose pose", |i| self.entries[i].0.as_str()),
+                )
+                .show_ui(ui, |ui| {
+                    for (i, (name, data)) in self.entries.iter().enumerate() {
+                        if ui
+                            .selectable_label(self.selected == Some(i), name)
+                            .clicked()
+                        {
+                            data.apply(rig);
+                            self.selected = Some(i);
+                            self.edit = None;
+                        }
+                    }
+                });
+        });
+        ui.add_enabled_ui(self.path.is_some(), |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("+ Add").clicked() {
+                    self.edit = Some((None, String::new()));
+                }
+                if ui
+                    .add_enabled(self.selected.is_some(), egui::Button::new("Edit"))
+                    .clicked()
+                    && let Some(i) = self.selected
+                {
+                    self.edit = Some((Some(i), self.entries[i].0.clone()));
+                }
+                if ui
+                    .add_enabled(self.selected.is_some(), egui::Button::new("Delete"))
+                    .on_hover_text("Delete from all projects’ pose menus")
+                    .clicked()
+                    && let Some(i) = self.selected
+                {
+                    let mut entries = self.entries.clone();
+                    entries.remove(i);
+                    self.save(entries, None);
+                }
+            });
+            if let Some((index, name)) = &mut self.edit {
+                ui.add(
+                    egui::TextEdit::singleline(name)
+                        .hint_text("Pose name")
+                        .desired_width(170.),
+                );
+                let name = name.trim().to_string();
+                let index = *index;
+                let valid = self.is_name_available(index, &name);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(valid, egui::Button::new("Save current pose"))
+                        .clicked()
+                    {
+                        self.save_pose(index, &name, &rig.pose());
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.edit = None
+                    }
+                });
+            }
+        });
+        if !self.error.is_empty() {
+            ui.colored_label(crate::GOLD, &self.error);
+        }
+    }
 }

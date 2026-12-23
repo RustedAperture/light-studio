@@ -610,7 +610,7 @@ fn measure_noise(r: &mut Renderer, scene: &mut Scene, dir: &std::path::Path) -> 
         }
         r.gpu
             .device
-            .poll(eframe::wgpu::PollType::wait_indefinitely())?;
+            .poll(wgpu::PollType::wait_indefinitely())?;
         if start.elapsed() >= Duration::from_secs(1) || r.samples >= 3072 {
             break;
         }

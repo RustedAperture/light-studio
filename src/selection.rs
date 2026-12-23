@@ -1,9 +1,9 @@
-use crate::{
-    App,
-    editor::{SceneIcon, scene_row},
-    lighting::AimTarget,
-};
-use eframe::egui::{self, Ui, vec2};
+use crate::{App, lighting::AimTarget};
+use emath::{Pos2, Rect};
+pub fn segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let d = b - a;
+    p.distance(a + d * ((p - a).dot(d) / d.length_sq().max(0.001)).clamp(0., 1.))
+}
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Item {
     Figure(usize),
@@ -23,6 +23,20 @@ fn select(list: &mut Vec<Item>, item: Option<Item>, is_multi: bool) {
     }
 }
 impl App {
+    pub fn orbit_selection(&self) -> glam::Vec3 {
+        if let Some(center) = self.editors[self.s.is_study as usize].selected_center() {
+            return center;
+        }
+        if let Some(f) = self.s.figures.get(self.selected)
+            && self.s.is_figure_visible
+            && f.is_visible
+            && !self.selection.is_empty()
+        {
+            return f.center();
+        }
+        glam::Vec3::Y
+    }
+
     pub fn choose(&mut self, item: Option<Item>, is_multi: bool) {
         select(&mut self.selection, item, is_multi);
         let ed = &mut self.editors[self.s.is_study as usize];
@@ -35,13 +49,16 @@ impl App {
             }
             None => None,
         };
-        self.windows.pane = None;
+        self.selection_changed();
     }
 
-    pub fn pick_object(&mut self, view: egui::Rect, p: egui::Pos2) -> Option<Item> {
+    pub fn pick_object(&mut self, view: Rect, p: Pos2) -> Option<Item> {
+        self.pick_object_before(view, p, f32::INFINITY)
+    }
+
+    pub fn pick_object_before(&mut self, view: Rect, p: Pos2, mut best: f32) -> Option<Item> {
         let camera = self.s.camera;
         let (origin, dir) = camera.ray(view, p);
-        let mut best = f32::INFINITY;
         let mut hit = None;
         for (i, s) in self.editors[self.s.is_study as usize]
             .shapes()
@@ -70,7 +87,7 @@ impl App {
                     if let (Some((a, scale)), Some((b, _))) = (point(j), point(*parent)) {
                         let t = (f.position + rig.position(j) * f.scale - origin).dot(dir);
                         if t < best
-                            && crate::builder::segment(p, a, b)
+                            && segment(p, a, b)
                                 < (scale * f.scale * if j <= 2 { 0.16 } else { 0.075 }).max(6.)
                         {
                             best = t;
@@ -118,114 +135,6 @@ impl App {
         }
         self.selected = self.selected.min(self.s.figures.len().saturating_sub(1));
         self.choose(None, false);
-    }
-
-    pub fn object_list(&mut self, ui: &mut Ui, is_builder: bool) {
-        ui.horizontal(|ui| {
-            if is_builder {
-                ui.label(format!("{} selected", self.selection.len()));
-            } else {
-                ui.strong("Objects");
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.menu_button("+", |ui| self.add_object_menu(ui, None))
-                    .response
-                    .on_hover_text("Add object");
-                ui.add_enabled_ui(!self.selection.is_empty(), |ui| {
-                    let (rect, r) = ui.allocate_exact_size(vec2(25., 24.), egui::Sense::click());
-                    let p = ui.painter();
-                    let c = rect.center();
-                    let stroke = (1.5, ui.style().interact(&r).fg_stroke.color);
-                    p.rect_stroke(
-                        egui::Rect::from_center_size(c + vec2(0., 2.), vec2(10., 11.)),
-                        2.,
-                        stroke,
-                        egui::StrokeKind::Inside,
-                    );
-                    for (w, y) in [(7., -5.), (3., -7.)] {
-                        p.line_segment([c + vec2(-w, y), c + vec2(w, y)], stroke);
-                    }
-                    if r.on_hover_text("Delete selection").clicked() {
-                        self.remove_selected();
-                    }
-                });
-            });
-        });
-        egui::Frame::new()
-            .fill(crate::controls::WELL)
-            .corner_radius(6)
-            .inner_margin(4)
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 2.;
-                let mut click = None;
-                let mut row = |ui: &mut Ui, item, icon, name: String, visible: &mut bool| {
-                    ui.horizontal(|ui| {
-                        let (rect, r) =
-                            ui.allocate_exact_size(vec2(22., 30.), egui::Sense::click());
-                        let c = rect.center();
-                        let p = ui.painter();
-                        let ink = if *visible {
-                            crate::controls::TEXT
-                        } else {
-                            egui::Color32::GRAY
-                        };
-                        p.add(egui::epaint::EllipseShape::stroke(
-                            c,
-                            vec2(8., 5.),
-                            (1.3, ink),
-                        ));
-                        p.circle_filled(c, 2.6, ink);
-                        if !*visible {
-                            p.line_segment([c - vec2(8., 8.), c + vec2(8., 8.)], (1.8, ink));
-                        }
-                        if r.on_hover_text(if *visible {
-                            "Hide object"
-                        } else {
-                            "Show object"
-                        })
-                        .clicked()
-                        {
-                            *visible = !*visible;
-                        }
-                        let b = scene_row(ui, icon, &name, self.selection.contains(&item), None);
-                        if b.clicked() || b.secondary_clicked() {
-                            click = Some((item, b));
-                        }
-                    });
-                };
-                if self.s.is_figure_visible {
-                    for (i, f) in self.s.figures.iter_mut().enumerate() {
-                        row(
-                            ui,
-                            Item::Figure(i),
-                            SceneIcon::Figure,
-                            format!("{} {}", f.model, i + 1),
-                            &mut f.is_visible,
-                        );
-                    }
-                }
-                let ed = &mut self.editors[self.s.is_study as usize];
-                for (i, s) in ed.objects.items.iter_mut().enumerate() {
-                    row(
-                        ui,
-                        Item::Shape(i),
-                        SceneIcon::Shape(s.kind),
-                        format!("{:?} {}", s.kind, i + 1),
-                        &mut s.is_visible,
-                    );
-                }
-                if !self.s.is_figure_visible && ed.shapes().is_empty() {
-                    ui.weak("No objects");
-                }
-                if let Some((item, b)) = click {
-                    self.choose(Some(item), b.clicked() && ui.input(|i| i.modifiers.command));
-                    self.windows.show_object();
-                    if b.secondary_clicked() {
-                        self.builder
-                            .edit_at(b.interact_pointer_pos().unwrap_or(b.rect.center()));
-                    }
-                }
-            });
     }
 }
 #[test]

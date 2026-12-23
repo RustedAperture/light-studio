@@ -12,7 +12,19 @@ const UNIFORM_FLOATS: usize = BAND_OFFSET + 8;
 const SHAPE_BYTES: u64 = std::mem::size_of::<[[f32; 4]; 11]>() as u64;
 use crate::scene::{Figure, Scene};
 use crate::shapes::Shape;
-use eframe::{egui, egui_wgpu::RenderState, wgpu::*};
+use wgpu::*;
+
+pub struct RenderState {
+    pub adapter: Adapter,
+    pub device: Device,
+    pub queue: Queue,
+}
+
+struct Output {
+    groups: [BindGroup; 2],
+    size: [u32; 2],
+    texture: Texture,
+}
 
 const TILE_WIDTH: u32 = 8;
 const TILE_HEIGHT: u32 = 4;
@@ -124,6 +136,7 @@ const TILE_HEIGHT:u32={TILE_HEIGHT}u;
 const CAMERA_HEIGHT:u32={camera_height}u;
 const GROUP_SIZE:u32={GROUP_SIZE}u;
 const ORDER_TILE:u32={ORDER_TILE}u;
+const ROOM_THICKNESS:f32={};
 const SKY_BINS:u32={}u;
 const REUSE:u32={}u;
 const CELLS_PER_UNIT:f32={CELLS_PER_UNIT}.;
@@ -131,6 +144,7 @@ const PHOTON_WORDS:u32={PHOTON_WORDS}u;
 {}
 {}
 {}",
+            crate::room::THICKNESS,
             crate::picture::SKY_BINS,
             reuse as u32,
             concat!(
@@ -258,6 +272,7 @@ pub struct Renderer {
     pub gpu: RenderState,
     albedo: crate::albedo::Albedo,
     mapping: crate::display::Mapping,
+    is_display_dirty: bool,
     pipelines: Pipelines,
     alternates: Vec<Pipelines>,
     flux: Buffer,
@@ -278,9 +293,10 @@ pub struct Renderer {
     shapes: Buffer,
     history: Option<Buffer>,
     uploaded: Vec<Shape>,
+    pub static_meshes: crate::models::StaticMeshes,
     pub rigs: std::collections::HashMap<Figure, crate::rig::Rig>,
     pub models: Vec<(String, Figure)>,
-    output: Option<([BindGroup; 2], egui::TextureId, [u32; 2], Texture)>,
+    output: Option<Output>,
     last: Option<(Scene, bool)>,
     pub samples: u32,
     pub camera_bands: u32,
@@ -288,7 +304,17 @@ pub struct Renderer {
     glass_shapes: usize,
 }
 impl Renderer {
+    #[cfg(feature = "legacy")]
     pub fn new(gpu: RenderState, is_hardware: bool) -> Self {
+        let models = crate::models::Models::build(
+            None,
+            gpu.device.limits().max_storage_buffer_binding_size as usize,
+        )
+        .expect("Cannot load bundled drawing figures");
+        Self::with_models(gpu, is_hardware, models)
+    }
+
+    pub fn with_models(gpu: RenderState, is_hardware: bool, models: crate::models::Models) -> Self {
         let d = &gpu.device;
         let buffer = |size, usage| {
             d.create_buffer(&BufferDescriptor {
@@ -306,9 +332,6 @@ impl Renderer {
             (4 * MASK_PIXELS * MAX_LAMPS) as u64,
             BufferUsages::STORAGE | BufferUsages::COPY_DST,
         );
-        let models =
-            crate::models::Models::build(None, d.limits().max_storage_buffer_binding_size as usize)
-                .expect("Cannot load bundled drawing figures");
         let hardware = crate::ray_query::RayScene::new(d, &models.data);
         let (mannequin, capacity) = Self::model_buffer(&gpu, &models);
         let shapes = buffer(
@@ -331,6 +354,7 @@ impl Renderer {
                 Pipelines::source(Traversal::Compute, Reuse::Off, false, TILE_HEIGHT),
             ),
             mapping: crate::display::Mapping::new(d),
+            is_display_dirty: false,
             pipelines: Pipelines::new(
                 d,
                 Traversal::select(is_hardware && hardware.is_some(), 0),
@@ -356,6 +380,7 @@ impl Renderer {
             capacity,
             stride: models.stride(),
             extra_start: models.data.len() / 16,
+            static_meshes: models.static_meshes,
             rigs: models.rigs,
             models: models.labels,
             history: None,
@@ -393,6 +418,7 @@ impl Renderer {
         self.stride = models.stride();
         self.extra_start = models.data.len() / 16;
         self.static_areas = crate::emitters::static_areas(&models);
+        self.static_meshes = models.static_meshes;
         self.rigs = models.rigs;
         self.models = models.labels;
         self.reset_rendering();
@@ -438,6 +464,7 @@ impl Renderer {
         self.walk_groups = None;
         self.reset_rendering();
     }
+    #[cfg(feature = "legacy")]
     pub fn reuse(&self) -> Reuse {
         self.reuse
     }
@@ -455,9 +482,7 @@ impl Renderer {
         self.last = None;
         self.samples = 0;
         self.photon_group = None;
-        if let Some((_, id, _, _)) = self.output.take() {
-            self.gpu.renderer.write().free_texture(&id);
-        }
+        self.output = None;
     }
     fn upload_masks(&self, s: &Scene) {
         for (i, lamp) in s.lighting.active_lamps().enumerate() {
@@ -495,7 +520,7 @@ impl Renderer {
                 usage: TextureUsages::STORAGE_BINDING
                     | TextureUsages::TEXTURE_BINDING
                     | TextureUsages::COPY_SRC,
-                view_formats: &[],
+                view_formats: &[TextureFormat::Rgba8UnormSrgb],
             })
             .create_view(&Default::default());
         let history = history.unwrap_or_else(|| {
@@ -657,14 +682,13 @@ impl Renderer {
             layout: &self.pipelines.caustics.get_bind_group_layout(0),
             entries: &entries,
         }));
-        let mut ui = self.gpu.renderer.write();
-        if let Some((_, id, _, _)) = self.output.take() {
-            ui.free_texture(&id);
-        }
-        let id = ui.register_native_texture(d, &view, FilterMode::Linear);
         self.mapping.bind(d, &view, &history);
         self.history = Some(history);
-        self.output = Some((group, id, [width, height], view.texture().clone()));
+        self.output = Some(Output {
+            groups: group,
+            size: [width, height],
+            texture: view.texture().clone(),
+        });
     }
     fn map_read(
         device: &Device,
@@ -676,8 +700,7 @@ impl Renderer {
         });
         device.poll(PollType::wait_indefinitely())?;
         rx.recv()??;
-        let bytes = buffer.slice(..).get_mapped_range();
-        Ok(bytes)
+        crate::mapped_range(buffer)
     }
     pub fn read_linear(&self) -> Result<Vec<[f32; 4]>, Box<dyn std::error::Error>> {
         let src = self.history.as_ref().ok_or("No samples")?;
@@ -754,7 +777,11 @@ impl Renderer {
         Self::map_read(device, &dst)
     }
     fn pixels(&self, scene: &Scene) -> Result<([u32; 2], Vec<u8>), Box<dyn std::error::Error>> {
-        let (_, _, [width, height], texture) = self.output.as_ref().ok_or("No image yet")?;
+        let Output {
+            size: [width, height],
+            texture,
+            ..
+        } = self.output.as_ref().ok_or("No image yet")?;
         let row = *width * 4;
         let stride = row.next_multiple_of(COPY_BYTES_PER_ROW_ALIGNMENT);
         let device = &self.gpu.device;
@@ -909,10 +936,33 @@ impl Renderer {
         shapes: &[Shape],
         size: [u32; 2],
         moving: bool,
-    ) -> egui::TextureId {
-        self.render_sample(s, shapes, size, moving, true)
+    ) -> &Texture {
+        self.render_sample(s, shapes, size, moving, true);
+        &self.output.as_ref().unwrap().texture
     }
 
+    #[cfg(feature = "native")]
+    pub fn set_spatial_denoise(&mut self, is_enabled: bool) {
+        self.is_display_dirty |= self.mapping.is_denoised != is_enabled;
+        self.mapping.is_denoised = is_enabled;
+    }
+
+    #[cfg(feature = "native")]
+    pub fn denoise_viewport(&mut self, scene: &Scene) -> Result<(), String> {
+        let output = self.output.as_ref().unwrap();
+        let history = self.history.as_ref().unwrap();
+        let filtered = crate::optix::filter(self, history, output.size)?;
+        let view = output.texture.create_view(&Default::default());
+        let device = &self.gpu.device;
+        let mut encoder = device.create_command_encoder(&Default::default());
+        self.mapping.bind(device, &view, &filtered);
+        self.mapping.encode(&self.gpu.queue, &mut encoder, scene, output.size, false, None);
+        self.gpu.queue.submit([encoder.finish()]);
+        // Exports and subsequent refinement must always use the unfiltered accumulation.
+        self.mapping.bind(device, &view, history);
+        self.is_display_dirty = true;
+        Ok(())
+    }
     pub fn set_adaptive(&mut self, is_adaptive: bool) {
         if self.is_adaptive != is_adaptive {
             self.is_adaptive = is_adaptive;
@@ -938,7 +988,7 @@ impl Renderer {
         spare: Option<Buffer>,
     ) -> ([u32; 2], Buffer) {
         self.render_sample(s, shapes, size, moving, false);
-        let extent = self.output.as_ref().unwrap().2;
+        let extent = self.output.as_ref().unwrap().size;
         let src = self.history.as_ref().unwrap();
         // Only a buffer released by the UI can become the next snapshot.
         let dst = spare.filter(|b| b.size() == src.size()).unwrap_or_else(|| {
@@ -963,7 +1013,7 @@ impl Renderer {
         size: [u32; 2],
         moving: bool,
         is_displayed: bool,
-    ) -> egui::TextureId {
+    ) {
         let traversal = Traversal::select(self.is_hardware_enabled(), shapes.len());
         self.select_traversal(traversal);
         self.profile_frame(moving, s);
@@ -999,7 +1049,7 @@ impl Renderer {
                 .filter_map(|s| s.image.as_ref())
                 .ne(shapes.iter().filter_map(|s| s.image.as_ref()));
         if is_new_pixels {
-            use eframe::wgpu::util::DeviceExt;
+            use wgpu::util::DeviceExt;
             let mut words = Vec::new();
             if let Some(image) = sky {
                 image.append(&mut words);
@@ -1172,7 +1222,7 @@ impl Renderer {
             || grew_emitters
             || is_new_pixels
             || is_grid_changed
-            || self.output.as_ref().is_none_or(|o| o.2 != extent);
+            || self.output.as_ref().is_none_or(|o| o.size != extent);
         if is_resize_required || is_queued != self.walk_groups.is_some() {
             // Switching to queued scattering changes the bindings, but the first
             // sample is already in the same linear format as subsequent samples.
@@ -1188,9 +1238,10 @@ impl Renderer {
             };
             self.resize(extent, is_queued, history);
         }
-        let mut redraw = false;
+        let mut redraw = self.is_display_dirty;
+        self.is_display_dirty = !is_displayed;
         if let Some((prev, _)) = &mut self.last {
-            redraw = prev.display != s.display || prev.is_greyscale != s.is_greyscale;
+            redraw |= prev.display != s.display || prev.is_greyscale != s.is_greyscale;
             prev.display = s.display;
             prev.is_greyscale = s.is_greyscale;
         }
@@ -1201,7 +1252,11 @@ impl Renderer {
             self.samples = 0;
             self.last = Some((s.clone(), moving));
         }
-        let (group, id, [w, h], _) = self.output.as_ref().unwrap();
+        let Output {
+            groups: group,
+            size: [w, h],
+            ..
+        } = self.output.as_ref().unwrap();
         if self.samples >= s.samples {
             if redraw && is_displayed {
                 let mut enc = self.gpu.device.create_command_encoder(&Default::default());
@@ -1209,7 +1264,7 @@ impl Renderer {
                     .encode(&self.gpu.queue, &mut enc, s, [*w, *h], false, None);
                 self.gpu.queue.submit([enc.finish()]);
             }
-            return *id;
+            return;
         }
 
         let lights = &s.lighting;
@@ -1359,8 +1414,6 @@ impl Renderer {
         }
         self.gpu.queue.submit([enc.finish()]);
         self.samples += 1;
-        let id = *id;
         self.profile_sample(data[42] > 0.);
-        id
     }
 }

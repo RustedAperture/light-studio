@@ -1,0 +1,406 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lighting layout · Light Study</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:13px/1.32 system-ui,sans-serif;color-scheme:dark;--gold:#ffc06c;--line:#414145;--well:#17171a;--ink:#e5e3e1}
+main{display:grid;grid-template-columns:minmax(186px, .85fr) minmax(310px,1.42fr);align-items:start;gap:14px;max-width:690px;margin:0 auto}
+section{background:#242427;color:var(--ink);border:1px solid #464649;border-radius:11px;padding:6px;box-shadow:0 4px 10px #0002;min-width:0}
+header,.row,.bar,.head{display:flex;align-items:center;gap:5px}
+header{color:var(--gold);border-bottom:1px solid var(--line);padding:1px 3px 5px;margin-bottom:3px;font-weight:500}
+header span{margin-left:auto;display:flex;align-items:center;gap:9px;color:#c6c5c7}
+button,select,input{font:inherit;color:inherit;background:var(--well);border:0;border-radius:5px;min-width:0;padding:2px 6px;cursor:pointer}
+button:hover,.row:hover{background:#353538}
+button:disabled{opacity:.38;cursor:default}
+svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+:focus-visible{outline:1px solid var(--gold)}
+.row,.bar,.head{min-height:24px;padding:1px 2px;border-radius:5px}
+.bar strong,.head button,.caption{color:var(--gold);font-weight:500}
+.bar strong{flex:1}
+.bar button{display:grid;place-content:center;min-width:21px;height:20px}
+.well{background:var(--well);padding:2px;border-radius:6px;margin:2px 0}
+.well .name{text-align:left;background:none;flex:1}
+.name.chosen,button.active{background:#60472d;color:#ffcb88}
+.name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rename{flex:1;width:0;outline:1px solid var(--gold);cursor:text}
+.switch{width:27px;height:15px;flex:none;appearance:none;background:#59595d;border-radius:14px;padding:2px;margin:0}
+.switch:before{display:block;content:"";background:#ddd;width:11px;height:11px;border-radius:50%}
+.switch:checked{background:var(--gold)}
+.switch:checked:before{transform:translateX(12px);background:#17171a}
+.tint{display:inline-block;width:12px;height:12px;flex:none;border-radius:50%;border:1px solid #ffffff25}
+.head{border-top:1px solid var(--line);margin:3px 0 1px}
+.group:first-child>.head{border:0;margin-top:0}
+.head button{text-align:left;background:transparent;flex:1;padding-left:0}
+.head button:before{content:'▾';display:inline-block;width:14px;color:#c5c3c0}
+.fold .head button:before{content:'▸'}
+.fold>.rows,[hidden]{display:none!important}
+.rows>.row{padding-left:16px}
+input[type=number]{appearance:textfield;cursor:text}
+input::-webkit-inner-spin-button{appearance:none}
+input[type=range]{appearance:none;flex:1;width:50px;min-width:30px;height:4px;background:linear-gradient(90deg,var(--gold) var(--v),#58585c var(--v));padding:0;margin:0 4px}
+input[type=range]::-webkit-slider-thumb{appearance:none;background:var(--gold);border-radius:50%;width:11px;height:11px}
+input[type=range]::-moz-range-thumb{border:0;border-radius:50%;background:var(--gold);width:11px;height:11px}
+output{background:var(--well);padding:2px 5px;width:77px;border-radius:5px;text-align:right;font-size:12px;font-variant-numeric:tabular-nums}
+.rangeName{width:38%;min-width:93px}
+select{max-width:100%;flex:1}
+small{color:#bdbcc1;line-height:1.5;font-size:12px}
+#addMenu{display:flex;justify-content:flex-end;gap:3px;margin:3px 0}
+#details{font-size:12px;max-width:135px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media(max-width:540px){main{grid-template-columns:1fr;gap:9px}.rangeName{width:35%}body{font-size:12px}}
+.axes{display:flex;flex:1;gap:6px;min-width:0}
+.axes label,.axes span,.kelvin,#swatch{display:flex;align-items:center;gap:4px;min-width:0}
+.axes label,.axes span,.axes input,.picker,#temp{flex:1}
+.axes b{font-weight:500;color:#ff8878;cursor:ew-resize;touch-action:none;user-select:none}
+.axes label:nth-child(2) b{color:#8bd99d}
+.axes label:nth-child(3) b{color:#7dbdff}
+.axes span{background:var(--well);border-radius:5px;padding-right:6px;color:#bcbcc0;font-size:12px}
+.axes input{color:#efedef;width:100%;padding:3px 0 3px 6px;font-variant-numeric:tabular-nums}
+#resetAim{margin-left:auto}
+#detach{margin-left:6px;color:var(--gold)}
+.picker{background:var(--well);border-radius:6px;min-width:0;padding:3px 6px}
+#swatch{width:100%;padding:0;gap:7px;height:21px}
+#swatch i{width:30px;height:15px;border-radius:3px}
+#swatch span{margin-left:auto;color:#ccc;font-size:12px}
+#sv{height:80px;border-radius:4px;position:relative;cursor:crosshair;touch-action:none;margin:5px 0 6px;background-image:linear-gradient(transparent,#000),linear-gradient(90deg,white,transparent)}
+#sv i{position:absolute;border-radius:50%;box-shadow:0 0 0 1px #111;border:2px solid white;width:10px;height:10px;transform:translate(-50%,-50%);pointer-events:none}
+#hue,#temp{height:8px;margin:0;background:linear-gradient(90deg,#f33,#ff0,#0f0,#0ff,#00f,#f0f,#f33)}
+#hue{display:block;width:100%}
+#temp{background:linear-gradient(90deg,#ff8f37,#ffe2b7,#fff,#c6dbff,#91b5ff)}
+.picker input::-webkit-slider-thumb{background:white;border:1px solid #252526;box-shadow:0 0 0 1px #fff7}
+.kelvin{gap:8px;margin-top:7px;font-size:12px}
+.kelvin output{width:61px;padding:2px;background:#29292c}
+@media(max-width:380px){.axes{gap:3px}.axes span,.axes label{gap:2px}.axes input{padding-left:3px}.axes span{padding-right:3px}}
+</style>
+<main>
+<div>
+<section>
+<header>Lights<span></span></header>
+<div class="bar"><strong id="count">Sources</strong><button id="trash" title="Delete selected lights" aria-label="Delete selected lights"><svg viewBox="0 0 16 16"><path d="M2 4h12M6 2h4M4 6v8h8V6"/></svg></button><button id="plus" aria-label="Add light">+</button></div>
+<div id="addMenu" hidden><button>Spot</button><button>Area</button><button>Point</button></div>
+<div id="sources" class="well"></div>
+<div id="extras"></div>
+</section>
+<p><small>Double-click a local light to rename it. Sun and Sky have fixed names.</small></p>
+<small id="status" role="status">Choose Manual point under Target to edit its coordinates.</small>
+</div>
+<section><header>Lighting<span id="details"></span><span></span></header><div id="groups"></div></section>
+</main>
+<script>
+const $=s=>document.querySelector(s), all=s=>Array.from(document.querySelectorAll(s))
+const sources=$('#sources'),groups=$('#groups'),extras=$('#extras'),statusLine=$('#status')
+const pin='<svg viewBox="0 0 16 16"><path d="M5 2h6v5l2 3H3l2-3ZM8 10v5"/></svg>×'
+all('header span:last-child').forEach(el=>el.innerHTML=pin)
+function row(parent,label,html){
+ const el=document.createElement('div')
+ el.className='row'
+ el.dataset.label=label
+ el.innerHTML=html
+ parent.append(el)
+ return el
+}
+const toggle=(label,on)=>'<input class="switch" aria-label="'+label+'" type="checkbox" '+(on?'checked':'')+'>'
+function group(label,open=true){
+ const el=document.createElement('div')
+ el.className='group'+(open?'':' fold')
+ el.dataset.label=label
+ el.innerHTML='<div class="head"><button aria-expanded="'+open+'">'+label+'</button></div><div class="rows"></div>'
+ const btn=el.querySelector('button')
+ btn.onclick=()=>btn.setAttribute('aria-expanded',!el.classList.toggle('fold'))
+ groups.append(el)
+ return el.lastChild
+}
+function range(parent,label,value,min,max,step,unit=''){
+ const el=row(parent,label,'<span class="rangeName">'+label+'</span><input type="range" aria-label="'+label+'" min="'+min+'" max="'+max+'" step="'+step+'" value="'+value+'"><output></output>')
+ const input=el.querySelector('input')
+ input.oninput=()=>{
+  input.style.setProperty('--v',100*(input.value-min)/(max-min)+'%')
+  el.lastChild.textContent=Number(input.value).toFixed(step===.01?2:step===.1?1:0)+unit
+ }
+ input.oninput()
+ return input
+}
+function segment(parent,name,labels){
+ const el=row(parent,name,labels.map((s,i)=>'<button class="'+(i?'':'active')+'">'+s+'</button>').join(''))
+ const buttons=Array.from(el.querySelectorAll('button'))
+ buttons.forEach(b=>b.onclick=()=>{buttons.forEach(k=>k.classList.toggle('active',k===b));el.onchange?.()})
+ return el
+}
+const properties=group('Properties'),emission=group('Emission')
+function fields(label,names,units){
+ const el=row(properties,label,'<div class="axes">'+names.map((name,i)=>'<label><b>'+name+'</b><span><input type="number" step="'+(units[i]==='°'?0.1:0.01)+'" aria-label="'+label+' '+name+'">'+units[i]+'</span></label>').join('')+'</div>')
+ const inputs=Array.from(el.querySelectorAll('input'))
+ for(const input of inputs){
+  input.onchange=()=>{
+   if(Number.isFinite(input.valueAsNumber)){
+    const values=el.values.slice()
+    values[inputs.indexOf(input)]=input.valueAsNumber
+    el.apply(values)
+   }
+   update()
+  }
+  input.onkeydown=e=>{if(e.key==='Enter')input.blur()}
+  const axisLabel=input.closest('label').firstChild
+  axisLabel.title='Drag horizontally to adjust'
+  axisLabel.onpointerdown=e=>{
+   const start=e.clientX,base=el.values[inputs.indexOf(input)]
+   axisLabel.setPointerCapture(e.pointerId)
+   axisLabel.onpointermove=ev=>{
+    input.value=base+(ev.clientX-start)*Number(input.step)*(ev.shiftKey?0.1:1)
+    input.onchange()
+   }
+   axisLabel.onlostpointercapture=()=>axisLabel.onpointermove=null
+  }
+ }
+ el.set=values=>{
+  el.values=values
+  inputs.forEach((input,i)=>input.value=values[i].toFixed(units[i]==='°'?1:2))
+ }
+ return el
+}
+const xyz=['X','Y','Z'],metres=['m','m','m']
+const size=fields('Light size',['W','H'],['m','m'])
+const diameter=fields('Diameter',['Diameter'],['m'])
+const ring=fields('Ring width',['Ring width'],['m'])
+const radius=fields('Source radius',['Radius'],['m'])
+const roll=fields('Roll',['Roll'],['°'])
+row(properties,'Position','<span class="caption">Position</span>')
+const position=fields('Position coordinates',xyz,metres)
+const aim=row(properties,'Light Aim','<span class="caption">Light Aim</span><button id="detach">Detach</button><button id="resetAim">Reset aim</button>')
+const handle=row(properties,'Show aim handle',toggle('Show aim handle',false)+'Show aim handle')
+handle.querySelector('input').onchange=e=>active.aim.showHandle=e.target.checked
+const target=row(properties,'Target','<label for="aimTarget">Target</label><select id="aimTarget"><option>1 · CG Female</option><option>Manual point</option><option>2 · Box</option></select>')
+const coordTitle=row(properties,'Target position','<span>Target position</span>')
+const coords=fields('Target position',xyz,metres)
+const orbitTitle=row(properties,'Orbit adjustments','<span>Orbit adjustments</span>')
+const orbit=fields('Orbit adjustments',['Dist','Alt','Az'],['m','°','°'])
+const turnTitle=row(properties,'Rotation','<span class="caption">Rotation</span>')
+const rotation=fields('Rotation angles',xyz,['°','°','°'])
+const geometry=segment(emission,'Source shape',['Rectangle','Disc','Ring'])
+range(properties,'Azimuth',105,-180,180,1,'°')
+const rad=Math.PI/180
+function angles(a){
+ const [x,y,z]=a.point.map((v,i)=>a.pos[i]-v)
+ const distance=Math.hypot(x,y,z)
+ return [distance,Math.atan2(y,Math.hypot(x,z))/rad,Math.atan2(x,z)/rad]
+}
+function vector([d,alt,az]){
+ return [d*Math.cos(alt*rad)*Math.sin(az*rad),d*Math.sin(alt*rad),d*Math.cos(alt*rad)*Math.cos(az*rad)]
+}
+function orient(a){
+ const [d,alt,az]=angles(a)
+ if(d>1e-6){a.rot[0]=-alt;if(Math.abs(alt)<89.999999)a.rot[1]=az;a.distance=d}
+}
+position.apply=v=>{active.aim.pos=v}
+rotation.apply=v=>{v[0]=Math.max(-90,Math.min(90,v[0]));active.aim.rot=v}
+roll.apply=([v])=>active.aim.rot[2]=v
+coords.apply=v=>{active.aim.point=v;active.aim.target=1}
+orbit.apply=v=>{
+ v[0]=Math.max(.01,v[0])
+ v[1]=Math.max(-90,Math.min(90,v[1]))
+ active.aim.pos=vector(v).map((n,i)=>n+active.aim.point[i])
+}
+size.apply=v=>active.aim.size=v.map(n=>Math.max(.01,n))
+diameter.apply=([v])=>active.aim.size[0]=Math.max(.01,v)
+ring.apply=([v])=>active.aim.ring=Math.max(.001,v)
+radius.apply=([v])=>active.aim.radius=Math.max(0,v)
+target.lastChild.onchange=e=>{
+ const a=active.aim
+ a.target=e.target.selectedIndex
+ if(a.target!==1)a.point=a.target===0?[-1.269,.896,-.112]:[.72,.36,.4]
+ update()
+}
+$('#detach').onclick=()=>{
+ const a=active.aim
+ if(a.manual){
+  const [x,y]=a.rot
+  a.point=vector([a.distance,-x,y]).map((n,i)=>a.pos[i]-n)
+  a.target=1
+ }else orient(a)
+ a.manual=!a.manual
+ statusLine.textContent=a.manual?'Manual aim · Moving the light keeps its orientation.':'Linked to a point along the current beam.'
+ update()
+}
+$('#resetAim').onclick=()=>{
+ Object.assign(active.aim,{manual:false,target:1,point:[0,.896,0]})
+ update()
+}
+const picker=row(emission,'Light colour','<div class="picker"><button id="swatch" aria-expanded="false"><i></i>Light colour <span></span> ▾</button><div id="palette" hidden><div id="sv"><i></i></div><input id="hue" aria-label="Hue" type="range" min="0" max="360"><div class="kelvin"><label for="temp">Kelvin</label><input type="range" min="2000" max="12000" step="50" id="temp"><output></output></div></div></div>')
+const pad=$('#sv'),hue=$('#hue'),temp=$('#temp'),swatch=$('#swatch')
+swatch.onclick=()=>{
+ const closed=$('#palette').hidden=!$('#palette').hidden
+ swatch.lastChild.textContent=closed?" ▾":" ▴"
+ swatch.setAttribute('aria-expanded',!closed)
+}
+function syncPicker(a,[r,g,b]){
+ const max=Math.max(r,g,b),delta=max-Math.min(r,g,b)
+ const sector=max===r?(g-b)/delta:max===g?2+(b-r)/delta:4+(r-g)/delta
+ a.h=delta?(sector*60+360)%360:0
+ a.s=max?delta/max:0
+ a.v=max/255
+}
+function paintColour(){
+ const a=active.aim
+ pad.style.backgroundColor='hsl('+a.h+' 100% 50%)'
+ pad.firstChild.style.left=a.s*100+'%'
+ pad.firstChild.style.top=(1-a.v)*100+'%'
+ hue.value=a.h
+ temp.value=active.dataset.kelvin
+ temp.nextSibling.textContent=temp.value+' K'
+ swatch.firstChild.style.background=active.querySelector('.tint').style.background=active.dataset.colour
+ swatch.querySelector('span').textContent=a.custom?active.dataset.colour.toUpperCase():temp.value+' K'
+}
+function custom(){
+ const a=active.aim
+ a.custom=true
+ const channel=n=>{
+  const k=(n+a.h/60)%6
+  return Math.round(255*a.v*(1-a.s*Math.max(0,Math.min(k,4-k,1)))).toString(16).padStart(2,'0')
+ }
+ active.dataset.colour='#'+[5,3,1].map(channel).join('')
+ paintColour()
+}
+hue.oninput=()=>{active.aim.h=+hue.value;custom()}
+function pick(e){
+ const r=pad.getBoundingClientRect(),clamp=n=>Math.max(0,Math.min(1,n))
+ active.aim.s=clamp((e.clientX-r.x)/r.width)
+ active.aim.v=1-clamp((e.clientY-r.y)/r.height)
+ custom()
+}
+pad.onpointerdown=e=>{pad.setPointerCapture(e.pointerId);pick(e)}
+pad.onpointermove=e=>{if(pad.hasPointerCapture(e.pointerId))pick(e)}
+temp.oninput=()=>{
+ active.aim.custom=false
+ active.dataset.kelvin=temp.value
+ const t=Math.min(1,(temp.value-2000)/4500),b=Math.max(0,(temp.value-6500)/5500)
+ const rgb=[255-60*b,145+105*t-31*b,60+195*t].map(Math.round)
+ active.dataset.colour='#'+rgb.map(x=>x.toString(16).padStart(2,'0')).join('')
+ syncPicker(active.aim,rgb)
+ paintColour()
+}
+const flux=range(emission,'Luminous flux',50,0,1000,1,' lm')
+range(emission,'Edge falloff',.55,0,1,.01)
+range(emission,'Sharpness',0,0,1,.01)
+const gel=row(emission,'Gel',toggle('Gel',false)+'Gel')
+const gelStrength=range(emission,'Gel strength',.75,0,1,.01)
+gelStrength.parentNode.hidden=true
+gel.querySelector("input").onchange=e=>gelStrength.parentNode.hidden=!e.target.checked
+row(emission,'Show source',toggle('Show source',true)+'Show source')
+row(emission,'Two-sided emission',toggle('Two-sided emission',true)+'Two-sided emission')
+row(emission,'Fixed luminance',toggle('Fixed luminance',false)+'Fixed luminance')
+range(emission,'Beam angle',37,5,150,1,'°')
+row(emission,'Stencil',toggle('Stencil',false)+'Stencil')
+range(group('Artistic override',false),'AO intensity',1,0,4,.01)
+row(group('Setting guide',false),'Guide','<small>Positions and sizes use metres. Drag an axis label or type a value. Emission sets brightness, colour and beam shape.</small>')
+row(extras,'Emissive surfaces','<button>Emissive surfaces…</button>').lastChild.onclick=()=>statusLine.textContent='Opens Materials in the app.'
+row(extras,'Window panes','<span class="caption">Window panes</span>')
+for(let n=1;n<=2;n++)row(extras,'Pane '+n,'<button class="name">▱　Pane '+n+'</button><i class="tint" style="background:white"></i>').querySelector('.name').onclick=()=>statusLine.textContent='Pane '+n+' opens its material controls in the app.'
+range(properties,'Elevation',35,0,90,1,'°')
+range(properties,'Angular diameter',1,0,15,.1,'°')
+row(emission,'Skybox','<select aria-label="Skybox"><option>Studio</option><option>Desert</option><option>Imported</option></select>')
+let active,serial=3
+const selected=new Set()
+function update(){
+ const kind=active.dataset.kind,area=kind==='Area',aimed=area||kind==='Spot',local=aimed||kind==='Point'
+ const a=active.aim
+ if(!a.manual)orient(a)
+ $('#details').textContent=active.dataset.label
+ $('#count').textContent=selected.size>1?selected.size+' selected':'Sources'
+ $('#trash').disabled=!local
+ $('#plus').disabled=sources.children.length>=10
+ for(const el of sources.children)el.querySelector('.name').classList.toggle('chosen',selected.has(el))
+ for(const el of all('#groups .row')){
+  const label=el.dataset.label
+  if(['Source shape','Edge falloff','Two-sided emission','Fixed luminance'].includes(label))el.hidden=!area
+  if(['Position','Position coordinates','Sharpness','Show source'].includes(label))el.hidden=!local
+  if(['Beam angle','Stencil'].includes(label))el.hidden=kind!=='Spot'
+  if(['Angular diameter','Elevation','Azimuth'].includes(label))el.hidden=kind!=='Sun'
+  if(label==='Skybox')el.hidden=kind!=='Sky'
+ }
+ aim.hidden=!aimed
+ for(const el of [target,handle,orbitTitle,orbit])el.hidden=!aimed||a.manual
+ coordTitle.hidden=coords.hidden=target.hidden||a.target!==1
+ turnTitle.hidden=rotation.hidden=!aimed||!a.manual
+ $('#detach').title=a.manual?'Link to a point along the beam':'Keep position and orientation, then rotate freely'
+ $('#detach').textContent=a.manual?'Link aim':'Detach'
+ target.lastChild.selectedIndex=a.target
+ handle.querySelector('input').checked=!!a.showHandle
+ position.set(a.pos);rotation.set(a.rot);coords.set(a.point);orbit.set(angles(a))
+ for(const b of geometry.querySelectorAll('button'))b.classList.toggle('active',b.textContent===a.shape)
+ radius.hidden=!['Point','Spot'].includes(kind)
+ size.hidden=!area||a.shape!=='Rectangle'
+ roll.hidden=size.hidden||a.manual
+ diameter.hidden=!area||a.shape==='Rectangle'
+ ring.hidden=!area||a.shape!=='Ring'
+ size.set(a.size);roll.set([a.rot[2]]);diameter.set(a.size);radius.set([a.radius]);ring.set([a.ring])
+ const unit=kind==='Spot'?' cd':kind==='Sun'?' lx':kind==='Sky'?' cd/m²':' lm'
+ flux.previousSibling.textContent=kind==='Spot'?'Centre intensity':kind==='Sun'?'Illuminance':kind==='Sky'?'Sky luminance':'Luminous flux'
+ flux.nextSibling.textContent=flux.value+unit
+ paintColour()
+ for(const el of all('.group'))el.hidden=!el.lastChild.querySelector('.row:not([hidden])')
+}
+flux.addEventListener('input',update)
+geometry.onchange=()=>{active.aim.shape=geometry.querySelector('.active').textContent;update()}
+function choose(el,multi=false){
+ if(!multi||el.dataset.fixed||active?.dataset.fixed)selected.clear()
+ if(selected.has(el)&&selected.size>1)selected.delete(el)
+ else selected.add(el)
+ active=Array.from(selected).pop()
+ update()
+}
+function rename(el,button){
+ const input=document.createElement('input')
+ input.className='rename'
+ input.setAttribute('aria-label','Light name')
+ input.value=el.dataset.label
+ button.hidden=true
+ el.append(input)
+ input.onkeydown=e=>{
+  if(e.key==='Escape')input.value=el.dataset.label
+  if(e.key==='Enter'||e.key==='Escape'){
+   e.preventDefault()
+   input.blur()
+   button.focus()
+  }
+ }
+ input.onblur=()=>{
+  const name=input.value.trim()||el.dataset.label
+  el.dataset.label=button.textContent=name
+  el.querySelector('.switch').setAttribute('aria-label',name)
+  if(active===el)$('#details').textContent=name
+  button.hidden=false
+  input.remove()
+ }
+ input.focus()
+ input.select()
+}
+function source(kind,name,hex,temp,fixed=false){
+ const el=row(sources,name,toggle(name,!fixed)+'<i class="tint" style="background:'+hex+'"></i><button class="name">'+name+'</button>')
+ Object.assign(el.dataset,{kind,colour:hex,kelvin:temp})
+ el.aim={pos:[.025,1.013,-1.459],point:[-1.269,.896,-.112],target:0,rot:[0,0,0],distance:1,manual:false,shape:'Rectangle',size:[.896,1.972],ring:.08,radius:.085,custom:false}
+ syncPicker(el.aim,hex.slice(1).match(/../g).map(pair=>parseInt(pair,16)))
+ if(fixed)el.dataset.fixed='yes'
+ const button=el.lastChild
+ button.onclick=e=>choose(el,e.ctrlKey||e.metaKey)
+ button.title=fixed?'Fixed name':'Double-click to rename'
+ if(!fixed){
+  button.ondblclick=()=>rename(el,button)
+  button.onkeydown=e=>{if(e.key==='F2'){choose(el);rename(el,button)}}
+ }
+ return el
+}
+const sun=source('Sun','Sun','#fff5e8',5900,true)
+source('Sky','Sky','#fffaff',6500,true)
+source('Area','Area 1','#ffc287',3200)
+source('Area','Area 2','#ffc287',3200)
+choose(source('Area','Area 3','#e2ecff',8000))
+$('#trash').onclick=()=>{for(const el of selected)el.remove();choose(sun)}
+$('#plus').onclick=()=>$('#addMenu').hidden=!$('#addMenu').hidden
+for(const b of all('#addMenu button'))b.onclick=()=>{
+ $('#addMenu').hidden=true
+ if(sources.children.length>=10)return
+ choose(source(b.textContent,b.textContent+' '+(++serial),'#ffcfac',4300))
+}
+</script>
+</html>

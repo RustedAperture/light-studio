@@ -8,7 +8,6 @@ pub(super) struct Windows {
     pub(super) is_project_open: bool,
     layout: crate::window::Layout,
     is_objects_open: bool,
-    is_snap_open: bool,
 }
 
 impl Default for Windows {
@@ -20,7 +19,6 @@ impl Default for Windows {
             is_project_open: false,
             layout: Default::default(),
             is_objects_open: true,
-            is_snap_open: true,
         }
     }
 }
@@ -30,11 +28,11 @@ pub fn frame(ctx: &Context) -> egui::Frame {
         .fill(Color32::from_rgba_unmultiplied(33, 33, 36, 245))
         .stroke((1., Color32::from_white_alpha(26)))
         .corner_radius(11)
-        .inner_margin(9)
+        .inner_margin(5)
 }
 
 fn icon(ui: &mut Ui, tab: Tab, active: bool, label: &str) -> bool {
-    let (rect, response) = ui.allocate_exact_size(vec2(34., 34.), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(23., 23.), egui::Sense::click());
     response
         .widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, active, label));
     let p = ui.painter();
@@ -57,7 +55,7 @@ fn icon(ui: &mut Ui, tab: Tab, active: bool, label: &str) -> bool {
     if active {
         p.rect_stroke(rect, 6., (1., GOLD), egui::StrokeKind::Inside);
     }
-    glyph(p, rect.center(), tab, color, 1.);
+    glyph(p, rect.center(), tab, color, 0.6);
     response.on_hover_text(label).clicked()
 }
 
@@ -123,7 +121,7 @@ enum Utility {
 }
 
 fn utility(ui: &mut Ui, action: Utility, selected: bool) -> bool {
-    let (rect, response) = ui.allocate_exact_size(vec2(34., 32.), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(21., 20.), egui::Sense::click());
     let p = ui.painter();
     if selected || response.hovered() || response.has_focus() {
         p.rect_filled(
@@ -142,9 +140,17 @@ fn utility(ui: &mut Ui, action: Utility, selected: bool) -> bool {
     } else {
         crate::controls::TEXT
     };
+    let scale = if matches!(action, Utility::Pin) {
+        ui.text_style_height(&egui::TextStyle::Button) * 0.6 / 17.
+    } else {
+        0.69
+    };
     let line = |points: &[(f32, f32)]| {
         p.add(egui::Shape::line(
-            points.iter().map(|&(x, y)| c + vec2(x, y)).collect(),
+            points
+                .iter()
+                .map(|&(x, y)| c + vec2(x, y) * scale)
+                .collect(),
             (1.4, ink),
         ));
     };
@@ -181,7 +187,7 @@ fn utility(ui: &mut Ui, action: Utility, selected: bool) -> bool {
                 c,
                 egui::Align2::CENTER_CENTER,
                 "↺",
-                egui::FontId::proportional(20.),
+                egui::FontId::proportional(14.),
                 ink,
             );
             "Reset layout"
@@ -205,7 +211,6 @@ impl Windows {
         self.is_list_open = true;
         self.is_editor_open = true;
         self.is_objects_open = true;
-        self.is_snap_open = true;
     }
 
     pub fn select_pane(&mut self, id: crate::room::PaneId) {
@@ -227,13 +232,13 @@ impl App {
         }
         let screen = ctx.content_rect();
         let origin = screen.min + vec2(12., 12.);
-        egui::Area::new("rail".into())
+        let rail = egui::Area::new("rail".into())
             .fixed_pos(origin)
             .movable(false)
             .show(ctx, |ui| {
-                frame(ctx).inner_margin(5).show(ui, |ui| {
-                    ui.set_width(34.);
-                    ui.spacing_mut().item_spacing.y = 4.;
+                frame(ctx).inner_margin(3).show(ui, |ui| {
+                    ui.set_width(23.);
+                    ui.spacing_mut().item_spacing.y = 2.;
                     for (tab, label) in [
                         (Tab::Stage, "Environment"),
                         (Tab::Lighting, "Lighting"),
@@ -250,13 +255,13 @@ impl App {
                     }
                 });
             });
-        egui::Area::new("workspace utilities".into())
-            .fixed_pos(screen.left_bottom() + vec2(12., -128.))
+        let utilities = egui::Area::new("workspace utilities".into())
+            .fixed_pos(screen.left_bottom() + vec2(12., -94.))
             .movable(false)
             .show(ctx, |ui| {
-                frame(ctx).inner_margin(5).show(ui, |ui| {
-                    ui.set_width(34.);
-                    ui.spacing_mut().item_spacing.y = 4.;
+                frame(ctx).inner_margin(3).show(ui, |ui| {
+                    ui.set_width(23.);
+                    ui.spacing_mut().item_spacing.y = 2.;
                     if utility(ui, Utility::File, self.windows.is_project_open) {
                         self.windows.is_project_open ^= true;
                     }
@@ -293,13 +298,14 @@ impl App {
             screen.height() - 86.
         };
         let mut layout = std::mem::take(&mut self.windows.layout);
-        let left = origin + vec2(53., 0.);
-        let right = |width: f32, dy: f32| pos2(screen.right() - width - 32., origin.y + dy);
+        layout.targets = vec![rail.response.rect, utilities.response.rect];
+        let left = rail.response.rect.right_top() + vec2(8., 0.);
+        let right = |width: f32, dy: f32| pos2(screen.right() - width - 24., origin.y + dy);
         let building = self.building();
         let tab = self.tab;
         for (kind, list, editor, width) in [
             (Tab::Stage, "Scene", "Environment", 231_f32),
-            (Tab::Lighting, "Lights", "Lighting", 305.),
+            (Tab::Lighting, "Lights", "Lighting", 345.),
             (Tab::Materials, "Surfaces", "Material", 305.),
             (Tab::Camera, "Saved views", "Camera", 267.),
         ] {
@@ -307,6 +313,7 @@ impl App {
             let open = layout.show(
                 ctx,
                 list,
+                None,
                 active && self.windows.is_list_open,
                 left,
                 201.,
@@ -328,12 +335,16 @@ impl App {
             let open = layout.show(
                 ctx,
                 editor,
+                if kind == Tab::Lighting && self.windows.pane.is_none() {
+                    Some(self.lights.title(&self.s.lighting))
+                } else {
+                    None
+                },
                 active && self.windows.is_editor_open,
                 start,
                 width,
                 height,
                 |ui| {
-                    ui.spacing_mut().item_spacing = vec2(6., 8.);
                     ui.spacing_mut().slider_width = 110.;
                     if matches!(kind, Tab::Materials | Tab::Lighting)
                         && let Some((i, j)) = self.windows.pane
@@ -357,6 +368,7 @@ impl App {
         let open = layout.show(
             ctx,
             "Builder",
+            None,
             building && self.windows.is_list_open,
             left,
             184.,
@@ -366,25 +378,29 @@ impl App {
         if building && !open {
             self.windows.is_list_open = false;
         }
-        let open = layout.show(
-            ctx,
-            "Snap",
-            building && self.windows.is_snap_open,
-            right(196., 0.),
-            196.,
-            height,
-            |ui| crate::builder::Builder::snap_controls(ui, &mut self.s.room),
-        );
-        if building && !open {
-            self.windows.is_snap_open = false;
+        let mut objects_top = 0.;
+        if building {
+            let snap = egui::Area::new("snap-settings".into())
+                .anchor(egui::Align2::RIGHT_TOP, vec2(-8., 8.))
+                .movable(false)
+                .show(ctx, |ui| {
+                    frame(ctx).inner_margin(3).show(ui, |ui| {
+                        crate::builder::Builder::snap_controls(ui, &mut self.s.room)
+                    });
+                })
+                .response
+                .rect;
+            objects_top = snap.bottom() + 8. - origin.y;
+            layout.targets.push(snap);
         }
         let open = layout.show(
             ctx,
             "Objects",
+            None,
             building && self.windows.is_objects_open,
-            right(196., 99.),
+            right(196., objects_top),
             196.,
-            height - 99.,
+            height - objects_top,
             |ui| self.object_list(ui, true),
         );
         if building && !open {
@@ -393,6 +409,7 @@ impl App {
         self.windows.is_project_open = layout.show(
             ctx,
             "Project",
+            None,
             self.windows.is_project_open,
             left + vec2(0., 40.),
             260.,
@@ -413,10 +430,9 @@ impl App {
                 self.object_list(ui, false);
             }
             Tab::Lighting => {
-                self.lights
-                    .list(ui, &mut self.s.lighting, self.windows.pane.is_none());
-                if ui.rect_contains_pointer(ui.min_rect())
-                    && ui.input(|i| i.pointer.primary_clicked())
+                if self
+                    .lights
+                    .list(ui, &mut self.s.lighting, self.windows.pane.is_none())
                 {
                     self.windows.pane = None;
 

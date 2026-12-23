@@ -111,7 +111,7 @@ fn photons(@builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_ind
             if first && object_id!=target_id{return;}
             first=false;
         }
-        if object_id==1u && h.kind!=3u && cfg.grid_width>2.{
+        if is_floor_top(object_id,h) && h.kind!=3u && cfg.grid_width>2.{
             deposit(id.x,p.xz,-ray,power);
             return;
         }

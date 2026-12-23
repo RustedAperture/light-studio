@@ -183,6 +183,15 @@ impl AimTarget {
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Lamp {
     #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub is_manual: bool,
+    #[serde(default)]
+    pub spot_roll: f32,
+    // At vertical aim the target vector cannot encode the panel or stencil heading.
+    #[serde(default)]
+    pub vertical_azimuth: f32,
+    #[serde(default)]
     pub follow: Option<AimTarget>,
     #[serde(default = "show_source")]
     pub is_source_visible: bool,
@@ -249,17 +258,57 @@ fn profile_mean(falloff: f32, ring: bool) -> f32 {
 }
 
 impl Lamp {
+    pub fn label(&self, index: usize) -> String {
+        if !self.name.is_empty() {
+            return self.name.clone();
+        }
+        let kind = match self.emitter {
+            Emitter::Point => "Point",
+            Emitter::Spot { .. } => "Spot",
+            Emitter::Area { .. } => "Area",
+        };
+        format!("{kind} {}", index + 1)
+    }
+    pub fn move_to(&mut self, position: Vec3) {
+        if self.is_manual {
+            self.target += position - self.position;
+        }
+        self.position = position;
+    }
+    pub fn toggle_aim(&mut self) {
+        self.follow = None;
+        self.is_manual = !self.is_manual;
+    }
+    pub fn rotate(&mut self, angles: Vec3) {
+        let distance = self.position.distance(self.target).max(0.01);
+        self.vertical_azimuth = angles.y;
+        self.target = self.position - distance * direction(angles.y, -angles.x);
+        if let Emitter::Area { roll, .. } = &mut self.emitter {
+            *roll = angles.z;
+        } else {
+            self.spot_roll = angles.z;
+        }
+    }
+
     pub fn orbit(&self) -> LampOrbit {
         let offset = self.position - self.target;
         LampOrbit {
             distance: offset.length(),
             altitude: offset.y.atan2(offset.x.hypot(offset.z)).to_degrees(),
-            azimuth: offset.x.atan2(offset.z).to_degrees(),
+            azimuth: if offset.x == 0. && offset.z == 0. {
+                self.vertical_azimuth
+            } else {
+                offset.x.atan2(offset.z).to_degrees()
+            },
         }
     }
 
     pub fn spot() -> Self {
         Self {
+            name: String::new(),
+            is_manual: false,
+            spot_roll: 0.,
+            vertical_azimuth: 0.,
             follow: None,
             is_source_visible: true,
             sharpness: 0.,
@@ -287,6 +336,10 @@ impl Lamp {
 
     pub fn area() -> Self {
         Self {
+            name: String::new(),
+            is_manual: false,
+            spot_roll: 0.,
+            vertical_azimuth: 0.,
             follow: None,
             is_source_visible: true,
             sharpness: 0.,
@@ -324,7 +377,10 @@ impl Lamp {
 
     pub fn panel_axes(&self) -> (Vec3, Vec3) {
         let axis = self.axis();
-        let right = axis.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::X);
+        let right = axis.cross(Vec3::Y).try_normalize().unwrap_or_else(|| {
+            let (s, c) = self.vertical_azimuth.to_radians().sin_cos();
+            vec3(c, 0., -s)
+        });
         let up = right.cross(axis);
         if let Emitter::Area {
             size,
@@ -337,7 +393,8 @@ impl Lamp {
             let (s, c) = roll.to_radians().sin_cos();
             ((right * c + up * s) * size.x, (up * c - right * s) * size.y)
         } else {
-            (right, up)
+            let (s, c) = self.spot_roll.to_radians().sin_cos();
+            (right * c + up * s, up * c - right * s)
         }
     }
 
@@ -508,6 +565,47 @@ impl Lighting {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vertical_rotation_retains_heading() {
+        for mut lamp in [Lamp::spot(), Lamp::area()] {
+            lamp.toggle_aim();
+            for pitch in [-90., 90.] {
+                lamp.rotate(vec3(pitch, 45., 0.));
+                assert_eq!(lamp.orbit().azimuth, 45.);
+                let right = lamp.panel_axes().0;
+                assert!(
+                    right
+                        .normalize()
+                        .abs_diff_eq(vec3(1., 0., -1.).normalize(), 1e-5)
+                );
+                lamp.rotate(vec3(pitch * 0.99, lamp.orbit().azimuth, 0.));
+                assert!(lamp.panel_axes().0.abs_diff_eq(right, 1e-5));
+            }
+        }
+    }
+
+    #[test]
+    fn detached_lights_preserve_direction_and_roll() {
+        for mut lamp in [Lamp::spot(), Lamp::area()] {
+            lamp.follow = Some(AimTarget::Mannequin(0));
+            let initial = lamp.record();
+            lamp.toggle_aim();
+            assert_eq!(lamp.record(), initial);
+            assert!(lamp.follow.is_none() && lamp.is_manual);
+            lamp.rotate(vec3(20., 45., 30.));
+            let (u, v) = lamp.panel_axes();
+            let axis = lamp.axis();
+            lamp.move_to(vec3(3., 1., 2.));
+            assert!(lamp.axis().abs_diff_eq(axis, 1e-5));
+            assert!(lamp.panel_axes().0.abs_diff_eq(u, 1e-5));
+            assert!(lamp.panel_axes().1.abs_diff_eq(v, 1e-5));
+            lamp.toggle_aim();
+            let target = lamp.target;
+            lamp.move_to(Vec3::ZERO);
+            assert_eq!(lamp.target, target);
+        }
+    }
 
     #[test]
     fn tracking_survives_reindexing_and_keeps_the_last_aim_when_deleted() {

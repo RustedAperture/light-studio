@@ -57,6 +57,45 @@ impl Default for Pose {
     }
 }
 impl Pose {
+    pub fn editable_range(&self, joint: usize, axis: usize) -> [f32; 2] {
+        // Re-enabling limits must still let an exaggerated pose move back into range.
+        let (lo, hi) = self.range(joint, axis);
+        let old = self.angles[joint][axis];
+        [lo.min(old), hi.max(old)]
+    }
+    fn range(&self, joint: usize, axis: usize) -> (f32, f32) {
+        if !self.limits {
+            return (-180., 180.);
+        }
+        if matches!(joint, 5 | 11) && axis != 1 {
+            // Limit combined wrist flexion and sideways bend without
+            // restricting either motion when the other is neutral.
+            let (range, other) = if axis == 0 {
+                (25., self.angles[joint].z / 75.)
+            } else {
+                (75., self.angles[joint].x / 25.)
+            };
+            let extent = range * (1. - other.powi(4)).max(0.).sqrt().sqrt();
+            return (-extent, extent);
+        }
+        let [(x1, x2), (y1, y2), (z1, z2)] = match joint {
+            0 => [(-25., 25.), (-180., 180.), (0., 0.)],
+            1 => [(-25., 55.), (-50., 50.), (-35., 35.)],
+            2 => [(-50., 50.), (-80., 80.), (-40., 40.)],
+            3 | 9 => [(-165., 55.), (-80., 80.), (-15., 165.)],
+            4 | 10 => [(-145., 0.), (-90., 90.), (0., 0.)],
+            5 | 11 => [(-25., 25.), (-20., 20.), (-75., 75.)],
+            6 | 12 => [(-130., 30.), (-45., 45.), (-15., 55.)],
+            7 | 13 => [(0., 145.), (0., 0.), (0., 0.)],
+            _ => [(-30., 45.), (-20., 20.), (-20., 20.)],
+        };
+        match axis {
+            0 => (x1, x2),
+            1 => (y1, y2),
+            _ if joint >= 9 => (-z2, -z1),
+            _ => (z1, z2),
+        }
+    }
     pub fn is_valid(&self) -> bool {
         self.material.is_valid()
             && self.translation.is_finite()
@@ -75,6 +114,7 @@ pub struct Rig {
     pub limits: bool,
     pub selected: usize,
     pub axis: usize,
+    #[cfg(feature = "legacy")]
     pub editing: bool,
     surface: human::Human,
     is_female: bool,
@@ -125,6 +165,7 @@ impl Rig {
             limits: true,
             selected: 3,
             axis: 2,
+            #[cfg(feature = "legacy")]
             editing: false,
             posed: records.clone(),
             original: records,
@@ -296,43 +337,9 @@ impl Rig {
             .surface
             .pose(&self.pivots, &self.angles, self.translation);
     }
-    pub fn range(&self) -> (f32, f32) {
-        if !self.limits {
-            return (-180., 180.);
-        }
-        if matches!(self.selected, 5 | 11) && self.axis != 1 {
-            // Limit combined wrist flexion and sideways bend without
-            // restricting either motion when the other is neutral.
-            let (range, other) = if self.axis == 0 {
-                (25., self.angles[self.selected].z / 75.)
-            } else {
-                (75., self.angles[self.selected].x / 25.)
-            };
-            let extent = range * (1. - other.powi(4)).max(0.).sqrt().sqrt();
-            return (-extent, extent);
-        }
-        let [(x1, x2), (y1, y2), (z1, z2)] = match self.selected {
-            0 => [(-25., 25.), (-180., 180.), (0., 0.)],
-            1 => [(-25., 55.), (-50., 50.), (-35., 35.)],
-            2 => [(-50., 50.), (-80., 80.), (-40., 40.)],
-            3 | 9 => [(-165., 55.), (-80., 80.), (-15., 165.)],
-            4 | 10 => [(-145., 0.), (-90., 90.), (0., 0.)],
-            5 | 11 => [(-25., 25.), (-20., 20.), (-75., 75.)],
-            6 | 12 => [(-130., 30.), (-45., 45.), (-15., 55.)],
-            7 | 13 => [(0., 145.), (0., 0.), (0., 0.)],
-            _ => [(-30., 45.), (-20., 20.), (-20., 20.)],
-        };
-        match self.axis {
-            0 => (x1, x2),
-            1 => (y1, y2),
-            _ if self.selected >= 9 => (-z2, -z1),
-            _ => (z1, z2),
-        }
-    }
     pub fn set_angle(&mut self, angle: f32) {
-        let (lo, hi) = self.range();
-        let old = self.angles[self.selected][self.axis];
-        self.angles[self.selected][self.axis] = angle.clamp(lo.min(old), hi.max(old));
+        let [lo, hi] = self.pose().editable_range(self.selected, self.axis);
+        self.angles[self.selected][self.axis] = angle.clamp(lo, hi);
     }
     pub fn rotation_axes(&self) -> [Vec3; 3] {
         let i = self.selected;
@@ -443,9 +450,7 @@ mod tests {
                 pose(&mut rig);
                 for joint in 0..N {
                     for axis in 0..3 {
-                        rig.selected = joint;
-                        rig.axis = axis;
-                        let (min, max) = rig.range();
+                        let (min, max) = rig.pose().range(joint, axis);
                         let value = rig.angles[joint][axis];
                         assert!((min..=max).contains(&value), "{joint} axis {axis}: {value}");
                     }
@@ -473,6 +478,19 @@ mod tests {
             rig.set_angle(25.);
             assert_eq!(rig.angles[joint].x, 25.);
         }
+    }
+    #[test]
+    fn editable_axes_follow_joint_limits_and_allow_a_locked_axis_to_return_to_neutral() {
+        let mut pose = Pose::default();
+        assert_eq!(pose.editable_range(7, 0), [0., 145.]);
+        assert_eq!(pose.editable_range(7, 1), [0., 0.]);
+        pose.limits = false;
+        assert_eq!(pose.editable_range(7, 1), [-180., 180.]);
+        pose.angles[7].y = -15.;
+        pose.limits = true;
+        assert_eq!(pose.editable_range(7, 1), [-15., 0.]);
+        pose.angles[5].z = 75.;
+        assert_eq!(pose.editable_range(5, 0), [0., 0.]);
     }
     #[test]
     fn limits_allow_recovery_from_exaggerated_pose() {

@@ -1,5 +1,4 @@
 use crate::{renderer::Renderer, scene::Scene};
-use eframe::egui;
 use std::time::Instant;
 
 const WARMUP: usize = 30;
@@ -56,7 +55,7 @@ pub struct Benchmark {
     times: Vec<f64>,
 }
 impl Benchmark {
-    pub fn show(&mut self, ui: &mut egui::Ui, r: &mut Renderer) {
+    pub fn next_texture(&mut self, r: &mut Renderer, available: [u32; 2]) -> Option<wgpu::Texture> {
         if self.index == 0 {
             self.measure(r);
         }
@@ -73,32 +72,21 @@ impl Benchmark {
         }
         if self.index >= CASES.len() * RUN {
             self.start = None;
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-            return;
+            return None;
         }
-        let id = r.render(
-            &frame(self.index, mask),
-            &crate::shapes::STUDY,
-            [1920, 1080],
-            true,
-        );
-        let pixels = ui.ctx().pixels_per_point();
-        let rect =
-            egui::Rect::from_center_size(ui.max_rect().center(), egui::vec2(1920., 1080.) / pixels);
+        let texture = r
+            .render(
+                &frame(self.index, mask),
+                &crate::shapes::STUDY,
+                [1920, 1080],
+                true,
+            )
+            .clone();
         if self.index == WARMUP {
-            println!(
-                "Available window pixels {:?}",
-                ui.max_rect().size() * pixels
-            );
+            println!("Available window pixels {available:?}");
         }
-        ui.painter().image(
-            id,
-            rect,
-            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
-            egui::Color32::WHITE,
-        );
         self.index += 1;
-        ui.ctx().request_repaint();
+        Some(texture)
     }
 }
 
@@ -155,7 +143,7 @@ impl Benchmark {
                 assert_eq!(r.samples, 1, "moving spotlight retained old samples");
                 r.gpu
                     .device
-                    .poll(eframe::wgpu::PollType::wait_indefinitely())
+                    .poll(wgpu::PollType::wait_indefinitely())
                     .unwrap();
                 if i >= WARMUP {
                     self.times.push(start.elapsed().as_secs_f64() * 1000.);

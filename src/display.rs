@@ -1,4 +1,4 @@
-use eframe::wgpu::*;
+use wgpu::*;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
@@ -54,6 +54,13 @@ impl Display {
             0.,
         ]
     }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Denoiser {
+    Off,
+    Spatial,
+    Optix,
 }
 
 pub struct Mapping {

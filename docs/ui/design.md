@@ -12,13 +12,16 @@ The [approved HTML mockup](materials.html) is the visual reference. Open it loca
 
 ## Workspace behaviour
 
+Use a single compact title row with pin and close aligned to the title. Size rows around the 13 px body text and leave 3 px between controls.
+
 The viewport fills the available space. A floating vertical rail at the upper left switches between Environment, Lighting, Materials and Camera. Give each line icon a readable name and a hover label. Keep the active icon outlined in amber. Switching workspaces preserves the scene and camera.
 
 | Area | Default content | Interaction |
 | --- | --- | --- |
 | Left window | Scene in Environment and Materials, Lights in Lighting | Select a row to change the right window. Keep the active row visible. |
 | Right window | Adjustments for the selected item | Use the item name in the header. Show precise values alongside direct manipulation. |
-| Pinned windows | Pin beside Close | Lock the position and stay visible across workspaces. Unpin to move again. |
+| Floating windows | Drag the title bar or resize from an edge | Snap within 12 px of another window, the left tabs or the application boundary. Leave an 8 px gap. |
+| Pinned windows | Pin beside Close | Lock size and position and stay visible across workspaces. Unpin to move again. |
 | Object editing | Inline sizing in the object context menu, gizmo on the selection | Keep arrows and rings available together. |
 
 Fit windows to their contents. Drag by the title bar. Within 12 px, align matching edges or leave 8 px between neighbours. Move each window independently. Close them independently. Reset layout restores positions without changing scene data. On narrow screens, put the inspector below the subject and scroll inside the inspector. Keep the header accessible. The mockup's comparison controls, helper captions and sample scene are for review.
@@ -51,9 +54,9 @@ Use the [34-property inventory](../material-controls.md), [help copy](../materia
 
 - Open room building in **Isometric**. Draw walls and place objects directly on the floor grid.
 - Offer **Wall detail** on a selected wall for straight-on door and window placement and sizing.
-- Return to the same isometric room with the edits and grid settings intact.
+- Return to the same room view with the edits and grid settings intact.
 
-Use isometric view only. Put Snap at the top right and start the movable Objects window below it. On narrow screens move Undo and Redo above the toolbar. Keep the bottom bar to Floor, Wall and Object. Outdoor mode hides Wall.
+Start in isometric view. Left-drag empty space in Object mode to orbit the floor’s area centroid. Put the Snap switch, label and increment dropdown in one row at the top right and start the movable Objects window below it. On narrow screens move Undo and Redo above the toolbar. Keep the bottom bar to Floor, Wall and Object. Outdoor mode hides Wall.
 
 Right-click a wall in Isometric to open its menu. Offer Edit wall, Windows, Doors and Delete wall. In Floor mode, a corner takes priority over a wall beneath it. On touchscreens, tap an existing wall in Wall mode.
 
@@ -70,7 +73,7 @@ Right-click a wall in Isometric to open its menu. Offer Edit wall, Windows, Door
 - Start with a square Builder outline shared by both views. **Ground plane** in Builder temporarily hides the boundary and preserves its shape.
 
 - The pointer previews the next node using Snap. Show every edge length in metres, including the live segment. Draw a dotted closing guide without a measurement.
-- Right-click the floor or a wall face for colour. Share floor colour with Materials. Offer separate **Visible face** and **Opposite face** swatches so both sides are accessible from the fixed isometric view.
+- Right-click the floor or a wall face for colour. Share floor colour with Materials. The wall picker edits the camera-facing side. Orbit to reach the other side.
 - Choose **New outline** and click each corner. Click the first point again or choose **Close outline** to finish a simple polygon. Allow angled edges and recesses. Reject crossing edges.
 - Drag a corner to move it. Drag a **+** on an edge to insert one. Right-click a corner while drawing or editing to delete it. For a closed outline, also offer Delete corner after selection. Keep at least three corners and reject edits that cross edges.
 - Closing a floor creates no walls. Draw each wall independently with the Wall tool. Editing the floor leaves existing walls in place.
@@ -79,13 +82,21 @@ Right-click a wall in Isometric to open its menu. Offer Edit wall, Windows, Door
 - Choose Windows or Doors from the wall menu to open Wall detail. Drag on empty wall space to add an opening. Reopen the menu from the wall title or by right-clicking the wall. Done returns to the previous view. Allow multiple openings of either kind. Keep them inside the wall and prevent overlap.
 - Drag an opening to move it. Doors slide along the floor. Drag a top corner to change door width and height, or a bottom corner to change width. Windows move and resize freely.
 - The Delete door or Delete window button, or the Delete key, removes only the selected opening. Undo restores it. Shortening a wall scales all openings along its length. If lowering the ceiling would cut off an opening, scale the openings vertically to fit.
+- Walls, ground and ceiling are 15 cm thick. Centre walls, door leaves and window panes on the drawn wall line. Extend the ground down and the ceiling up to preserve the clear room height.
 - Use one wall height for the room. The optional ceiling sits at that height and stays translucent while editing.
 - Outdoor mode keeps the floor and objects, hides the enclosure and removes indoor tools. Returning indoors restores the enclosure.
 - Use concise control labels and live measurements. Omit repeated instructions and tool subtitles.
 
+### Lighting
+
+- Use a dark source list with a switch and colour preview on each row. Keep the temperature value in Emission.
+- Add Spot, Area or Point from **+**. Ctrl-click local lights to delete them together. Sun and Sky can be switched off.
+- **Properties** groups position, aim, orbit and dimensions. **Emission** groups light output, colour, gel and beam controls.
+- As in the [interactive lighting mockup](lighting-layout.html), double-click a local light to rename it. Select Manual point under Light Aim to edit Target position.
+
 ### Objects
 
-- Click empty space to clear selection. Ctrl-click toggles individual items. Trash deletes the selection as one undoable edit. The eye excludes hidden items from rendering.
+- Click empty space to clear selection. Ctrl-click toggles individual items. Trash deletes the selection as one undoable edit. Switch an item off to exclude it from rendering.
 - Use matching amber **Build room** and **Return to scene** buttons. Use Model and Pose dropdowns, Height in metres and a single Move/Pose control. Saved poses are shared locally across projects, including edits and deletions of built-ins.
 - Place **Build room** first in Scene. Group the numbered rows on a dark background. Align **+** with the Objects heading and offer the same six choices as Builder.
 - On the grid, show **Add object** only on empty space. Right-click and hover to choose Box, Sphere, Cylinder, 2D plane, BodyChan or BodyKun. Place one item at the original click position, respecting Snap.
@@ -105,4 +116,4 @@ Right-click a wall in Isometric to open its menu. Offer Edit wall, Windows, Door
 - Use red X (`#ff6e67`), green Y (`#6be196`, height) and blue Z (`#5fafff`, depth). Label each arrow tip.
 - Drag an arrow along its projected direction to move on that axis alone. Apply grid snapping to movement when enabled.
 - Drag a ring to rotate about its matching axis. The X ring lies in YZ, Y in XZ and Z in XY. Dim other handles and show the angle during a drag.
-- Show all six handles in isometric view. The centre-selection control beside zoom brings obscured handles back into view.
+- Show all six handles over the actual object geometry. Reset view restores the initial angle and zoom.

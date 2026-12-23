@@ -1,0 +1,374 @@
+use super::*;
+use controls::{CAMERA, check, segments, setting_tip, stack};
+use display::ToneCurve;
+use gpui::component::input::{Input, InputEvent, InputState};
+
+fn with_help(control: Div, section: &str, key: &str) -> Div {
+    row()
+        .child(control.flex_1().min_w_0())
+        .child(setting_tip(CAMERA, section, key))
+}
+
+impl App {
+    fn aim_camera(&mut self) {
+        let c = self.s.camera;
+        let pivot = c.orbit_point.unwrap_or_else(|| self.orbit_selection());
+        if let Some(direction) = (pivot - c.position).try_normalize() {
+            self.s.camera.yaw = direction.x.atan2(-direction.z);
+            self.s.camera.pitch = direction.y.clamp(-1., 1.).asin().clamp(-1.56, 1.56);
+        }
+    }
+    fn is_view_name_available(&self, name: &str) -> bool {
+        let name = name.trim();
+        !name.is_empty() && !self.nav.views.iter().any(|(n, _)| n.trim() == name)
+    }
+    fn save_view(&mut self, name: &str) -> bool {
+        if !self.is_view_name_available(name) {
+            return false;
+        }
+        self.begin_edit();
+        self.nav.views.push((name.trim().to_owned(), self.s.camera));
+        self.finish_edit();
+        true
+    }
+}
+impl Studio {
+    fn store_view(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.desk.view_name.as_ref() else {
+            return;
+        };
+        if self.app.save_view(&input.read(cx).value()) {
+            input.update(cx, |input, cx| input.set_value("", w, cx));
+            self.focus.focus(w, cx);
+            cx.notify();
+        }
+    }
+    pub fn views(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
+        let name = self.desk.view_name.get_or_insert_with(|| {
+            let input = cx.new(|cx| InputState::new(w, cx).placeholder("View name"));
+            cx.subscribe_in(&input, w, |s, _, event: &InputEvent, w, cx| match event {
+                InputEvent::PressEnter { .. } => s.store_view(w, cx),
+                InputEvent::Focus => {
+                    s.keys.clear();
+                    if s.is_moving && s.drag.is_none() {
+                        s.release(cx);
+                    }
+                }
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            })
+            .detach();
+            input
+        });
+        let value = name.read(cx).value();
+        let is_available = self.app.is_view_name_available(&value);
+        let mut body = stack().child(
+            row()
+                .child(div().flex_1().min_w_0().child(Input::new(name).xsmall()))
+                .child(
+                    action("Save")
+                        .disabled(!is_available)
+                        .tooltip("Save the current framing")
+                        .on_click(cx.listener(|s, _, w, cx| s.store_view(w, cx))),
+                ),
+        );
+        if !is_available && !value.trim().is_empty() {
+            body = body.child(
+                div()
+                    .text_color(rgb(GOLD))
+                    .text_size(px(12.))
+                    .child("View name already in use"),
+            );
+        }
+        let mut views = stack()
+            .gap(px(2.))
+            .bg(rgb(0x171719))
+            .p(px(4.))
+            .rounded(px(5.));
+        for (i, (name, camera)) in self.app.nav.views.iter().enumerate() {
+            let is_current = *camera == self.app.s.camera;
+            views = views.child(
+                row()
+                    .id(("saved-view", i))
+                    .gap(px(2.))
+                    .child(
+                        choice(("view", i), name.clone(), is_current)
+                            .tooltip(name.clone())
+                            .disabled(self.app.nav.is_locked)
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                s.app.s.camera = s.app.nav.views[i].1;
+                                s.submit(false);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        icon_button("refresh-cw", "Update view", false)
+                            .disabled(is_current)
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                s.app.begin_edit();
+                                s.app.nav.views[i].1 = s.app.s.camera;
+                                s.app.finish_edit();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        icon_button("trash", "Delete view", false).on_click(cx.listener(
+                            move |s, _, _, cx| {
+                                s.app.begin_edit();
+                                s.app.nav.views.remove(i);
+                                s.app.finish_edit();
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            );
+        }
+        if !self.app.nav.views.is_empty() {
+            body = body.child(views);
+        }
+        body
+    }
+    pub fn camera_controls(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
+        let c = self.app.s.camera;
+        let is_locked = self.app.nav.is_locked;
+        let mut body = stack().child(
+            row()
+                .child(check("Lock camera", is_locked, cx, |a, v| {
+                    a.nav.is_locked = v
+                }))
+                .child(setting_tip(CAMERA, "Framing", "Lock"))
+                .child(div().flex_1())
+                .child(
+                    action("Home")
+                        .disabled(is_locked)
+                        .tooltip("Restore the starting view")
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.app.s.camera = Default::default();
+                            s.submit(false);
+                            cx.notify();
+                        })),
+                ),
+        );
+        let projection = segments(
+            "projection",
+            [("Perspective", !c.is_ortho), ("Orthographic", c.is_ortho)],
+            cx,
+            |s, i, cx| {
+                s.app.s.camera.is_ortho = i == 1;
+                s.submit(false);
+                cx.notify();
+            },
+        )
+        .disabled(is_locked);
+        body = body.child(with_help(div().child(projection), "Framing", "Projection"));
+        let (field, label, key, value, limits) = if c.is_ortho {
+            (
+                Field::OrthoHeight,
+                "Visible height",
+                "Visible height",
+                c.height,
+                [0.25, 16.],
+            )
+        } else {
+            (
+                Field::Zoom,
+                "Field of view",
+                "Vertical field of view",
+                c.fov,
+                [10., 110.],
+            )
+        };
+        body = body.child(with_help(
+            self.control(field, label, value, limits, w, cx),
+            "Framing",
+            key,
+        ));
+        let orbit = segments(
+            "orbit",
+            [
+                ("Selection", c.orbit_point.is_none()),
+                ("Point", c.orbit_point.is_some()),
+            ],
+            cx,
+            |s, i, cx| {
+                s.app.s.camera.orbit_point = (i == 1).then(|| {
+                    s.app
+                        .s
+                        .camera
+                        .orbit_point
+                        .unwrap_or_else(|| s.app.orbit_selection())
+                });
+                cx.notify();
+            },
+        )
+        .disabled(is_locked);
+        body = body.child(with_help(
+            row()
+                .child("Orbit")
+                .child(div().flex_1().min_w_0().child(orbit))
+                .child(
+                    action("Aim")
+                        .disabled(is_locked)
+                        .tooltip("Centre the orbit target")
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.app.aim_camera();
+                            s.submit(false);
+                            cx.notify();
+                        })),
+                ),
+            "Navigation",
+            "Orbit target",
+        ));
+        if let Some(point) = c.orbit_point {
+            body = body.child(with_help(
+                self.axes(Field::Pivot, point, [-100., 100.], cx),
+                "Navigation",
+                "Pivot X / Y / Z",
+            ));
+        }
+        body = body.child(with_help(
+            self.control(
+                Field::FlySpeed,
+                "Fly speed",
+                self.app.nav.speed,
+                [0.1, 15.],
+                w,
+                cx,
+            ),
+            "Navigation",
+            "Fly speed",
+        ));
+        body = body.child(controls::disclosure(
+            "Navigation shortcuts",
+            self.desk.is_navigation_open,
+            stack()
+                .text_color(rgb(MUTED))
+                .text_size(px(12.))
+                .child("Drag empty space to orbit")
+                .child("Right-drag to look · Scroll to zoom")
+                .child("WASD to fly · Space to rise")
+                .child("Hold Ctrl while looking to descend"),
+            cx,
+            |desk| &mut desk.is_navigation_open,
+        ));
+        let d = self.app.s.display;
+        body = body.child(
+            row()
+                .justify_between()
+                .border_t_1()
+                .border_color(rgba(0xffffff20))
+                .pt(px(4.))
+                .child(heading("Exposure and colour"))
+                .child(
+                    icon_button("rotate-ccw", "Reset exposure and colour", false).on_click(
+                        cx.listener(|s, _, _, cx| s.edit(cx, |a| a.s.display = Default::default())),
+                    ),
+                ),
+        );
+        let exposure = "Exposure and colour";
+        body = body.child(with_help(
+            check("Auto exposure", d.is_auto, cx, |a, v| {
+                a.s.display.is_auto = v
+            }),
+            exposure,
+            "Auto exposure",
+        ));
+        for (field, label, key, value, limits) in [
+            (
+                Field::Exposure,
+                "Compensation",
+                "Exposure compensation",
+                d.stops,
+                [-12., 12.],
+            ),
+            (
+                Field::WhiteBalance,
+                "White balance",
+                "White balance",
+                d.kelvin,
+                [2000., 12000.],
+            ),
+            (Field::Tint, "Tint", "White balance tint", d.tint, [-1., 1.]),
+        ] {
+            body = body.child(with_help(
+                self.control(field, label, value, limits, w, cx),
+                exposure,
+                key,
+            ));
+        }
+        const CURVES: [(ToneCurve, &str); 3] = [
+            (ToneCurve::Reinhard, "Reinhard"),
+            (ToneCurve::Linear, "Linear"),
+            (ToneCurve::Filmic, "Filmic"),
+        ];
+        let curves = segments(
+            "tone",
+            CURVES.map(|(mode, label)| (label, d.curve == mode)),
+            cx,
+            |s, i, cx| s.edit(cx, |a| a.s.display.curve = CURVES[i].0),
+        );
+        body.child(with_help(div().child(curves), exposure, "Tone mapping"))
+            .child(with_help(
+                check("Highlight clipping", d.is_clipping_visible, cx, |a, v| {
+                    a.s.display.is_clipping_visible = v
+                }),
+                exposure,
+                "Highlight clipping",
+            ))
+            .child(
+                row()
+                    .justify_between()
+                    .child(
+                        row()
+                            .child(check("Greyscale", self.app.s.is_greyscale, cx, |a, v| {
+                                a.s.is_greyscale = v
+                            }))
+                            .child(setting_tip(CAMERA, "View aids", "Greyscale")),
+                    )
+                    .child(
+                        row()
+                            .child(check("Hide guides", self.app.nav.is_clean, cx, |a, v| {
+                                a.nav.is_clean = v
+                            }))
+                            .child(setting_tip(CAMERA, "View aids", "Hide guides")),
+                    ),
+            )
+            .child(controls::guide(
+                CAMERA,
+                self.desk.is_camera_guide_open,
+                cx,
+                |d| &mut d.is_camera_guide_open,
+            ))
+    }
+}
+#[test]
+fn saved_views_keep_unique_names_framing_and_undo_independent_of_navigation() {
+    let mut app = App::new().unwrap();
+    let original = app.s.camera;
+    assert!(app.save_view("  Portrait  "));
+    app.s.camera.fov = 60.;
+    for name in ["", "   ", "Portrait", "  Portrait  "] {
+        assert!(!app.save_view(name));
+    }
+    assert_eq!(app.nav.views, vec![("Portrait".into(), original)]);
+    app.undo();
+    assert!(app.nav.views.is_empty());
+    assert_eq!(app.s.camera.fov, 60.);
+    app.step_edit(true);
+    assert_eq!(app.nav.views[0].1, original);
+}
+#[test]
+fn point_orbit_centres_the_pivot_without_moving_the_eye() {
+    let mut app = App::new().unwrap();
+    let eye = app.s.camera.position;
+    let target = glam::vec3(1., 0.6, -2.);
+    app.s.camera.orbit_point = Some(target);
+    app.aim_camera();
+    assert_eq!(app.s.camera.position, eye);
+    assert!(
+        app.s
+            .camera
+            .forward()
+            .abs_diff_eq((target - eye).normalize(), 1e-5)
+    );
+}

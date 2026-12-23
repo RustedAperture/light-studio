@@ -1,5 +1,4 @@
 use crate::{App, camera::Camera, editor::Editor, light_ui::LightEditor, scene::Scene};
-use eframe::egui::{self, Key};
 
 struct Edit {
     scene: Scene,
@@ -54,6 +53,14 @@ pub struct History {
 }
 
 impl History {
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    #[cfg(any(feature = "legacy", test))]
     pub fn changes_render(&self, scene: &Scene, editors: &[Editor; 2]) -> bool {
         let Some(before) = &self.before else {
             return false;
@@ -95,46 +102,21 @@ impl App {
             self.history.before = Some(Edit::capture(self));
         }
     }
-    pub fn end_edit(&mut self, ctx: &egui::Context) {
-        if !ctx.input(|i| i.pointer.primary_down()) {
-            let after = Edit::capture(self);
-            self.history.finish(&after);
+    pub fn finish_edit(&mut self) {
+        if self.history.before.is_some() {
+            self.history.finish(&Edit::capture(self));
         }
     }
+    #[cfg(any(feature = "legacy", test))]
     pub fn undo(&mut self) {
-        if let Some(state) = self.history.step(Edit::capture(self), false) {
+        self.step_edit(false);
+    }
+    pub fn step_edit(&mut self, is_redo: bool) {
+        if let Some(state) = self.history.step(Edit::capture(self), is_redo) {
             state.apply(self);
         }
     }
-    pub fn history_buttons(&mut self, ui: &mut egui::Ui) {
-        let shortcut = !self.files.is_busy()
-            && !self.nav.is_looking
-            && !ui.ctx().egui_wants_keyboard_input()
-            && ui.input(|i| i.modifiers.command && !i.pointer.primary_down());
-        let redo = shortcut
-            && ui.input(|i| i.key_pressed(Key::Y) || i.key_pressed(Key::Z) && i.modifiers.shift);
-        let undo = shortcut && ui.input(|i| i.key_pressed(Key::Z) && !i.modifiers.shift);
-        ui.horizontal(|ui| {
-            let undo = ui
-                .add_enabled(!self.history.undo.is_empty(), egui::Button::new("Undo"))
-                .on_hover_text("Ctrl+Z")
-                .clicked()
-                || undo;
-            let redo = ui
-                .add_enabled(!self.history.redo.is_empty(), egui::Button::new("Redo"))
-                .on_hover_text("Ctrl+Shift+Z or Ctrl+Y")
-                .clicked()
-                || redo;
-            if (undo || redo)
-                && let Some(state) = self.history.step(Edit::capture(self), redo)
-            {
-                state.apply(self);
-                ui.ctx().request_repaint();
-            }
-        });
-    }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
