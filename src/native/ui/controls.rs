@@ -30,11 +30,12 @@ impl Field {
                     | Self::Pivot(_)
             )
     }
-    pub fn is_display_only(self) -> bool {
+    pub fn is_display_only(self, app: &App) -> bool {
         matches!(
             self,
             Self::Exposure | Self::Iso | Self::WhiteBalance | Self::Tint
-        )
+        ) || (matches!(self, Self::Focus | Self::Aperture)
+            && (app.nav.is_sharp_preview || app.s.camera.pupil_radius() == 0.))
     }
     fn is_light_output(self) -> bool {
         matches!(
@@ -436,7 +437,7 @@ impl Studio {
                     s.app.begin_edit();
                     s.drag = Some(Drag::Slider);
                     s.app.adjust(field, v.start());
-                    s.submit(!field.is_display_only());
+                    s.submit(!field.is_display_only(&s.app));
                     cx.notify();
                 }
                 SliderEvent::Release(_) => s.release(cx),
@@ -800,5 +801,18 @@ fn physical_camera_ratio_entry() {
         ("-3:-2", None),
     ] {
         assert_eq!(input.parse(text), value);
+    }
+}
+
+#[test]
+fn physical_camera_drag_uses_active_lens() {
+    let mut app = App::new().unwrap();
+    for sharp in [true, false] {
+        app.nav.is_sharp_preview = sharp;
+        for field in [Field::Focus, Field::Aperture] {
+            assert_eq!(field.is_display_only(&app), sharp);
+        }
+        assert!(Field::Exposure.is_display_only(&app));
+        assert!(!Field::Focal.is_display_only(&app));
     }
 }

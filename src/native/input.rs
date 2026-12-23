@@ -424,7 +424,7 @@ impl Studio {
             }
             Drag::Slider | Drag::Opening(_) => return,
         }
-        let moving = !matches!(drag,Drag::Scrub(scrub) if scrub.field.is_display_only());
+        let moving = !matches!(drag,Drag::Scrub(scrub) if scrub.field.is_display_only(a));
         self.submit(moving);
         cx.notify();
     }

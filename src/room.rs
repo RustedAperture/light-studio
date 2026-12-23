@@ -318,17 +318,20 @@ pub fn floor_tiles(outline: &[Vec2], mut visit: impl FnMut([Vec2; 4])) {
         }
     }
 }
+pub fn floor_corners(size: Vec2) -> [Vec2; 4] {
+    let half = size * 0.5;
+    [
+        -half,
+        Vec2::new(half.x, -half.y),
+        half,
+        Vec2::new(-half.x, half.y),
+    ]
+}
 impl Room {
     pub fn toggle_floor(&mut self, size: Vec2) {
         std::mem::swap(&mut self.outline, &mut self.saved_outline);
         if self.outline.is_empty() && self.saved_outline.is_empty() {
-            let half = size * 0.5;
-            self.outline = vec![
-                -half,
-                Vec2::new(half.x, -half.y),
-                half,
-                Vec2::new(-half.x, half.y),
-            ];
+            self.outline = floor_corners(size).to_vec();
         }
     }
 
