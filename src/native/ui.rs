@@ -357,7 +357,6 @@ impl Render for Studio {
         if self.desk.build.detail.is_some() {
             root = root.child(self.wall_detail(rect));
         } else if self.app.tab == Tab::Builder {
-            root = root.child(scene_panel::grid(&self.app.s, rect));
             if self.app.s.room.is_outside
                 && (self.desk.build.tool == room_tools::Tool::Wall
                     || self.desk.build.wall.is_some())
@@ -510,11 +509,7 @@ impl Render for Studio {
             status
         };
         let hint = if self.app.tab == Tab::Builder {
-            if self.desk.build.tool == room_tools::Tool::Object {
-                "Drag empty space to orbit"
-            } else {
-                "Alt-drag to orbit"
-            }
+            "Drag empty space to orbit"
         } else if self.app.nav.is_locked {
             "Camera locked"
         } else {
@@ -522,7 +517,7 @@ impl Render for Studio {
         };
         let footer = row()
             .absolute()
-            .left(px(56.))
+            .right(px(12.))
             .bottom(px(14.))
             .bg(rgba(0x212124ea))
             .px(px(12.))

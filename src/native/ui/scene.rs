@@ -691,39 +691,6 @@ impl Studio {
     }
 }
 
-pub fn grid(s: &Scene, rect: emath::Rect) -> impl IntoElement {
-    let camera = s.camera;
-    let spacing = s.room.grid;
-    let c = room::centroid(&s.room.outline);
-    let n = ((camera.height * rect.aspect_ratio().max(1.) / spacing).ceil() as i32).clamp(1, 160);
-    let middle = (c / spacing).round() * spacing;
-    gpui::canvas(
-        |_, _, _| (),
-        move |_, _, w, _| {
-            let mut path = gpui::PathBuilder::stroke(px(0.8));
-            for i in -n..=n {
-                for transpose in [false, true] {
-                    let point = |j: i32| {
-                        let (x, z) = if transpose { (j, i) } else { (i, j) };
-                        let p = middle + glam::vec2(x as f32, z as f32) * spacing;
-                        let (pos, _) = camera.project(rect, Vec3::new(p.x, 0., p.y))?;
-                        Some(gpui::point(px(pos.x), px(pos.y)))
-                    };
-                    if let (Some(a), Some(b)) = (point(-n), point(n)) {
-                        path.move_to(a);
-                        path.line_to(b);
-                    }
-                }
-            }
-            if let Ok(path) = path.build() {
-                w.paint_path(path, rgba(0x80808957));
-            }
-        },
-    )
-    .absolute()
-    .size_full()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

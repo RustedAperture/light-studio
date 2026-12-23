@@ -19,6 +19,7 @@ pub enum Drag {
         last: Pos2,
         pivot: Vec3,
         is_dragged: bool,
+        build_view: Option<Rect>,
     },
     Look {
         last: Pos2,
@@ -224,10 +225,22 @@ impl Studio {
                     cx.notify();
                     return;
                 }
-                let hit = a.pick_object(view, p);
+                let is_drawing = a.tab == Tab::Builder
+                    && matches!(
+                        self.desk.build.tool,
+                        ui::room_tools::Tool::Floor | ui::room_tools::Tool::Wall
+                    );
+                let hit = if is_drawing {
+                    None
+                } else {
+                    a.pick_object(view, p)
+                };
                 if let Some(item) = hit
                     && !e.modifiers.alt
                 {
+                    if a.tab == Tab::Builder {
+                        self.desk.build.tool = ui::room_tools::Tool::Object;
+                    }
                     if e.modifiers.control
                         || !a.selection.contains(&item)
                         || !matches!(a.tab, Tab::Scene | Tab::Builder | Tab::Materials)
@@ -245,6 +258,7 @@ impl Studio {
                         last: p,
                         pivot,
                         is_dragged: false,
+                        build_view: (a.tab == Tab::Builder && !e.modifiers.alt).then_some(view),
                     });
                 } else {
                     a.choose(None, false);
@@ -344,6 +358,7 @@ impl Studio {
                 last,
                 pivot,
                 is_dragged,
+                ..
             } => {
                 if !*is_dragged && p.distance(*last) < 2. {
                     return;
@@ -414,14 +429,17 @@ impl Studio {
                 self.submit(!self.keys.is_empty());
             }
         }
-        if matches!(
-            drag,
-            Some(Drag::Orbit {
-                is_dragged: false,
-                ..
-            })
-        ) {
+        if let Some(Drag::Orbit {
+            last,
+            is_dragged: false,
+            build_view,
+            ..
+        }) = drag
+        {
             self.app.choose(None, false);
+            if let Some(view) = build_view {
+                self.build_click(view, last, cx);
+            }
         }
         if matches!(
             drag,

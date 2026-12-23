@@ -1143,6 +1143,9 @@ impl Renderer {
         let glass = self.glass_shapes + usize::from(s.is_optical) + glass_figures;
         data[BAND_OFFSET + 1] = self.glass_shapes as f32;
         data[BAND_OFFSET + 2] = glass_figures as f32;
+        if s.is_builder_view {
+            data[BAND_OFFSET + 5] = s.room.grid;
+        }
         data[BAND_OFFSET + 3] = f32::from(self.is_adaptive);
         data[BAND_OFFSET + 4] = f32::from(
             self.reuse == Reuse::Enhanced

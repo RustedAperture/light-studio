@@ -121,7 +121,7 @@ pub struct PanelDrag {
     edge: [i8; 2],
 }
 fn rail() -> Rect {
-    Rect::from_min_size(pos2(12., 12.), vec2(34., 118.))
+    Rect::from_min_size(pos2(12., 12.), vec2(34., 174.))
 }
 impl Desk {
     pub fn panel_bounds(&self, key: Panel) -> Option<Rect> {
@@ -137,26 +137,34 @@ impl Desk {
         let Some(screen) = self.screen else { return };
         let delta = p - grab.origin;
         let mut rect = grab.bounds;
+        let others = self
+            .visible
+            .iter()
+            .filter(|&&k| k != grab.panel)
+            .filter_map(|k| self.panels[k].measured.get())
+            .chain([rail()]);
         if grab.edge == [0, 0] {
-            let others = self
-                .visible
-                .iter()
-                .filter(|&&k| k != grab.panel)
-                .filter_map(|k| self.panels[k].measured.get());
-            let pos =
-                crate::alignment::snapped(rect.translate(delta), screen, others.chain([rail()]));
+            let pos = crate::alignment::snapped(rect.translate(delta), screen, others);
             rect = Rect::from_min_size(pos, rect.size());
         } else {
             let minimum = vec2(grab.panel.min_width(), 85.);
             for (i, &edge) in grab.edge.iter().enumerate() {
                 match edge {
+                    -1 => rect.min[i] += delta[i],
+                    1 => rect.max[i] += delta[i],
+                    _ => {}
+                }
+            }
+            let shift = crate::alignment::snap_shift(rect, screen, others, grab.edge);
+            for (i, &edge) in grab.edge.iter().enumerate() {
+                match edge {
                     -1 => {
-                        rect.min[i] = (rect.min[i] + delta[i])
-                            .max(0.)
+                        rect.min[i] = (rect.min[i] + shift[i])
+                            .max(screen.min[i])
                             .min(rect.max[i] - minimum[i])
                     }
                     1 => {
-                        rect.max[i] = (rect.max[i] + delta[i])
+                        rect.max[i] = (rect.max[i] + shift[i])
                             .min(screen.max[i])
                             .max(rect.min[i] + minimum[i])
                     }
@@ -250,8 +258,10 @@ impl Studio {
         match self.app.tab {
             Tab::Lights => self.edit(cx, |a| a.lights.delete(&mut a.s.lighting)),
             Tab::Builder
-                if self.desk.build.tool != room_tools::Tool::Object
-                    || self.desk.build.wall.is_some() =>
+                if matches!(
+                    self.desk.build.tool,
+                    room_tools::Tool::Floor | room_tools::Tool::Wall
+                ) || self.desk.build.wall.is_some() =>
             {
                 self.delete_part(cx)
             }
@@ -517,37 +527,34 @@ impl Studio {
                     .on_click(cx.listener(move |s, _, _, cx| s.switch_tab(tab, cx))),
             );
         }
-        root = root.child(tabs).child(
-            panel()
-                .bottom(px(48.))
-                .left(px(12.))
-                .p(px(5.))
-                .child(
-                    icon_button(
-                        "folder-open",
-                        "Project, rendering and export",
-                        self.desk.is_project_open,
-                    )
+        root = root.child(
+            tabs.child(
+                icon_button(
+                    "folder-open",
+                    "Project, rendering and export",
+                    self.desk.is_project_open,
+                )
+                .size(px(26.))
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.desk.is_project_open = !s.desk.is_project_open;
+                    let state = s.desk.panels.entry(Project).or_default();
+                    state.is_closed = !s.desk.is_project_open;
+                    if state.is_closed {
+                        state.is_pinned = false;
+                    }
+                    s.desk.front = Some(Project);
+                    cx.notify();
+                })),
+            )
+            .child(
+                icon_button("rotate-ccw", "Reset layout", false)
+                    .size(px(26.))
                     .on_click(cx.listener(|s, _, _, cx| {
-                        s.desk.is_project_open = !s.desk.is_project_open;
-                        let state = s.desk.panels.entry(Project).or_default();
-                        state.is_closed = !s.desk.is_project_open;
-                        if state.is_closed {
-                            state.is_pinned = false;
-                        }
-                        s.desk.front = Some(Project);
+                        s.desk.panels.clear();
+                        s.desk.front = None;
                         cx.notify();
                     })),
-                )
-                .child(
-                    icon_button("rotate-ccw", "Reset layout", false).on_click(cx.listener(
-                        |s, _, _, cx| {
-                            s.desk.panels.clear();
-                            s.desk.front = None;
-                            cx.notify();
-                        },
-                    )),
-                ),
+            ),
         );
         self.desk.screen = Some(screen);
         let mut visible = if self.desk.build.detail.is_some() {

@@ -5,6 +5,7 @@ use gpui::MouseButton;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
+    Idle,
     Floor,
     Wall,
     #[default]
@@ -126,6 +127,31 @@ fn hit_wall(scene: &Scene, view: Rect, p: Pos2) -> Option<(usize, f32)> {
     }
     best
 }
+fn on_floor(points: &[Vec2], p: Vec2) -> bool {
+    if points.is_empty() {
+        return true;
+    }
+    let mut is_inside = false;
+    for (&a, &b) in points.iter().zip(points.iter().cycle().skip(1)) {
+        let edge = b - a;
+        let q = a + edge * ((p - a).dot(edge) / edge.length_squared()).clamp(0., 1.);
+        if p.distance_squared(q) < 1e-8 {
+            return true;
+        }
+        if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) * edge.x / edge.y {
+            is_inside = !is_inside;
+        }
+    }
+    is_inside
+}
+impl Building {
+    pub fn idle() -> Self {
+        Self {
+            tool: Tool::Idle,
+            ..Default::default()
+        }
+    }
+}
 impl Studio {
     pub fn building_cursor(
         &mut self,
@@ -133,7 +159,8 @@ impl Studio {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.app.tab != Tab::Builder || self.desk.build.tool == Tool::Object {
+        if self.app.tab != Tab::Builder || matches!(self.desk.build.tool, Tool::Object | Tool::Idle)
+        {
             return;
         }
         let p = world(&self.app.s, input::rect(w), input::position(e.position));
@@ -203,7 +230,7 @@ impl Studio {
         b.paint = None;
         b.placement = None;
         b.object_menu = None;
-        if b.tool == Tool::Object {
+        if matches!(b.tool, Tool::Object | Tool::Idle) {
             b.wall = None;
         }
         if b.tool == Tool::Floor {
@@ -214,38 +241,31 @@ impl Studio {
                 .unwrap_or(points)
                 .iter()
                 .position(|q| project(*q).distance(p) < 10.);
-            b.corner = hit;
             if e.button == MouseButton::Right && hit.is_some() {
+                b.corner = hit;
                 self.delete_part(cx);
                 return true;
             }
-            if e.button == MouseButton::Left {
-                if let Some(points) = &mut b.draft {
-                    if points.len() >= 3 && (hit == Some(0) || points[0] == at) {
-                        self.close_outline(cx);
-                    } else if hit.is_none()
-                        && !points.contains(&at)
-                        && points.len() < room::MAX_CORNERS
-                    {
-                        points.push(at);
-                    }
-                } else if let Some(i) = hit {
+            if e.button == MouseButton::Left && b.draft.is_none() {
+                if let Some(i) = hit {
+                    b.corner = hit;
                     self.drag = Some(Drag::Build(Handle::Corner(i)));
-                } else if points.len() < room::MAX_CORNERS
+                    return true;
+                }
+                if points.len() < room::MAX_CORNERS
                     && let Some(i) = (0..points.len()).find(|&i| {
                         project((points[i] + points[(i + 1) % points.len()]) * 0.5).distance(p)
                             < 11.
                     })
                 {
                     self.drag = Some(Drag::Build(Handle::Insert(i + 1)));
+                    return true;
                 }
-                cx.notify();
-                return true;
             }
         }
         if e.button == MouseButton::Right {
             let wall = hit_wall(scene, view, p);
-            if b.tool == Tool::Object
+            if matches!(b.tool, Tool::Object | Tool::Idle)
                 && let Some(item) =
                     self.app
                         .pick_object_before(view, p, wall.map_or(f32::INFINITY, |(_, t)| t))
@@ -258,7 +278,7 @@ impl Studio {
                 let scene = &self.app.s;
                 let side = scene.room.walls[i].visible_side(-scene.camera.forward().xz());
                 b.paint = Some(Paint::Wall(i, side));
-            } else if b.tool == Tool::Object {
+            } else if matches!(b.tool, Tool::Object | Tool::Idle) {
                 b.placement = Some(at);
             } else {
                 b.paint = Some(Paint::Floor);
@@ -287,6 +307,28 @@ impl Studio {
                 return true;
             }
         }
+        false
+    }
+    pub fn build_click(&mut self, view: Rect, p: Pos2, cx: &mut Context<Self>) {
+        let scene = &self.app.s;
+        let at = world(scene, view, p);
+        let b = &mut self.desk.build;
+        if let Some(points) = &mut b.draft {
+            let hit = points
+                .iter()
+                .position(|q| project(scene.camera, view, *q, 0.).distance(p) < 10.);
+            if points.len() >= 3 && (hit == Some(0) || points[0] == at) {
+                self.close_outline(cx);
+            } else if hit.is_none() && !points.contains(&at) && points.len() < room::MAX_CORNERS {
+                points.push(at);
+            }
+
+            return;
+        }
+        if b.tool != Tool::Wall {
+            *b = Building::idle();
+            return;
+        }
         if let Some(start) = b.start {
             if at.distance(start) > 0.01 && scene.room.walls.len() < 128 {
                 b.start = None;
@@ -302,12 +344,12 @@ impl Studio {
             }
         } else if let Some((i, _)) = hit_wall(scene, view, p) {
             b.wall = Some(i);
-        } else {
+        } else if b.wall.is_none() && on_floor(&scene.room.outline, at) {
             b.wall = None;
             b.start = Some(at);
+        } else {
+            *b = Building::idle();
         }
-        cx.notify();
-        true
     }
     pub fn build_bar(&self, mut root: Div, view: Rect, cx: &mut Context<Self>) -> Div {
         let b = &self.desk.build;
@@ -594,6 +636,21 @@ mod tests {
         }
     }
     #[test]
+    fn new_floor_corners_and_wall_starts_share_the_build_grid() {
+        let scene = Scene::new_studio();
+        let view = Rect::from_min_size(Pos2::ZERO, vec2(960., 540.));
+        let scene = Scene {
+            camera: scene_panel::builder_camera(&scene),
+            ..scene
+        };
+        for &corner in &scene.room.outline {
+            let hit = world(&scene, view, project(scene.camera, view, corner, 0.));
+            assert!(corner.distance(hit) < 1e-5);
+            assert!(on_floor(&scene.room.outline, hit));
+            assert!(!on_floor(&scene.room.outline, hit * 1.5));
+        }
+    }
+    #[test]
     fn floor_drag_snaps_in_world_space_and_keeps_the_ceiling_in_the_project() {
         let mut app = App::new().unwrap();
         app.tab = Tab::Builder;
@@ -618,11 +675,13 @@ mod tests {
         app.finish_edit();
         assert_eq!(app.s.room.outline[1], Vec2::new(0., -2.5));
         assert_eq!(app.s.room.outline.len(), 5);
-        assert!(!app.frame([640, 360], false, 1).scene.room.has_ceiling);
+        let preview = app.frame([640, 360], false, 1).scene;
+        assert!(preview.is_builder_view && !preview.room.has_ceiling);
         assert!(Project::capture(&app).scene.room.has_ceiling);
         app.undo();
         assert_eq!(app.s.room.outline.len(), 4);
         app.tab = Tab::Scene;
-        assert!(app.frame([640, 360], false, 2).scene.room.has_ceiling);
+        let scene = app.frame([640, 360], false, 2).scene;
+        assert!(!scene.is_builder_view && scene.room.has_ceiling);
     }
 }

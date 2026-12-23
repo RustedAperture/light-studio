@@ -17,7 +17,7 @@ struct Settings {
     floor_surface:vec4f, finishes:vec4f,
     lamps:array<Lamp,8>, figures:array<Figure,8>,
     figure_layers:array<Layers,8>, floor_layer:Layers, floor_half:vec2f, photon_radius:f32, connection_id:f32, sensor:vec2f,
-    corners:f32, ceiling:f32, outline:array<vec4f,128>, camera_row:u32, solid_count:f32, glass_figures:f32, adaptive:f32, reconnect:f32,
+    corners:f32, ceiling:f32, outline:array<vec4f,128>, camera_row:u32, solid_count:f32, glass_figures:f32, adaptive:f32, reconnect:f32, builder_grid:f32,
 }
 @group(0) @binding(0) var<uniform> cfg: Settings;
 @group(0) @binding(1) var output: texture_storage_2d<rgba8unorm,write>;
@@ -821,6 +821,20 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
             if emitter.w<h.t{
                 if !is_photon_path {light+=weight*absorption(media.current.rgb,emitter.w)*emitter.rgb;}
                 break;
+            }
+        }
+        if i==0u && cfg.builder_grid>0. && ray.y<0. {
+            let t=-origin.y/ray.y;
+            if t>=0. && t<=h.t+0.00001 {
+                let point=(origin+t*ray).xz;
+                let distance=abs(point-round(point/cfg.builder_grid)*cfg.builder_grid);
+                // Project one pixel onto each floor axis at the current camera pitch.
+                let span=length(cfg.up)/f32(textureDimensions(output).y);
+                let footprint=span*sqrt(vec2f(1.)+ray.xz*ray.xz/(ray.y*ray.y));
+                let pixels=distance/footprint;
+                let alpha=.34*clamp(1.-min(pixels.x,pixels.y),0.,1.);
+                light+=weight*alpha*vec3f(.105,.115,.14);
+                weight*=1.-alpha;
             }
         }
         if h.t>=1000.{

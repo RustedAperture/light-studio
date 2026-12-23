@@ -97,6 +97,8 @@ impl Mannequin {
 }
 #[derive(PartialEq, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Scene {
+    #[serde(skip)]
+    pub is_builder_view: bool,
     #[serde(default)]
     pub room: crate::room::Room,
     #[serde(default)]
@@ -137,6 +139,7 @@ fn static_materials() -> [Material; 2] {
 impl Default for Scene {
     fn default() -> Self {
         Self {
+            is_builder_view: false,
             room: Default::default(),
             floor: Material::FLOOR,
             is_floor_finite: false,
@@ -167,7 +170,10 @@ impl Scene {
         scene
     }
     pub fn new_studio() -> Self {
-        let mut scene = Self::default();
+        let mut scene = Self {
+            floor_size: glam::Vec2::splat(4. / METRES_PER_UNIT),
+            ..Default::default()
+        };
         scene.room.toggle_floor(scene.floor_size);
         scene
     }

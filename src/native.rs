@@ -176,6 +176,7 @@ impl App {
         self.follow_targets();
         let mut scene = self.s.visible_scene();
         if self.tab == Tab::Builder {
+            scene.is_builder_view = true;
             scene.room.has_ceiling = false;
             scene.lighting.is_backdrop_hidden = true;
         }

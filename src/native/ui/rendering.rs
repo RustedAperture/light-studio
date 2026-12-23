@@ -96,6 +96,7 @@ impl Studio {
         self.export_samples = Some(0);
         self.notice = Some(Notice::Dismiss);
         let mut frame = self.app.frame(self.size, false, self.revision);
+        frame.scene.is_builder_view = false;
         frame.export = Some((self.export_size, tx));
         self.worker.submit(frame, None);
         cx.spawn(async move |this, cx| {
