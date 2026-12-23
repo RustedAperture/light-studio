@@ -88,7 +88,7 @@ fn marker(p: Pos2, active: bool) -> Div {
         .top(px(p.y - 6.))
         .size(px(12.))
         .rounded_full()
-        .bg(rgb(if active { 0xffffff } else { GOLD }))
+        .bg(rgb(if active { 0xffffff } else { accent() }))
         .border_1()
         .border_color(rgb(0x212124))
 }
@@ -103,7 +103,7 @@ fn label(p: Pos2, text: String) -> Div {
         .rounded(px(4.))
         .text_size(px(12.))
         .bg(rgba(0x212124ec))
-        .text_color(rgb(GOLD))
+        .text_color(rgb(accent()))
         .child(text)
 }
 fn hit_wall(scene: &Scene, view: Rect, p: Pos2) -> Option<(usize, f32)> {
@@ -145,6 +145,9 @@ fn on_floor(points: &[Vec2], p: Vec2) -> bool {
     is_inside
 }
 impl Building {
+    pub fn is_idle(&self) -> bool {
+        self.tool == Tool::Idle && self.wall.is_none() && self.detail.is_none()
+    }
     pub fn idle() -> Self {
         Self {
             tool: Tool::Idle,
@@ -230,9 +233,6 @@ impl Studio {
         b.paint = None;
         b.placement = None;
         b.object_menu = None;
-        if matches!(b.tool, Tool::Object | Tool::Idle) {
-            b.wall = None;
-        }
         if b.tool == Tool::Floor {
             let points = &scene.room.outline;
             let hit = b
@@ -278,10 +278,15 @@ impl Studio {
                 let scene = &self.app.s;
                 let side = scene.room.walls[i].visible_side(-scene.camera.forward().xz());
                 b.paint = Some(Paint::Wall(i, side));
-            } else if matches!(b.tool, Tool::Object | Tool::Idle) {
-                b.placement = Some(at);
             } else {
-                b.paint = Some(Paint::Floor);
+                let scene = &self.app.s;
+                let (o, d) = scene.camera.ray(view, p);
+                if on_floor(&scene.room.outline, (o - d * (o.y / d.y)).xz()) {
+                    b.paint = Some(Paint::Floor);
+                }
+                if matches!(b.tool, Tool::Object | Tool::Idle) {
+                    b.placement = Some(at);
+                }
             }
             cx.notify();
             return true;
@@ -401,7 +406,7 @@ impl Studio {
                     let next = pts[(i + 1) % pts.len()];
                     let mid = p.lerp(at(next), 0.5);
                     root = root
-                        .child(line(p, at(next), 0xffc374ff, false))
+                        .child(line(p, at(next), accent() << 8 | 0xff, false))
                         .child(label(
                             mid - vec2(0., 18.),
                             format!("{:.2} m", q.distance(next) * M),
@@ -418,7 +423,7 @@ impl Studio {
                     && let Some(&last) = pts.last()
                 {
                     root = root
-                        .child(line(at(last), node, 0xffc374ff, true))
+                        .child(line(at(last), node, accent() << 8 | 0xff, true))
                         .child(label(
                             at(last).lerp(node, 0.5) - vec2(0., 16.),
                             format!("{:.2} m", last.distance(cursor) * M),
@@ -440,7 +445,7 @@ impl Studio {
             {
                 let (a, z) = (at(wall.start), at(wall.end));
                 root = root
-                    .child(line(a, z, 0xffc374ff, false))
+                    .child(line(a, z, accent() << 8 | 0xff, false))
                     .child(marker(a, false))
                     .child(marker(z, false))
                     .child(marker(a.lerp(z, 0.5), true));
@@ -449,7 +454,7 @@ impl Studio {
                 root = root.child(marker(at(p), true));
                 if let Some(q) = b.start {
                     root = root
-                        .child(line(at(q), at(p), 0xffc374ff, true))
+                        .child(line(at(q), at(p), accent() << 8 | 0xff, true))
                         .child(label(
                             at(q).lerp(at(p), 0.5),
                             format!("{:.2} m", q.distance(p) * M),

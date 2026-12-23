@@ -40,6 +40,65 @@ pub fn build(tris: &mut [Triangle], offset: usize, out: &mut Vec<Record>) {
     out[start][3] = (offset + out.len()) as f32;
 }
 
+pub fn hit_static(
+    rest: &[Record],
+    offset: usize,
+    angles: Vec3,
+    origin: Vec3,
+    dir: Vec3,
+) -> Option<f32> {
+    let inverse = super::static_transform(rest, offset, angles).inverse();
+    let origin = inverse.transform_point3(origin);
+    let dir = inverse.transform_vector3(dir);
+    let mut best = f32::INFINITY;
+    let mut i = 0;
+    let point = |i: usize| Vec3::from_slice(&rest[i]);
+    while i < rest.len() {
+        let lo = point(i) - origin;
+        let hi = point(i + 1) - origin;
+        let mut near = 0_f32;
+        let mut far = best;
+        for axis in 0..3 {
+            if dir[axis].abs() < 1e-8 {
+                if lo[axis] > 0. || hi[axis] < 0. {
+                    far = -1.;
+                }
+            } else {
+                let a = lo[axis] / dir[axis];
+                let b = hi[axis] / dir[axis];
+                near = near.max(a.min(b));
+                far = far.min(a.max(b));
+            }
+        }
+        if far < near {
+            i = rest[i][3] as usize - offset;
+            continue;
+        }
+        let count = rest[i + 1][3] as usize;
+        i += 2;
+        for _ in 0..count {
+            let a = point(i);
+            let u = point(i + 2) - a;
+            let v = point(i + 4) - a;
+            i += 6;
+            let h = dir.cross(v);
+            let det = u.dot(h);
+            if det.abs() < 1e-10 {
+                continue;
+            }
+            let delta = origin - a;
+            let x = delta.dot(h) / det;
+            let q = delta.cross(u);
+            let y = dir.dot(q) / det;
+            let t = v.dot(q) / det;
+            if x >= 0. && y >= 0. && x + y <= 1. && t > 0. {
+                best = best.min(t);
+            }
+        }
+    }
+    best.is_finite().then_some(best)
+}
+
 pub fn load(reader: &mut impl BufRead, offset: usize) -> Result<Vec<Record>, String> {
     let (models, _) =
         tobj::load_obj_buf(reader, &tobj::GPU_LOAD_OPTIONS, |_| Ok(Default::default()))
@@ -119,6 +178,24 @@ fn obj_axis_scale_and_escape_indices() {
         assert_eq!(r[right][3], r[0][3]);
         assert_eq!(r[3][3] + r[right + 1][3], 5.);
     }
+}
+#[test]
+fn rigid_rotation_refits_bounds_normals_and_keeps_each_instance_grounded() {
+    let mesh = format!("v -1 0 0\nv 1 0 0\nv 0 3 0\n{}", "f 1 2 3\n".repeat(5));
+    let rest = load(&mut mesh.as_bytes(), 100).unwrap();
+    let side = super::rotate_static(&rest, 100, Vec3::Y * 90.);
+    let flat = super::rotate_static(&rest, 100, Vec3::X * 90.);
+    assert_eq!(side[0][3], rest[0][3]);
+    assert!(side[1][0].abs() < 1e-5 && side[1][2] > 0.6);
+    assert!(side[7][0] > 0.99);
+    assert_eq!(flat[0][1], 0.);
+    assert!(flat[1][1] < 1e-5 && flat[1][2] > 1.);
+    assert_eq!(rest[1][1], 2.12);
+    let pick = |angles, x, y| hit_static(&rest, 100, angles, Vec3::new(x, y, 3.), Vec3::NEG_Z);
+    let tilt = Vec3::Z * 90.;
+    assert!(pick(Vec3::ZERO, 0., 1.8).is_some());
+    assert!(pick(tilt, 0., 1.8).is_none());
+    assert!(pick(tilt, -0.9, 0.7).is_some());
 }
 #[test]
 fn obj_invalid_geometry() {

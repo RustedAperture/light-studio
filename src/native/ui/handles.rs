@@ -5,8 +5,8 @@ use emath::{Pos2, Rect};
 pub const AXES: [(&str, u32); 3] = [("X", 0xff6e67), ("Y", 0x6be196), ("Z", 0x5fafff)];
 
 pub struct Handles {
-    joints: Vec<(usize, Pos2)>,
-    rings: Vec<(Ring, Vec<Pos2>)>,
+    pub(super) joints: Vec<(usize, Pos2)>,
+    pub(super) rings: Vec<(Ring, Vec<Pos2>)>,
 }
 
 fn crosshair(p: Pos2) -> Div {
@@ -23,7 +23,7 @@ fn crosshair(p: Pos2) -> Div {
                 .size(px(20.))
                 .rounded_full()
                 .border_1()
-                .border_color(rgb(GOLD))
+                .border_color(rgb(accent()))
                 .bg(rgba(0x19191c99)),
         );
     for (width, height) in [(30., 1.5), (1.5, 30.)] {
@@ -34,10 +34,92 @@ fn crosshair(p: Pos2) -> Div {
                 .top(px((30. - height) * 0.5))
                 .w(px(width))
                 .h(px(height))
-                .bg(rgb(GOLD)),
+                .bg(rgb(accent())),
         );
     }
     mark
+}
+
+fn source_guide(
+    rim: Vec<Pos2>,
+    apex: Option<Pos2>,
+    tint: u32,
+    translucent: bool,
+    hole: Option<Vec<Pos2>>,
+) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |_, _, w, _| {
+            let point = |p: Pos2| gpui::point(px(p.x), px(p.y));
+            let mut fill = gpui::PathBuilder::fill();
+            let mut edge = gpui::PathBuilder::stroke(px(1.35));
+            let mut line = |a: Pos2, b: Pos2| {
+                let n = if translucent {
+                    (a.distance(b) / 6.).ceil().clamp(1., 512.) as usize
+                } else {
+                    1
+                };
+                for i in 0..n {
+                    edge.move_to(point(a.lerp(b, i as f32 / n as f32)));
+                    edge.line_to(point(a.lerp(
+                        b,
+                        (i as f32 + if translucent { 0.38 } else { 1. }) / n as f32,
+                    )));
+                }
+            };
+            let cross = |a: Pos2, b: Pos2, c: Pos2| {
+                let u = b - a;
+                let v = c - a;
+                u.x * v.y - u.y * v.x
+            };
+            let winding = cross(rim[0], rim[1], rim[2]);
+            let mut silhouette = vec![];
+            for i in 0..rim.len() {
+                let a = rim[i];
+                let b = rim[(i + 1) % rim.len()];
+                line(a, b);
+                if let Some(p) = apex {
+                    // The projected cone touches the rim where its edges change facing.
+                    let prev = rim[(i + rim.len() - 1) % rim.len()];
+                    let front = cross(a, b, p) * winding >= 0.;
+                    if front != (cross(prev, a, p) * winding >= 0.) {
+                        line(p, a);
+                        if front {
+                            silhouette.push(p);
+                        }
+                    }
+                    if !front {
+                        continue;
+                    }
+                }
+                silhouette.push(a);
+            }
+            if translucent && silhouette.len() >= 3 {
+                fill.move_to(point(silhouette[0]));
+                for p in &silhouette[1..] {
+                    fill.line_to(point(*p));
+                }
+                fill.close();
+                if let Some(inner) = hole {
+                    fill.move_to(point(inner[0]));
+                    for i in (1..inner.len()).rev() {
+                        fill.line_to(point(inner[i]));
+                        line(inner[i], inner[(i + 1) % inner.len()]);
+                    }
+                    line(inner[0], inner[1]);
+                    fill.close();
+                }
+                if let Ok(path) = fill.build() {
+                    w.paint_path(path, rgba((tint << 8) | 0x24));
+                }
+            }
+            if let Ok(path) = edge.build() {
+                w.paint_path(path, rgba((tint << 8) | 0xd0));
+            }
+        },
+    )
+    .absolute()
+    .size_full()
 }
 
 impl App {
@@ -69,35 +151,58 @@ impl App {
         {
             root = root.child(crosshair(p));
         }
+        for (i, lamp) in self.s.lighting.lamps.iter().enumerate() {
+            let is_selected = self.tab == Tab::Lights && self.lights.selected == Inspect::Lamp(i);
+            let is_visible = lamp.source.is_enabled && lamp.is_source_visible;
+            if !is_selected && !is_visible {
+                continue;
+            }
+            let tint = if is_selected { accent() } else { 0xffedce };
+            let eye = if camera.is_ortho {
+                -camera.forward()
+            } else {
+                camera.position - lamp.position
+            };
+            let is_back = eye.dot(lamp.target - lamp.position) < 0.;
+            if let Emitter::Spot { spread, .. } = lamp.emitter {
+                if is_visible && let Some(apex) = camera.project(view, lamp.position) {
+                    let (u, v) = lamp.panel_axes();
+                    let radius =
+                        lamp.position.distance(lamp.target) * (spread * 0.5).to_radians().tan();
+                    let rim = (0..64)
+                        .map(|j| {
+                            let (s, c) = (std::f32::consts::TAU * j as f32 / 64.).sin_cos();
+                            camera
+                                .project(view, lamp.target + radius * (u * c + v * s))
+                                .map(|v| v.0)
+                        })
+                        .collect::<Option<Vec<_>>>();
+                    if let Some(rim) = rim {
+                        root = root.child(source_guide(rim, Some(apex.0), tint, true, None));
+                    }
+                }
+            } else if is_selected || (is_visible && is_back) {
+                let mut outlines = lamp.panel_outlines(camera, view).into_iter();
+                if is_visible && is_back {
+                    if let Some(outer) = outlines.next() {
+                        root = root.child(source_guide(outer, None, tint, true, outlines.next()));
+                    }
+                } else {
+                    for points in outlines {
+                        root = root.child(source_guide(points, None, tint, false, None));
+                    }
+                }
+            }
+        }
         if self.tab == Tab::Lights
             && let Inspect::Lamp(index) = self.lights.selected
         {
             let lamp = &self.s.lighting.lamps[index];
             let colour = if lamp.source.is_enabled {
-                0xffc374cc
+                accent() << 8 | 0xcc
             } else {
                 0xaaaaaacc
             };
-            for points in lamp.panel_outlines(camera, view) {
-                root = root.child(
-                    gpui::canvas(
-                        |_, _, _| (),
-                        move |_, _, w, _| {
-                            let mut path = gpui::PathBuilder::stroke(px(1.5));
-                            path.move_to(gpui::point(px(points[0].x), px(points[0].y)));
-                            for p in points.iter().skip(1) {
-                                path.line_to(gpui::point(px(p.x), px(p.y)));
-                            }
-                            path.close();
-                            if let Ok(line) = path.build() {
-                                w.paint_path(line, rgba(colour));
-                            }
-                        },
-                    )
-                    .absolute()
-                    .size_full(),
-                );
-            }
             if self.lights.is_aiming
                 && !lamp.is_manual
                 && !matches!(lamp.emitter, Emitter::Point)
@@ -115,7 +220,7 @@ impl App {
             let colour = if !lamp.source.is_enabled {
                 0xaaaaaa
             } else if self.tab == Tab::Lights && self.lights.selected == Inspect::Lamp(i) {
-                GOLD
+                accent()
             } else {
                 0xffffff
             };
@@ -139,27 +244,18 @@ impl App {
     }
 }
 impl App {
-    pub fn builder_handles(&self, view: Rect, scale: f32) -> Handles {
-        let pivot = self.orbit_selection();
-        let rings = [glam::Vec3::X, glam::Vec3::Y, glam::Vec3::Z]
-            .into_iter()
-            .map(|normal| {
-                let ring = Ring {
-                    pivot,
-                    normal,
-                    radius: 44. / scale,
-                };
-                (ring, ring.project(self.s.camera, view))
-            })
-            .collect();
-        Handles {
-            rings,
-            joints: vec![],
-        }
-    }
-
     pub fn rotate_selected(&mut self, initial: glam::Vec3, normal: glam::Vec3, delta: f32) -> f32 {
-        let degrees = self.s.room.snap_angle(delta);
+        let degrees = if self.tab == Tab::Builder {
+            self.s.room.snap_angle(delta)
+        } else {
+            delta
+        };
+        if self.tab == Tab::Lights {
+            if let Inspect::Lamp(i) = self.lights.selected {
+                self.s.lighting.lamps[i].rotate(room::rotate_object(initial, normal, degrees));
+            }
+            return degrees;
+        }
         let rotation = room::rotate_object(initial, normal, degrees);
         match self.selection.last().copied() {
             Some(Item::Shape(i)) => {
@@ -213,7 +309,7 @@ impl Studio {
                 };
                 let [lo, hi] = f.pose().editable_range(r.selected, axis);
                 let points = if lo < hi {
-                    ring.project(camera, view)
+                    gizmo::arc(ring, camera, view)
                 } else {
                     Vec::new()
                 };
@@ -248,7 +344,7 @@ impl Handles {
                 values[*axis] = 255;
                 values
             }
-            Some(Drag::Move(_, _, Some(_), _)) => [65; 3],
+            Some(Drag::Move(..) | Drag::Scale(..)) => [65; 3],
             _ => [255; 3],
         };
         let mut layer = div().absolute().size_full().child(
@@ -282,11 +378,11 @@ impl Handles {
                     .top(px(p.y - 5.))
                     .size(px(10.))
                     .rounded_full()
-                    .bg(rgb(if i == selected { GOLD } else { 0xffffff }))
+                    .bg(rgb(if i == selected { accent() } else { 0xffffff }))
                     .border_1()
                     .border_color(rgb(0x171719))
                     .cursor_pointer()
-                    .hover(|d| d.bg(rgb(GOLD)))
+                    .hover(|d| d.bg(rgb(accent())))
                     .tooltip(move |w, cx| {
                         gpui::component::tooltip::Tooltip::new(rig::NAMES[i]).build(w, cx)
                     }),

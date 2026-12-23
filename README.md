@@ -2,7 +2,7 @@
 
 A desktop lighting reference for 2D artists. Pose a mannequin and study how the lighting changes as you move a spotlight.
 
-- [ ] Choose **Build room** in Scene to reshape the starting square floor.
+- [ ] Choose **Builder** to reshape the starting square floor.
 - [ ] Add objects, move them by dragging and use the colour swatch to study reflected light.
 - [ ] Open **Lighting** to aim a light, soften its shadows or add a stencil.
 - [ ] Open **Materials** to edit colour, roughness, reflective finishes and glass.
@@ -20,12 +20,12 @@ cargo run --locked --release
 - Try `-- --workspace pose --model bodykun --seated` for a new scene. An existing project supplies its own model, pose and lighting.
 - Use `--compute` to start in compute mode or `--ray-query` to require hardware ray queries. The renderer prefers a GPU over software Vulkan.
 - Drag empty space to orbit. Hold Alt to orbit over an object. Right-drag to look, use WASD to fly and scroll to zoom.
-- Click a figure or shape to select it. Ctrl-click extends the selection. Drag the selection or an axis handle to move it.
+- Click a figure or shape to select it. Ctrl-click extends the selection. Drag an arrow to move, a coloured arc to rotate or a square to scale. Drag the grip to reposition the tool bar. Its reset icon offers **Move**, **Rotation** and **Scale** independently.
 - Drag a window by its title bar or resize it from an edge. Both gestures snap to nearby windows. Pin it to keep it in place across workspaces. Click the active workspace icon to reopen closed windows.
-- Drag a numbered light in the viewport to move it. In **Lighting**, double-click a local light to rename it. Use **Detach** for independent rotation. In **Emission**, the last colour or Kelvin edit wins. Drag a number to adjust it or click to type.
+- Select a numbered light and drag its arrows to move it. In **Lighting**, double-click a local light to rename it. Use **Detach** for independent rotation. In **Emission**, the last colour or Kelvin edit wins. Drag a number to adjust it or click to type.
 - In **Scene**, switch a rigged figure to **Pose**, select a joint dot and drag a coloured ring or adjust the matching axis. Locked axes become available when you switch off **Joint limits**. Use **Move** for position, ground collision and floor placement. Select a 2D plane to import an image.
 - Beside **Pose**, use **+** to save the current pose or the pencil to update one. Press Enter to save or Escape to cancel. The pose library is shared across projects and compatible figures. Deleting a pose leaves the figure as it is.
-- Choose **Build room** to edit the floor outline, walls and objects. Drag empty space to orbit in any tool. Click empty space to clear the tool and selection. In **Object** mode, right-click empty grid space to place an item or right-click an item to resize it. Drag a coloured ring to rotate the selection. The angle follows the current snap increment. Right-click a wall and choose **Windows** or **Doors**. Drag a corner to resize an opening. **Done** returns to Builder and **Return to scene** restores the camera.
+- Choose **Builder** to edit the floor outline, walls and objects. Click empty space to clear the tool and selection, then drag empty space to orbit. Right-click the floor for **Floor colour**. In **Object** mode, right-click empty grid space to place an item or right-click an item to resize it. Drag a coloured ring to rotate the selection. The angle follows the current snap increment. Right-click a wall and choose **Add windows** or **Add doors**. Drag a corner to resize an opening. **Done** returns to Builder and **Scene** restores the camera.
 - In **Materials**, pick the floor, a figure, a shape or a window pane. Start with a preset or edit the individual layers. The colour picker also works with lights, gels and wall paint.
 - In **Camera**, choose **Point** and drag the crosshair to set the pivot. Lock the camera to keep the framing while adjusting exposure and tone mapping.
 - In **Saved views**, enter a unique name and press Enter or click **Save**. Click a name to recall its framing. The circular arrows update a view. Save the project to keep your views.
@@ -46,9 +46,9 @@ cargo run --locked --release --no-default-features --features legacy --bin light
 
 ## Floating workspaces
 
-- Use the upper-left icons to switch between **Environment**, **Lighting**, **Materials** and **Camera**.
+- Use the upper-left icons to switch between **Builder**, **Scene**, **Lighting**, **Materials** and **Camera**.
 - Select on the left and adjust on the right. Drag a title bar to move a window. Nearby windows align within 12 px with an 8 px gap. Pin a window to lock it in place across workspaces.
-- Click the active workspace icon to reopen closed windows. Use **↺** to reset their positions.
+- Click the active workspace icon to reopen closed windows. Use **Project → Appearance → Reset window layout** to restore their positions and sizes.
 - Open **Project** for project actions, rendering settings and PNG export. Undo and Redo sit above the viewport.
 
 ## Save and reopen projects
@@ -63,11 +63,11 @@ BodyChan and BodyKun travel with the project, including both meshes and their cr
 
 ## Build a room
 
-- Open **Scene → Build room**. Left-drag empty space in Object mode to orbit around the floor’s area centroid. **Return to scene** restores the camera.
+- Open **Builder**. Clear the selection and tool, then left-drag empty space to orbit around the floor’s area centroid. **Scene** restores the camera.
 - Choose **Floor → New outline** and click each corner. The moving node follows Snap. Edge labels show metres and a dotted guide previews closure. Close it on the first corner. Drag a corner or an edge midpoint to reshape it. Right-click a corner to remove it.
 - Drag each **Wall** separately. Right-click the wall to edit it, add windows or doors, or remove it. Use **Wall colour** for the side facing the camera. Orbit to edit the other side. In Wall detail, drag across the wall to cut an opening, then drag its corners to resize it.
 - **Outdoor** hides walls and the ceiling. Switching back to Indoor restores them.
-- In **Object**, right-click the grid to add an item. Drag arrows to move, rings to rotate and right-click a selection for size controls.
+- In **Object**, right-click the grid to add an item. Drag arrows to move, arcs to rotate and squares to scale. Right-click a selection for size controls.
 - **Snap** shares grid spacing across floor, wall and placement tools. Choose a separate rotation increment in the same menu.
 
 ## Environment objects
@@ -75,10 +75,10 @@ BodyChan and BodyKun travel with the project, including both meshes and their cr
 - Older files with two object lists can switch between them in **Project**. Both lists are saved together.
 - Use **Objects → +** to add a Box, Sphere, Cylinder, 2D plane, BodyChan or BodyKun.
 - Click a shape or use the object list. Drag its surface to move across the view. Drag the red X, green Y or blue Z arrowhead for one axis. The blue arrow controls world depth.
-- Drag or type the position and size values. The coloured axis labels show which dimensions change together. A sphere shares one diameter across X, Y and Z. A cylinder shares X and Z, with Y for height. Resizing keeps the base at its current height. **Floor** places the object on the ground. Check **Ignore ground collision** to lower a shape through the floor. This is also available under **Move**. The floor stays visible.
+- Drag or type the position and size values. The coloured axis labels show which dimensions change together. A sphere shares one diameter across X, Y and Z. A cylinder shares X and Z, with Y for height. Resizing keeps the base at its current height. Check **Ignore ground collision** to lower a shape through the floor. This is also available under **Move**. The floor stays visible.
 - Use the swatch to edit colour or tint. Click empty space to hide the arrows.
 - **Undo** (Ctrl+Z) and **Redo** (Ctrl+Shift+Z or Ctrl+Y) cover objects, figures, poses, materials, lights, masks, bounce settings and saved view edits. Each drag takes one step. History keeps the last 100 edits. Flying and recalling views stay out of history.
-- Turn on **Ground plane** in **Build room** to hide the boundary. Turn it off to restore the previous outline. Right-click the floor in Floor mode to change its colour.
+- Turn on **Ground plane** in **Builder** to hide the boundary. Turn it off to restore the previous outline. Right-click the floor in Floor mode to change its colour.
 - Planes are two-sided rectangles with no thickness. Set width and height, then drag or type the X, Y and Z rotations in degrees. The other shapes stay aligned with the world axes.
 - Select a plane and choose **Import PNG / JPEG / HDR / EXR** or drop an image on the window in Environment or Materials. Import fits the aspect ratio and sets the base colour to white. The picture receives light and casts shadows, including PNG cutouts. Adjust its colour using the swatch. Use **Remove image** to clear it. HDR and EXR planes can use any aspect ratio. Their linear RGB values are stored in RGBE, without normalising exposure. The image acts as a surface texture with no emission. EXR alpha is ignored.
 - Plane images keep up to 2,048 pixels on the longest side, with a combined 32 MiB budget for decoded RGBA pixels across both stages.
@@ -103,21 +103,20 @@ Older projects load with their active base colour or optical tint and roughness.
 
 ## Lighting
 
-- Start with **Sun**, **Sky** and **Spot 1**. Click a light’s name to edit placement and dimensions in **Properties** or intensity and colour temperature (2,000–12,000 K) in **Emission**. Switching a light off keeps its settings. Open **Light colour** and adjust the colour field or Kelvin slider. The last edit sets the colour. Double-click a local light to rename it. Sun and Sky have fixed names.
+- Start with **Sun**, **Sky** and **Spot 1**. Click a light’s name to edit placement and dimensions in **Properties** or intensity and colour temperature (2,000–12,000 K) in **Emission**. Switching a light off keeps its settings. Open **Light colour** and drag the gradient or type a temperature in the field on its right. Both use 100 K steps. The picker opens on **HSLA**. The last edit sets the colour. Double-click a local light to rename it. Sun and Sky have fixed names.
 - Under **Sky**, choose **Desert** for the included panorama, **Studio** for the plain backdrop or **Import HDR / EXR** for a 2∶1 equirectangular image. Drop an HDR or EXR on the Lighting tab to change the sky. In Environment or Materials a selected plane gets the image instead. Rotate the environment to align landmarks and reflections.
 - **Sky → Backdrop scale** changes the apparent size of the panorama from 0.25× to 3×. Try 0.6× when a room looks too large. The camera, scene, illumination and reflection directions stay fixed. This changes the framing of the background image, so reflected features may no longer line up with it.
-- **AO intensity** adds contact shading where nearby surfaces block ambient and bounced light. Zero preserves normal ray-traced occlusion. Try 1–2 around feet or folds. For a stronger gradient on an isolated curved surface, lower Sky intensity and add a light to one side.
 - The skybox provides background, reflections and directional fill. The engine preserves the panorama’s relative brightness by default and stores up to 2,048 × 1,024 pixels in RGBE. Use Sky intensity to adjust brightness. The direct Sun is independent.
 - New scenes use [Klippad Dawn 2](https://polyhaven.com/a/klippad_dawn_2) by Greg Zaal via Poly Haven, [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
-- Set the sun’s azimuth around the stage, elevation above the horizon and softness in degrees. Zero softness makes sharp shadows. Sky provides independent fill.
-- Use **+** to add up to eight Spot, Area or Point lights. Ctrl-click local lights to select several and use the trash button to delete them together. Drag a numbered circle or rectangle to move it parallel to the camera. Type or drag the X, Y and Z fields for precise placement.
+- New scenes start at 100,000 lux with −14 stops of exposure. If you switch off the sun for studio lighting, reset exposure in Camera. Set the sun’s azimuth around the stage, elevation above the horizon and softness in degrees. Zero softness makes sharp shadows. Sky provides independent fill.
+- Use **+** to add up to eight Spot, Area or Point lights. Ctrl-click local lights to select several and use the trash button to delete them together. Select a light and use the axis arrows to move it. Type or drag the X, Y and Z fields for precise placement.
 - **Detach** keeps the light’s position and orientation. In manual mode use X, Y and Z to rotate it. **Link aim** reconnects to a manual point along the beam. **Reset aim** points at the default target.
 - **Point** shines in every direction and has no aim target. Set position, colour, intensity, source visibility and radius. A larger radius softens shadows. Increasing **Sharpness** concentrates the glow toward the centre of the sphere from every viewing angle. A radius of zero gives a point source with hard shadows.
 - Choose a mannequin or shape under **Light Aim → Target** to keep a spot or area light pointed at it as it moves. Projects remember the link. Deleting the target leaves the light pointed at the last position.
 - Select **Manual point**, drag the **Show aim handle** crosshair or edit the target coordinates to stop following. **Reset aim** points back to the centre of the figure’s starting position.
 - For spots and area lights, **Orbit around aim target** moves the light while keeping it pointed at the target. **Distance** sets the radius in scene units. **Altitude** tilts the orbit from −90° below to +90° overhead. **Azimuth** turns around the target from +Z at 0° toward +X at 90°. Dragging the light or target updates these values.
 - Set the spot’s full cone angle with **Spread**. **Source radius** controls the visible disc, its reflection and shadow softness. At zero the light still illuminates the scene as a point source with no visible disc. Increase **Sharpness** for a crisper cone edge.
-- Set an area light’s width, height and roll. **Sharpness** narrows its beam toward a straight projection. **Edge falloff** dims the edges of the panel to mimic a softbox. At fixed flux, the centre brightens to offset the dimmer edges.
+- Set an area light’s width, height and roll. **Sharpness** narrows its beam toward a straight projection. **Edge falloff** starts at 0.50 and dims the edges of the panel to mimic a softbox. At fixed flux, the centre brightens to offset the dimmer edges.
 - Turn on **Ring stencil** for a circular emitter. **Diameter** shares the panel width. **Ring width** sets the lit fraction of the radius. Falloff feathers both edges. High sharpness makes the ring pattern clearer on a nearby surface.
 - **Show source** makes the emitting face visible directly to the camera. Position yourself in the beam to see it. Turn this off to hide the face while keeping the light and its reflections. A zero-radius spot has no visible disc.
 - Select a spot and drop a PNG onto the window. Black blocks its beam and white transmits it. Adjust the stencil’s offset, scale and rotation. Uncheck **Stencil** to bypass it or drop another image to replace it. Each spotlight has its own mask.
@@ -185,7 +184,7 @@ Run `--enhanced-check --ray-query` or `--enhanced-check --compute` without a win
 
 Hardware ray tracing uses Vulkan ray queries for figure meshes. With 512 or more scene shapes, it also culls groups of objects before applying the same analytic intersection tests used by compute. The toggle is disabled if the current GPU or driver lacks support. The full-screen benchmark exits automatically.
 
-New scenes start with BodyChan in a T-pose. Choose BodyKun in **Environment** or launch with `--model bodykun`. Add `--t-pose` to the capture command for the initial pose.
+New scenes start with BodyChan in a T-pose. Choose BodyKun in **Object Properties** or launch with `--model bodykun`. Add `--t-pose` to the capture command for the initial pose.
 
 Capture mode opens the posed study with a block and sphere, saves the window at the selected sample count and exits. Add `--mask path.png` to include a mask. Black blocks light and white transmits it. Masks are resampled to 256 × 256 using luminance.
 
@@ -204,7 +203,7 @@ BodyChan and BodyKun are built into the app. Each figure keeps its own pose, joi
 - Choose **Objects → +** in Scene or Builder. Add up to eight figures, subject to GPU capacity.
 - Use the visibility switch to hide an item from the viewport, lighting and exports. Ctrl-click to select several rows or objects. Click empty space to deselect. Trash deletes the selection in one undo step.
 - Choose **Model** and adjust **Height** in metres. The standing height scales the whole figure regardless of pose.
-- Enable **Move** in Environment to drag the white centre or an axis tip. You can also enter X, Y and Z offsets, drop the figure to the floor or reset its position. The placement stays the same when switching models or poses.
+- Enable **Move** in Object Properties to drag an axis arrow. You can also enter X, Y and Z offsets or reset its position. The placement stays the same when switching models or poses.
 
 ### Optional CGTrader mannequins
 
@@ -227,7 +226,7 @@ The converter writes `assets/bodychan.lsh` and `assets/bodykun.lsh`. It maps the
 
 ### Pose a mannequin
 
-Choose **T-pose**, **Wave**, **Seated**, **Balance** or **Spear** under **Environment → Pose**. Add saves the current joints under a name. Edit updates a named pose from the current joints. Delete removes it from the menu. These actions apply to built-ins too. The library is shared across projects on this device. Existing figures keep their own poses. For repeatable captures, use e.g. `cargo run --release -- --model bodychan --balance --capture balance.png`. The other study flags are `--seated` and `--spear`.
+Choose **T-pose**, **Wave**, **Seated**, **Balance** or **Spear** under **Object Properties → Pose**. Add saves the current joints under a name. Edit updates a named pose from the current joints. Delete removes it from the menu. These actions apply to built-ins too. The library is shared across projects on this device. Existing figures keep their own poses. For repeatable captures, use e.g. `cargo run --release -- --model bodychan --balance --capture balance.png`. The other study flags are `--seated` and `--spear`.
 
 - **Seated** checks the bent legs, the elbow resting on the raised knee and the hand near the cheek. No seat prop is included.
 - [**Balance**](https://www.posemaniacs.com/tools/viewer/poses/01HQDFKPCBXQWMN63S1VQMQVK1) checks the palms, overhead shoulder and raised knee.

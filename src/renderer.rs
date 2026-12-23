@@ -4,12 +4,12 @@ pub mod trace;
 use crate::lighting::{LAMP_FLOATS, MASK_PIXELS, MAX_LAMPS};
 const FIGURE_START: usize = 44 + MAX_LAMPS * LAMP_FLOATS;
 const LAYER_START: usize = FIGURE_START + 12 * crate::scene::MAX_FIGURES;
-const LAYER_FLOATS: usize = 24;
+const LAYER_FLOATS: usize = crate::material::LAYER_ROWS * 4;
 const FLOOR_BOUNDS: usize = LAYER_START + LAYER_FLOATS * (crate::scene::MAX_FIGURES + 1);
 const OUTLINE_START: usize = FLOOR_BOUNDS + 8;
 const BAND_OFFSET: usize = OUTLINE_START + 4 * crate::room::MAX_CORNERS;
 const UNIFORM_FLOATS: usize = BAND_OFFSET + 8;
-const SHAPE_BYTES: u64 = std::mem::size_of::<[[f32; 4]; 11]>() as u64;
+const SHAPE_BYTES: u64 = std::mem::size_of::<[[f32; 4]; 5 + crate::material::LAYER_ROWS]>() as u64;
 use crate::scene::{Figure, Scene};
 use crate::shapes::Shape;
 use wgpu::*;
@@ -883,37 +883,47 @@ impl Renderer {
                 .find(|(name, _)| name == &figure.model)
                 .unwrap();
             let pose = figure.pose();
-            let (base, root) = match *id {
-                Figure::Static(root) => (root as usize, root as usize),
-                Figure::Local(base) => {
-                    let base = base as usize;
-                    let root = if i == 0 {
-                        base
-                    } else {
-                        self.extra_start + (i - 1) * self.stride
-                    };
-                    let previous = self.last.as_ref().and_then(|(prev, _)| prev.figures.get(i));
-                    if previous.is_none_or(|old| {
-                        !old.is_visible
-                            || old.model != figure.model
-                            || old.pose().angles != pose.angles
-                            || old.pose().translation != pose.translation
-                    }) || self
-                        .last
-                        .as_ref()
-                        .is_some_and(|(prev, _)| !prev.is_figure_visible)
-                    {
-                        changed[count] = true;
-                        let records = self.rigs.get_mut(id).unwrap().posed_records(pose);
-                        self.gpu.queue.write_buffer(
-                            &self.mannequin,
-                            root as u64 * 16,
-                            bytemuck::cast_slice(records),
-                        );
-                    }
-                    (base, root)
-                }
+            let base = match *id {
+                Figure::Static(base) | Figure::Local(base) => base as usize,
             };
+            let root = if i == 0 {
+                base
+            } else {
+                self.extra_start + (i - 1) * self.stride
+            };
+            let previous = self.last.as_ref().and_then(|(prev, _)| prev.figures.get(i));
+            if previous.is_none_or(|old| {
+                !old.is_visible
+                    || old.model != figure.model
+                    || old.pose().angles != pose.angles
+                    || old.pose().translation != pose.translation
+            }) || self
+                .last
+                .as_ref()
+                .is_some_and(|(prev, _)| !prev.is_figure_visible)
+            {
+                changed[count] = true;
+                let rotated;
+                let records = match id {
+                    Figure::Local(_) => self.rigs.get_mut(id).unwrap().posed_records(pose),
+                    Figure::Static(_) if pose.angles[0] == glam::Vec3::ZERO => {
+                        &self.static_meshes[id][..]
+                    }
+                    Figure::Static(_) => {
+                        rotated = crate::rig::rotate_static(
+                            &self.static_meshes[id],
+                            base,
+                            pose.angles[0],
+                        );
+                        &rotated
+                    }
+                };
+                self.gpu.queue.write_buffer(
+                    &self.mannequin,
+                    root as u64 * 16,
+                    bytemuck::cast_slice(records),
+                );
+            }
             layers[LAYER_FLOATS * count..][..LAYER_FLOATS]
                 .copy_from_slice(pose.material.layers().as_flattened());
             let slot = &mut data[12 * count..][..12];
@@ -926,7 +936,7 @@ impl Renderer {
                 (root - base) as f32,
             ]);
             count += 1;
-            glass += usize::from(pose.material.translucency > 0.);
+            glass += usize::from(pose.material.kind() == 2.);
         }
         (count, glass)
     }
@@ -956,7 +966,14 @@ impl Renderer {
         let device = &self.gpu.device;
         let mut encoder = device.create_command_encoder(&Default::default());
         self.mapping.bind(device, &view, &filtered);
-        self.mapping.encode(&self.gpu.queue, &mut encoder, scene, output.size, false, None);
+        self.mapping.encode(
+            &self.gpu.queue,
+            &mut encoder,
+            scene,
+            output.size,
+            false,
+            None,
+        );
         self.gpu.queue.submit([encoder.finish()]);
         // Exports and subsequent refinement must always use the unfiltered accumulation.
         self.mapping.bind(device, &view, history);
@@ -1126,8 +1143,7 @@ impl Renderer {
                     .collect();
                 // Store a dense solid index in the unused padding of the first N layers.
                 for (i, shape) in shapes.iter().enumerate() {
-                    if shape.kind != crate::shapes::Kind::Plane && shape.material.translucency > 0.
-                    {
+                    if shape.kind != crate::shapes::Kind::Plane && shape.material.kind() == 2. {
                         records[self.glass_shapes][10][1] = i as f32;
                         self.glass_shapes += 1;
                     }
@@ -1145,7 +1161,16 @@ impl Renderer {
         data[BAND_OFFSET + 2] = glass_figures as f32;
         if s.is_builder_view {
             data[BAND_OFFSET + 5] = s.room.grid;
+            data[BAND_OFFSET + 6] = (-s.display.stops).exp2();
         }
+        let has_cutouts = |m: &crate::material::Material| {
+            m.effects.is_thin && (m.effects.opacity < 1. || m.translucency > 0.)
+        };
+        data[BAND_OFFSET + 7] = f32::from(
+            has_cutouts(&s.floor)
+                || shapes.iter().any(|s| has_cutouts(&s.material))
+                || s.figures.iter().any(|f| has_cutouts(&f.pose().material)),
+        );
         data[BAND_OFFSET + 3] = f32::from(self.is_adaptive);
         data[BAND_OFFSET + 4] = f32::from(
             self.reuse == Reuse::Enhanced
@@ -1164,7 +1189,8 @@ impl Renderer {
             // Direct connections require the first hit to be the selected solid.
             // Projection can transport the prefix through intervening sheets.
             let is_sheet_present = shapes.iter().any(|shape| {
-                shape.kind == crate::shapes::Kind::Plane && shape.material.translucency > 0.
+                (shape.kind == crate::shapes::Kind::Plane || shape.material.effects.is_thin)
+                    && shape.material.translucency > 0.
             });
             if glass == 1
                 && !is_sheet_present
@@ -1244,6 +1270,9 @@ impl Renderer {
         let mut redraw = self.is_display_dirty;
         self.is_display_dirty = !is_displayed;
         if let Some((prev, _)) = &mut self.last {
+            if s.is_builder_view && prev.display.stops != s.display.stops {
+                self.samples = 0;
+            }
             redraw |= prev.display != s.display || prev.is_greyscale != s.is_greyscale;
             prev.display = s.display;
             prev.is_greyscale = s.is_greyscale;

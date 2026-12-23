@@ -58,6 +58,8 @@ fn photons(@builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_ind
     media_lane=idx;
     seed=id.x+7919u+u32(cfg.sample_id)*1000003u;
     let targets=u32(cfg.finishes.w);
+    // Cycle bands within each target, including when the target count is a multiple of three.
+    sky_pixel=id.x/targets;
     var slot=id.x%targets;
     var target_id=2u+u32(cfg.count);
     var center=vec3f(.85,.365,.51);
@@ -97,13 +99,28 @@ fn photons(@builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_ind
     power/=f32(paths);
     var media:Media;
     initialize_media(&media,origin,ray);
+    var is_banded=false;
     var first=true;
     for(var depth=0u;depth<MAX_STEPS;depth++){
         var h=trace(origin,ray);
+        if media.count>0u{
+            let volume=medium(medium_ids[media.count-1u][media_lane]).volume;
+            if volume.z>0. && !is_banded{power*=band_weight();is_banded=true;}
+            if volume.x>0.{
+                let travel=scatter_distance(volume.x);
+                if travel<h.t{
+                    power*=absorption(media.current.rgb,travel);
+                    origin+=ray*travel;
+                    ray=phase_direction(ray,volume.y);
+                    continue;
+                }
+            }
+        }
         if h.t>=1000.{return;}
         let p=origin+h.t*ray;
         power*=absorption(media.current.rgb,h.t);
         let layer=layers(object_id,h);
+        if layer.finish_options.z<1. && random()>=layer.finish_options.z{origin=p+.0005*ray;continue;}
         h.surface.w=coated_roughness(layer,h.surface.w,layer.coat_optics.w);
         let strength=layer.specular;
         if h.kind>=2u{power*=transmission_fraction(layer,h,dot(face,ray));}
@@ -125,7 +142,12 @@ fn photons(@builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_ind
         let geometric=select(-face,face,entering);
         let outward=shading_normal(h.n,geometric,ray);
         var b=Boundary(media.current.w/h.ior,AIR,0u);
-        if h.kind==2u{b=boundary(&media,h,object_id,entering);}
+        if h.kind==2u{
+            if layer.volume.z>0. && entering && !is_banded{
+                power*=band_weight();is_banded=true;
+            }
+            b=boundary(&media,h,object_id,entering);
+        }
         let event=sample_surface(h,ray,outward,geometric,b.eta,strength,false);
         if event.weight==0.{return;}
         let path=coat_path(layer,dot(outward,-ray),!entering && h.kind==2u,h.kind==3u);

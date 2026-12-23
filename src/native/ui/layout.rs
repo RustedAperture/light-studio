@@ -13,7 +13,7 @@ pub enum Tab {
     Builder,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Panel {
     Project,
     Scene,
@@ -34,7 +34,7 @@ impl Panel {
         match self {
             Scene => "Scene",
             Objects => "Objects",
-            Environment => "Environment",
+            Environment => "Object Properties",
             Lights => "Lights",
             Lighting => "Lighting",
             Surfaces => "Surfaces",
@@ -48,19 +48,15 @@ impl Panel {
     }
     fn width(self) -> f32 {
         match self {
-            Lighting => 344.,
-            Environment => 264.,
-            Material | Camera | Project => 330.,
-            Snap | Objects | Views => 232.,
-            Builder => 228.,
-            _ => 202.,
+            Lighting | Environment | Material | Camera | Project => 260.,
+            Snap | Objects => 221.,
+            _ => 203.,
         }
     }
     fn min_width(self) -> f32 {
         match self {
-            Material | Lighting | Camera | Project => 298.,
-            Environment => 250.,
-            Builder | Snap | Views => 220.,
+            Environment | Lighting | Material | Camera | Project => 240.,
+            Builder | Snap | Views => 196.,
             _ => 176.,
         }
     }
@@ -89,14 +85,13 @@ struct Floating {
 }
 #[derive(Default)]
 pub struct Desk {
+    pub gizmo: gizmo::Toolbar,
     panels: HashMap<Panel, Floating>,
     visible: Vec<Panel>,
     screen: Option<Rect>,
     front: Option<Panel>,
     pub text: Option<(Entry, Entity<gpui::component::input::InputState>)>,
-    pub is_properties_folded: bool,
-    pub is_emission_folded: bool,
-    pub is_picker_open: bool,
+    pub folds: HashMap<&'static str, bool>,
     pub is_posing: bool,
     pub joint: usize,
     pub(super) pose_target: Option<(usize, String)>,
@@ -106,13 +101,90 @@ pub struct Desk {
     pub surfaces: surfaces::Inspector,
     pub colours:
         HashMap<controls::ColourTarget, Entity<gpui::component::color_picker::ColorPickerState>>,
-    pub is_material_guide_open: bool,
-    pub is_camera_guide_open: bool,
-    pub is_navigation_open: bool,
     pub view_name: Option<Entity<gpui::component::input::InputState>>,
-    pub is_light_guide_open: bool,
-    pub is_artistic_open: bool,
     pub is_project_open: bool,
+}
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Preferences {
+    accent: Option<u32>,
+    windows: HashMap<Panel, WindowLayout>,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+struct WindowLayout {
+    position: Option<[f32; 2]>,
+    size: Option<[f32; 2]>,
+}
+impl Desk {
+    fn file() -> Option<std::path::PathBuf> {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .or_else(|| std::env::var_os("APPDATA"))
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))
+            })
+            .map(|dir| dir.join("light-studio/settings.json"))
+    }
+    pub fn load() -> Self {
+        Self::file().map_or_else(Self::default, |p| Self::read_layout(&p))
+    }
+    fn read_layout(path: &std::path::Path) -> Self {
+        let mut desk = Self::default();
+        let Some(data) = std::fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Preferences>(&bytes).ok())
+        else {
+            return desk;
+        };
+        if let Some(value) = data.accent {
+            ACCENT.set(value & 0xffffff);
+        }
+        for (key, panel) in data.windows {
+            let state = desk.panels.entry(key).or_default();
+            state.position = panel.position.map(|[x, y]| pos2(x, y));
+            state.size = panel
+                .size
+                .map(|[x, y]| vec2(x.max(key.min_width()), y.max(85.)));
+        }
+        desk
+    }
+    pub fn save_layout(&self) {
+        let Some(path) = Self::file() else { return };
+        if let Err(error) = self.write_layout(&path) {
+            eprintln!("Saving window layout failed: {error}");
+        }
+    }
+    fn write_layout(&self, path: &std::path::Path) -> anyhow::Result<()> {
+        let windows = self
+            .panels
+            .iter()
+            .filter(|(_, p)| p.position.is_some() || p.size.is_some())
+            .map(|(&key, p)| {
+                (
+                    key,
+                    WindowLayout {
+                        position: p.position.map(|v| [v.x, v.y]),
+                        size: p.size.map(|v| [v.x, v.y]),
+                    },
+                )
+            })
+            .collect();
+        let data = Preferences {
+            accent: Some(accent()),
+            windows,
+        };
+        let dir = path.parent().unwrap();
+        std::fs::create_dir_all(dir)?;
+        let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+        serde_json::to_writer_pretty(&mut temp, &data)?;
+        temp.persist(path)?;
+        Ok(())
+    }
+    pub fn reset_layout(&mut self) {
+        self.panels.clear();
+        self.front = None;
+        self.gizmo.position = None;
+        self.save_layout();
+    }
 }
 pub struct PanelDrag {
     panel: Panel,
@@ -121,7 +193,7 @@ pub struct PanelDrag {
     edge: [i8; 2],
 }
 fn rail() -> Rect {
-    Rect::from_min_size(pos2(12., 12.), vec2(34., 174.))
+    Rect::from_min_size(pos2(12., 12.), vec2(42., 217.))
 }
 impl Desk {
     pub fn panel_bounds(&self, key: Panel) -> Option<Rect> {
@@ -192,28 +264,28 @@ pub fn icon_button(name: &'static str, label: &'static str, is_on: bool) -> Butt
         .icon(
             gpui::component::Icon::empty()
                 .path(format!("icons/{name}.svg"))
-                .size(px(15.)),
+                .size(px(12.)),
         )
         .accessibility_label(label)
         .tooltip(label)
         .aria_selected(is_on)
         .size(px(20.))
         .p_0()
-        .text_color(rgb(if is_on { GOLD } else { MUTED }))
+        .text_color(rgb(if is_on { accent() } else { MUTED }))
 }
 pub fn action(name: &'static str) -> Button {
     Button::new(name)
         .label(name)
         .xsmall()
-        .h(px(22.))
+        .h(px(26.))
         .px(px(6.))
-        .rounded(px(4.))
+        .rounded(px(6.))
         .bg(rgb(0x343437))
 }
 pub fn heading(name: &'static str) -> Div {
     div()
         .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(rgb(GOLD))
+        .text_color(rgb(accent()))
         .child(name)
 }
 pub fn choice(id: (&'static str, usize), name: String, is_selected: bool) -> Button {
@@ -224,15 +296,14 @@ pub fn choice(id: (&'static str, usize), name: String, is_selected: bool) -> But
         .aria_selected(is_selected)
         .flex_1()
         .min_w_0()
-        .h(px(21.))
+        .h(px(25.))
         .px(px(4.))
-        .rounded(px(4.))
-        .when(is_selected, |b| {
-            b.bg(rgb(0x60472d)).text_color(rgb(0xffcc89))
-        })
+        .rounded(px(6.))
+        .when(is_selected, |b| b.bg(highlight()).text_color(rgb(accent())))
 }
 impl Studio {
     pub fn switch_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        self.desk.is_project_open = self.desk.panels.get(&Project).is_some_and(|p| p.is_pinned);
         let previous = self.app.tab;
         self.app.tab = tab;
         if previous == Tab::Builder && tab != Tab::Builder {
@@ -304,7 +375,6 @@ impl Studio {
         let is_above = |k: Panel| {
             let p = &self.desk.panels[&k];
             let stacks = match key {
-                Project => k.left() && k != Project && p.position.is_none(),
                 Objects => k == Snap && p.position.is_none(),
                 _ => false,
             };
@@ -318,14 +388,6 @@ impl Studio {
             .filter_map(|k| self.desk.panels[k].measured.get())
             .map(|r| r.max.y + 8.)
             .fold(12., f32::max);
-        let is_project_below = left
-            && key != Project
-            && self.desk.is_project_open
-            && self
-                .desk
-                .panels
-                .get(&Project)
-                .is_some_and(|p| p.position.is_none());
         let state = self.desk.panels.entry(key).or_default();
         let is_pinned = state.is_pinned;
         let width = state
@@ -342,9 +404,7 @@ impl Studio {
             )
             .min(screen.width() - 16.);
         let narrow = compact && !left && key != Snap && key != Objects && state.position.is_none();
-        let y = if key == Project {
-            (screen.height() - 510.).max(stack_top)
-        } else if narrow {
+        let y = if narrow {
             // Reserve space for the three joint axes, reset controls and inline validation.
             let height = (screen.height() * 0.5).max(if key == Environment { 342. } else { 0. });
             (screen.height() - height).max(stack_top)
@@ -354,27 +414,25 @@ impl Studio {
             stack_top
         };
         let x = if left {
-            54.
+            rail().right() + 8.
         } else {
             screen.width() - width - 12.
         };
         let pos = state.position.unwrap_or(pos2(x, y));
         let max_y = (screen.height() - 90.).max(0.);
         let top = pos.y.clamp(0., max_y);
-        let bottom = if is_project_below && state.position.is_none() {
-            screen.height() - 178.
-        } else {
-            screen.height() - 10.
-        };
+        let bottom = screen.height() - 10.;
         let height = state
             .size
             .map_or(screen.height(), |s| s.y)
             .min((bottom - top).max(80.));
         let measured = state.measured.clone();
         let header = row()
-            .mr(px(6.))
             .relative()
-            .h(px(22.))
+            .h(px(39.))
+            .ml(px(-10.))
+            .pl(px(10.))
+            .pr(px(10.))
             .flex_shrink_0()
             .border_b_1()
             .border_color(rgba(0xffffff20))
@@ -384,7 +442,11 @@ impl Studio {
                     .h_full()
                     .min_w_0()
                     .when(!is_pinned, |d| d.cursor(CursorStyle::OpenHand))
-                    .child(heading(key.title()))
+                    .child(heading(key.title()).text_size(px(if key == Environment {
+                        12.
+                    } else {
+                        14.
+                    })))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |s, e, _, cx| s.start_panel(key, [0, 0], e, cx)),
@@ -423,21 +485,22 @@ impl Studio {
                 d.child(
                     div()
                         .absolute()
-                        .left(px(if key == Environment { 108. } else { 71. }))
+                        .left(px(if key == Environment { 123. } else { 71. }))
                         .right(px(if key == Environment { 48. } else { 71. }))
                         .truncate()
                         .text_center()
+                        .when(key == Environment, |d| d.text_size(px(11.)))
                         .text_color(rgb(MUTED))
                         .child(name),
                 )
             });
         let mut frame = panel()
             .id(key.title())
-            .gap(px(4.))
-            .pl(px(6.))
+            .gap(px(if key == Material { 0. } else { 4. }))
+            .pl(px(10.))
             .pr_0()
-            .pt(px(3.))
-            .pb(px(6.))
+            .pt_0()
+            .pb(px(10.))
             .top(px(top))
             .left(px(pos.x.clamp(0., screen.width() - width)))
             .w(px(width))
@@ -451,9 +514,7 @@ impl Studio {
                             p,
                             vec2(bounds.size.width.into(), bounds.size.height.into()),
                         );
-                        if measured.replace(Some(rect)) != Some(rect)
-                            && (is_project_below || key == Snap)
-                        {
+                        if measured.replace(Some(rect)) != Some(rect) && key == Snap {
                             w.defer(cx, |w, _| w.refresh());
                         }
                     },
@@ -508,22 +569,24 @@ impl Studio {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut tabs = panel().left(px(12.)).top(px(12.)).p(px(3.)).gap(px(2.));
+        let mut tabs = panel().left(px(12.)).top(px(12.)).p(px(4.)).gap(px(3.));
         for (tab, image, label) in [
-            (Tab::Scene, "box", "Environment"),
+            (Tab::Builder, "hammer", "Builder"),
+            (Tab::Scene, "box", "Scene"),
             (Tab::Lights, "sun", "Lighting"),
             (Tab::Materials, "layers", "Materials"),
             (Tab::Camera, "camera", "Camera"),
         ] {
-            let active = self.app.tab == tab;
+            let active = self.app.tab == tab && !self.desk.is_project_open;
             tabs = tabs.child(
                 icon_button(image, label, active)
                     .small()
-                    .size(px(26.))
+                    .icon(icon(image, 21.))
+                    .size(px(32.))
                     .rounded(px(5.))
                     .border_1()
-                    .border_color(if active { rgb(GOLD) } else { rgba(0) })
-                    .when(active, |d| d.bg(rgb(0x60472d)).text_color(rgb(GOLD)))
+                    .border_color(if active { rgb(accent()) } else { rgba(0) })
+                    .when(active, |d| d.bg(highlight()).text_color(rgb(accent())))
                     .on_click(cx.listener(move |s, _, _, cx| s.switch_tab(tab, cx))),
             );
         }
@@ -534,7 +597,16 @@ impl Studio {
                     "Project, rendering and export",
                     self.desk.is_project_open,
                 )
-                .size(px(26.))
+                .icon(icon("folder-open", 21.))
+                .rounded(px(5.))
+                .border_1()
+                .border_color(if self.desk.is_project_open {
+                    rgb(accent())
+                } else {
+                    rgba(0)
+                })
+                .when(self.desk.is_project_open, |b| b.bg(highlight()))
+                .size(px(32.))
                 .on_click(cx.listener(|s, _, _, cx| {
                     s.desk.is_project_open = !s.desk.is_project_open;
                     let state = s.desk.panels.entry(Project).or_default();
@@ -545,15 +617,6 @@ impl Studio {
                     s.desk.front = Some(Project);
                     cx.notify();
                 })),
-            )
-            .child(
-                icon_button("rotate-ccw", "Reset layout", false)
-                    .size(px(26.))
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        s.desk.panels.clear();
-                        s.desk.front = None;
-                        cx.notify();
-                    })),
             ),
         );
         self.desk.screen = Some(screen);
@@ -563,6 +626,9 @@ impl Studio {
             self.app.tab.panels().to_vec()
         };
         if self.desk.is_project_open {
+            if !self.desk.panels.get(&Project).is_some_and(|p| p.is_pinned) {
+                visible.clear();
+            }
             visible.push(Project);
         }
         visible.retain(|key| !self.desk.panels.entry(*key).or_default().is_closed);
@@ -576,18 +642,19 @@ impl Studio {
         for key in visible {
             let mut name = String::new();
             let body = match key {
-                Project => self.project_controls(w, cx),
+                Project => {
+                    name = self.project_status().into();
+                    self.project_controls(w, cx)
+                }
                 Lights => self.light_list(cx),
                 Lighting => {
                     name = self.app.lights.title(&self.app.s.lighting);
-                    self.lighting(w, cx)
-                        .child(self.artistic(w, cx))
-                        .child(controls::guide(
-                            controls::LIGHT,
-                            self.desk.is_light_guide_open,
-                            cx,
-                            |desk| &mut desk.is_light_guide_open,
-                        ))
+                    self.lighting(w, cx).child(controls::guide(
+                        &self.desk,
+                        "layout-guide",
+                        controls::LIGHT,
+                        cx,
+                    ))
                 }
                 Scene | Objects | Surfaces => self.object_list(key, cx),
                 Environment => {
@@ -600,17 +667,31 @@ impl Studio {
                     action("Return to camera")
                         .on_click(cx.listener(|s, _, _, cx| s.switch_tab(Tab::Camera, cx))),
                 ),
-                Camera => self.camera_controls(w, cx),
+                Camera => {
+                    if let Some((view, _)) = self
+                        .app
+                        .nav
+                        .views
+                        .iter()
+                        .find(|(_, c)| *c == self.app.s.camera)
+                    {
+                        name = view.clone();
+                    }
+                    self.camera_controls(w, cx)
+                }
                 Views => self.views(w, cx),
                 Material => {
                     name = self.app.surface_title();
                     self.material_controls(w, cx)
                 }
-                Builder if self.desk.build.detail.is_some() => self.wall_controls(cx),
-                Builder if self.app.tab != Tab::Builder => controls::stack().child(
-                    action("Build room")
-                        .on_click(cx.listener(|s, _, _, cx| s.switch_tab(Tab::Builder, cx))),
-                ),
+                Builder if self.desk.build.detail.is_some() => {
+                    let detail = self.wall_controls(cx);
+                    self.desk
+                        .group("wall-detail", "Wall detail", false, true, detail, cx)
+                }
+                Builder if self.app.tab != Tab::Builder => {
+                    controls::stack().child("Select Builder to edit the room.")
+                }
                 Builder => self.builder(w, cx),
                 Snap => self.snap(cx),
             };
@@ -618,4 +699,23 @@ impl Studio {
         }
         root
     }
+}
+
+#[test]
+fn saved_windows_restore_geometry_and_clamp_obsolete_sizes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let mut desk = Desk::default();
+    let state = desk.panels.entry(Material).or_default();
+    state.position = Some(pos2(180., 45.));
+    state.size = Some(vec2(307., 400.));
+    desk.panels.entry(Scene).or_default().size = Some(vec2(50., 60.));
+    desk.write_layout(&path).unwrap();
+    let restored = Desk::read_layout(&path);
+    assert_eq!(restored.panels[&Material].position, Some(pos2(180., 45.)));
+    assert_eq!(restored.panels[&Material].size, Some(vec2(307., 400.)));
+    assert_eq!(
+        restored.panels[&Scene].size,
+        Some(vec2(Scene.min_width(), 85.))
+    );
 }

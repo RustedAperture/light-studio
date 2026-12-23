@@ -148,12 +148,12 @@ impl Studio {
         index: usize,
     ) -> PopupMenu {
         for (label, action) in [
+            ("Add windows", WallAction::Openings(false)),
+            ("Add doors", WallAction::Openings(true)),
             ("Edit wall", WallAction::Edit),
-            ("Windows", WallAction::Openings(false)),
-            ("Doors", WallAction::Openings(true)),
             ("Delete wall", WallAction::Delete),
         ] {
-            if matches!(action, WallAction::Delete) {
+            if matches!(action, WallAction::Edit) {
                 menu = menu.separator();
             }
             let studio = studio.clone();
@@ -356,7 +356,7 @@ impl Studio {
                         0x473832
                     }))
                     .border_2()
-                    .border_color(rgb(if selected { GOLD } else { 0xe7ded7 }))
+                    .border_color(rgb(if selected { accent() } else { 0xe7ded7 }))
                     .child(
                         div()
                             .rounded(px(4.))
@@ -368,7 +368,7 @@ impl Studio {
             for p in corners(b) {
                 body = body.child(
                     block(Rect::from_center_size(p, vec2(10., 10.)))
-                        .bg(rgb(GOLD))
+                        .bg(rgb(accent()))
                         .rounded_full(),
                 );
             }
@@ -377,8 +377,8 @@ impl Studio {
             body = body.child(
                 block(face.bounds(o))
                     .border_2()
-                    .border_color(rgb(if valid { GOLD } else { 0xf76363 }))
-                    .bg(rgba(0xffc37427)),
+                    .border_color(rgb(if valid { accent() } else { 0xf76363 }))
+                    .bg(rgba(accent() << 8 | 0x27)),
             );
         }
         body

@@ -72,6 +72,7 @@ use light_state::{LightEditor, Selection as Inspect};
 use ui::{Desk, Tab};
 
 struct Assets {
+    static_meshes: models::StaticMeshes,
     rigs: HashMap<Figure, rig::Rig>,
     models: Vec<(String, Figure)>,
     model_limit: usize,
@@ -81,6 +82,7 @@ struct Assets {
 impl Assets {
     fn install(&mut self, models: Models) {
         self.capacity = models.capacity(self.model_limit);
+        self.static_meshes = models.static_meshes.clone();
         self.rigs = models.rigs.clone();
         self.models = models.labels.clone();
         self.pending = Some(models);
@@ -112,6 +114,7 @@ impl App {
     fn load(path: Option<&std::path::Path>) -> Result<Self, String> {
         let model_limit = wgpu::Limits::default().max_storage_buffer_binding_size as usize;
         let r = Assets {
+            static_meshes: Default::default(),
             model_limit,
             capacity: 0,
             models: vec![],
@@ -419,13 +422,7 @@ fn main() -> anyhow::Result<()> {
         .run(move |cx| {
             gpui::init(cx);
             Theme::change(ThemeMode::Dark, None, cx);
-            let theme = Theme::global_mut(cx);
-            theme.tokens.button_primary = gpui::Hsla::from(rgb(0xffc374)).into();
-            theme.tokens.button_primary_hover = gpui::Hsla::from(rgb(0xffd294)).into();
-            theme.tokens.button_primary_active = gpui::Hsla::from(rgb(0xf0ad56)).into();
-            theme.tokens.button_primary_foreground = gpui::Hsla::from(rgb(0x281b10)).into();
-            theme.tokens.slider_bar = gpui::Hsla::from(rgb(0xffc374)).into();
-            theme.tokens.slider_thumb = gpui::Hsla::from(rgb(0xffc374)).into();
+            ui::apply_accent(cx);
             cx.on_window_closed(|cx, _| cx.quit()).detach();
             let bounds = Bounds::centered(None, size(px(1240.), px(760.)), cx);
             cx.open_window(

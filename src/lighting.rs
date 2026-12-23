@@ -72,8 +72,14 @@ impl Source {
         self.colour.is_some() && !self.is_temperature
     }
 
+    #[cfg(feature = "native")]
+    pub fn set_colour(&mut self, colour: [f32; 3]) {
+        self.colour = Some(colour);
+        self.is_temperature = false;
+    }
+
     pub fn tint(self) -> Vec3 {
-        if !self.is_temperature
+        if self.is_rgb()
             && let Some(rgb) = self.colour
         {
             return Vec3::from_array(rgb);
@@ -354,7 +360,7 @@ impl Lamp {
                 roll: 0.,
                 is_ring: false,
                 ring_width: ring_width(),
-                falloff: 0.,
+                falloff: 0.5,
             },
         }
     }
@@ -720,6 +726,11 @@ mod tests {
     #[test]
     fn panel_area_and_sides() {
         let mut lamp = Lamp::area();
+        assert_eq!(lamp.record()[25], 0.5);
+        // The uniform-panel flux formula below assumes no edge attenuation.
+        if let Emitter::Area { falloff, .. } = &mut lamp.emitter {
+            *falloff = 0.;
+        }
         for (two_sided, luminance) in [(false, false), (true, false), (false, true)] {
             lamp.is_two_sided = two_sided;
             lamp.is_luminance = luminance;

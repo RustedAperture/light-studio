@@ -35,18 +35,18 @@ fn resolution_row(
         (Qhd, "1440p"),
         (Uhd, "4K"),
     ];
-    row().child(div().w(px(61.)).child(label)).child(
-        div().flex_1().child(dropdown(
-            selector(
-                label,
-                format!("{}  ·  {width} × {height}", choices[current as usize].1),
-            )
-            .disabled(!is_enabled),
-            choices.map(|(v, name)| (name.into(), v == current, v)),
-            cx,
-            move |s, v, _, cx| change(s, v, cx),
-        )),
-    )
+    row()
+        .child(div().flex_shrink_0().child("Resolution"))
+        .child(
+            div().flex_1().child(dropdown(
+                selector(label, choices[current as usize].1)
+                    .tooltip(format!("{width} × {height}"))
+                    .disabled(!is_enabled),
+                choices.map(|(v, name)| (name.into(), v == current, v)),
+                cx,
+                move |s, v, _, cx| change(s, v, cx),
+            )),
+        )
 }
 fn render_switch(
     label: &'static str,
@@ -58,14 +58,16 @@ fn render_switch(
     row()
         .h(px(22.))
         .justify_between()
+        .child(div().flex_1().child(label))
         .child(
-            Switch::new(label)
-                .label(label)
-                .checked(is_checked)
-                .xsmall()
-                .color(rgb(GOLD))
-                .disabled(!is_enabled)
-                .on_change(cx.listener(move |s, v: &bool, _, cx| s.edit(cx, |a| change(a, *v)))),
+            controls::toggle(
+                label,
+                label,
+                is_checked,
+                cx.listener(move |s, v: &bool, _, cx| s.edit(cx, |a| change(a, *v))),
+            )
+            .disabled(!is_enabled)
+            .when(!is_enabled, |d| d.opacity(0.5)),
         )
         .child(controls::setting_tip(TIPS, "Rendering", label))
 }
@@ -131,73 +133,48 @@ impl Studio {
         .detach();
         cx.notify();
     }
-    pub fn project_controls(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
-        let file = self
-            .path
-            .as_deref()
-            .and_then(|p| p.file_name())
-            .map_or("Untitled".into(), |n| n.to_string_lossy().into_owned());
-        let path = self.path.as_ref().map_or_else(
-            || "New project".to_owned(),
-            |path| path.display().to_string(),
-        );
-        let is_busy = self.file_job.is_some();
-        let status = match self.file_job {
+    pub fn project_status(&self) -> &'static str {
+        match self.file_job {
             Some(files::Job::Loading) => "Loading…",
             Some(files::Job::Saving { .. }) => "Saving…",
             None if self.project() != self.saved => "Unsaved",
             None if self.path.is_some() => "Saved",
             None => "",
-        };
-        let mut body = stack()
-            .child(
-                row()
-                    .child(
-                        div()
-                            .id("project-name")
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(file)
-                            .tooltip(move |w, cx| {
-                                gpui::component::tooltip::Tooltip::new(path.clone()).build(w, cx)
-                            }),
-                    )
-                    .child(div().text_color(rgb(MUTED)).child(status)),
-            )
-            .child(
-                row()
-                    .child(
-                        action("New")
-                            .disabled(is_busy)
-                            .flex_1()
-                            .tooltip("Ctrl+N")
-                            .on_click(
-                                cx.listener(|s, _, w, cx| s.request(files::Action::New, w, cx)),
-                            ),
-                    )
-                    .child(
-                        action("Open")
-                            .disabled(is_busy)
-                            .flex_1()
-                            .tooltip("Ctrl+O")
-                            .on_click(cx.listener(|s, _, w, cx| s.open(w, cx))),
-                    )
-                    .child(
-                        action("Save")
-                            .disabled(is_busy)
-                            .flex_1()
-                            .tooltip("Ctrl+S")
-                            .on_click(cx.listener(|s, _, w, cx| s.save(false, w, cx))),
-                    )
-                    .child(
-                        action("Save as")
-                            .disabled(is_busy)
-                            .flex_1()
-                            .tooltip("Ctrl+Shift+S")
-                            .on_click(cx.listener(|s, _, w, cx| s.save(true, w, cx))),
-                    ),
-            );
+        }
+    }
+    pub fn project_controls(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
+        let is_busy = self.file_job.is_some();
+        let mut body = stack().child(
+            row()
+                .child(
+                    action("New")
+                        .disabled(is_busy)
+                        .flex_1()
+                        .tooltip("Ctrl+N")
+                        .on_click(cx.listener(|s, _, w, cx| s.request(files::Action::New, w, cx))),
+                )
+                .child(
+                    action("Open")
+                        .disabled(is_busy)
+                        .flex_1()
+                        .tooltip("Ctrl+O")
+                        .on_click(cx.listener(|s, _, w, cx| s.open(w, cx))),
+                )
+                .child(
+                    action("Save")
+                        .disabled(is_busy)
+                        .flex_1()
+                        .tooltip("Ctrl+S")
+                        .on_click(cx.listener(|s, _, w, cx| s.save(false, w, cx))),
+                )
+                .child(
+                    action("Save as")
+                        .disabled(is_busy)
+                        .flex_1()
+                        .tooltip("Ctrl+Shift+S")
+                        .on_click(cx.listener(|s, _, w, cx| s.save(true, w, cx))),
+                ),
+        );
         if self.app.s.is_study || !self.app.editors[1].shapes().is_empty() {
             let n = self.app.editors[(!self.app.s.is_study) as usize]
                 .shapes()
@@ -219,11 +196,38 @@ impl Studio {
                     })),
             );
         }
-        body.child(self.export_controls(cx))
-            .child(self.render_controls(w, cx))
+        let colour = controls::linear_rgb(rgb(accent()).into());
+        let appearance =
+            stack()
+                .child(row().child("Accent colour").child(div().flex_1().child(
+                    self.colour_select(
+                        controls::ColourTarget::Accent,
+                        colour,
+                        "Accent colour",
+                        w,
+                        cx,
+                    ),
+                )))
+                .child(
+                    action("Reset window layout").on_click(cx.listener(|s, _, _, cx| {
+                        s.desk.reset_layout();
+                        cx.notify();
+                    })),
+                );
+        let rendering = self.render_controls(w, cx);
+        let export = self.export_controls(w, cx);
+        body.child(
+            self.desk
+                .group("appearance", "Appearance", false, true, appearance, cx),
+        )
+        .child(
+            self.desk
+                .group("rendering", "Rendering", false, true, rendering, cx),
+        )
+        .child(self.desk.group("export", "Export", false, true, export, cx))
     }
 
-    fn export_controls(&self, cx: &mut Context<Self>) -> Div {
+    fn export_controls(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let target = self.app.s.samples;
         let count = self
             .export_samples
@@ -265,20 +269,31 @@ impl Studio {
             } else {
                 "Viewport samples"
             })
-            .color(rgb(GOLD))
+            .color(rgb(accent()))
             .xsmall()
             .value(100. * count as f32 / target as f32);
-        stack().child(with_help("Export", size)).child(
-            row()
-                .child(action.w(px(102.)))
-                .child(div().flex_1().child(progress))
-                .child(
-                    div()
-                        .text_color(rgb(MUTED))
-                        .text_size(px(12.))
-                        .child(format!("{count} / {target}")),
-                ),
-        )
+        let samples = self.control(
+            Field::SamplePower,
+            "Samples",
+            self.app.s.samples.ilog2() as f32,
+            [0., scene::MAX_SAMPLE_POWER as f32],
+            w,
+            cx,
+        );
+        stack()
+            .child(with_help("Export", size))
+            .child(with_help("Samples", samples))
+            .child(
+                row()
+                    .child(action.w(px(102.)))
+                    .child(div().flex_1().child(progress))
+                    .child(
+                        div()
+                            .text_color(rgb(MUTED))
+                            .text_size(px(12.))
+                            .child(format!("{count} / {target}")),
+                    ),
+            )
     }
 
     fn render_controls(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -288,16 +303,22 @@ impl Studio {
             .progress
             .as_ref()
             .is_some_and(|p| p.is_hardware_available);
-        let fps = Switch::new("fps")
-            .checked(self.is_fps_visible)
-            .label("Show FPS")
-            .xsmall()
-            .color(rgb(GOLD))
-            .tooltip("Keep the last frame rate visible after refinement stops.")
-            .on_change(cx.listener(|s, v: &bool, _, cx| {
-                s.is_fps_visible = *v;
-                cx.notify();
-            }));
+        let fps = row()
+            .justify_between()
+            .child("Show FPS")
+            .child(controls::switch_hint(
+                "fps-tooltip",
+                "Keep the last frame rate visible after refinement stops.",
+                controls::toggle(
+                    "fps",
+                    "Show FPS",
+                    self.is_fps_visible,
+                    cx.listener(|s, v: &bool, _, cx| {
+                        s.is_fps_visible = *v;
+                        cx.notify();
+                    }),
+                ),
+            ));
         let viewport = resolution_row(
             "Viewport",
             "Native",
@@ -331,17 +352,7 @@ impl Studio {
                 cx.notify();
             },
         );
-        let mut body = stack()
-            .child(
-                row()
-                    .mt(px(3.))
-                    .border_t_1()
-                    .border_color(rgba(0xffffff20))
-                    .pt(px(4.))
-                    .justify_between()
-                    .child(heading("Rendering"))
-                    .child(fps),
-            )
+        let viewport = stack()
             .child(with_help("Viewport", viewport))
             .child(with_help(
                 "Denoise",
@@ -349,6 +360,11 @@ impl Studio {
                     .child(div().w(px(61.)).child("Denoise"))
                     .child(div().flex_1().child(denoise)),
             ))
+            .child(fps);
+        let viewport = self
+            .desk
+            .group("viewport", "Viewport", true, true, viewport, cx);
+        let mut body = stack()
             .child(render_switch(
                 "Adaptive sampling",
                 is_adaptive_available && settings.is_adaptive,
@@ -422,25 +438,25 @@ impl Studio {
             format!("{metres:.2} × {metres:.2} m  ·  {mib:.1} MiB")
         };
         let size = self.app.s.caustic_size;
-        let samples = self.control(
-            Field::SamplePower,
-            "Samples",
-            self.app.s.samples.ilog2() as f32,
-            [0., scene::MAX_SAMPLE_POWER as f32],
-            w,
+        let body = body
+            .child(with_help(
+                "Floor caustics area",
+                row().child("Floor caustics area"),
+            ))
+            .child(dropdown(
+                selector("Caustics area", area(size)),
+                scene::CAUSTIC_SIZES.map(|v| (area(v), v == size, v)),
+                cx,
+                |s, v, _, cx| s.edit(cx, |a| a.s.caustic_size = v),
+            ));
+        stack().child(viewport).child(self.desk.group(
+            "tracing",
+            "Path tracing",
+            true,
+            true,
+            body,
             cx,
-        );
-        body.child(with_help(
-            "Floor caustics area",
-            row().child("Floor caustics area"),
         ))
-        .child(dropdown(
-            selector("Caustics area", area(size)),
-            scene::CAUSTIC_SIZES.map(|v| (area(v), v == size, v)),
-            cx,
-            |s, v, _, cx| s.edit(cx, |a| a.s.caustic_size = v),
-        ))
-        .child(with_help("Samples", samples))
     }
 }
 

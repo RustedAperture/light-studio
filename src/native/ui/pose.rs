@@ -121,7 +121,7 @@ impl Studio {
                 body = body.child(
                     div()
                         .text_size(px(12.))
-                        .text_color(rgb(GOLD))
+                        .text_color(rgb(accent()))
                         .child("Pose name already in use"),
                 );
             }
@@ -177,7 +177,7 @@ impl Studio {
             );
         }
         if !self.poses.error.is_empty() {
-            body = body.child(div().text_color(rgb(GOLD)).child(self.poses.error.clone()));
+            body = body.child(div().text_color(rgb(accent())).child(self.poses.error.clone()));
         }
         body
     }

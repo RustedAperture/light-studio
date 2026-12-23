@@ -18,6 +18,15 @@ pub struct Scrub {
 }
 impl Field {
     fn is_locked(self, app: &App) -> bool {
+        if let Inspect::Lamp(i) = app.lights.selected
+            && let Some(l) = app.s.lighting.lamps.get(i)
+        {
+            match self {
+                Self::Orbit(_) | Self::Target(_) => return l.is_manual,
+                Self::Angles(_) => return !l.is_manual,
+                _ => {}
+            }
+        }
         app.nav.is_locked && matches!(self, Self::OrthoHeight | Self::Zoom | Self::Pivot(_))
     }
     fn is_light_output(self) -> bool {
@@ -27,6 +36,9 @@ impl Field {
         )
     }
     fn slider_step(self, value: f32) -> f32 {
+        if self == Self::Temperature {
+            return 100.;
+        }
         if matches!(self, Self::Joint(..)) {
             return 0.5;
         }
@@ -61,6 +73,7 @@ impl Field {
             | Self::Size(_)
             | Self::WallHeight => M,
             Self::Scale => scene::STANDING_METRES,
+            Self::Finish(surfaces::Param::Radius) => M * 1000.,
             _ => 1.,
         }
     }
@@ -70,6 +83,13 @@ impl Field {
         match self {
             Self::SamplePower => (1u32 << shown.round() as u32).to_string(),
             Self::Temperature | Self::WhiteBalance | Self::Bounces => format!("{shown:.0}{suffix}"),
+            Self::Finish(_) if !suffix.is_empty() => {
+                let number = format!("{shown:.4}");
+                return format!(
+                    "{}{suffix}",
+                    number.trim_end_matches('0').trim_end_matches('.')
+                );
+            }
             Self::Finish(_) | Self::Intensity => {
                 if shown >= 100_000. {
                     return format!("{shown:.0}");
@@ -97,9 +117,14 @@ impl Field {
     }
     fn suffix(self) -> &'static str {
         match self {
+            Self::Finish(surfaces::Param::Thickness | surfaces::Param::Radius) => " mm",
+            Self::Finish(surfaces::Param::Depth) => " m",
+            Self::Finish(surfaces::Param::Luminance) => " cd/m²",
+            Self::Finish(surfaces::Param::GrainRotation) => "°",
             Self::StencilAngle
             | Self::Zoom
             | Self::Angles(_)
+            | Self::Roll
             | Self::Rotation(_)
             | Self::Joint(..)
             | Self::Azimuth
@@ -151,7 +176,7 @@ pub fn colour_dot(colour: [f32; 3]) -> Div {
         .bg(swatch(colour))
 }
 pub fn stack() -> Div {
-    col().gap(px(3.)).w_full()
+    col().gap(px(4.)).w_full()
 }
 pub fn segments(
     id: &'static str,
@@ -174,14 +199,48 @@ pub fn segments(
                         .min_w_0()
                         .flex_1()
                         .px_0()
-                        .when(is_selected, |b| {
-                            b.bg(rgb(0x60472d)).text_color(rgb(0xffcc89))
-                        })
+                        .when(is_selected, |b| b.bg(highlight()).text_color(rgb(accent())))
                 }),
         )
         .on_click(cx.listener(move |s, indices: &Vec<usize>, _, cx| select(s, indices[0], cx)))
 }
 
+pub fn toggle(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<gpui::SharedString>,
+    is_checked: bool,
+    apply: impl Fn(&bool, &mut Window, &mut gpui::App) + 'static,
+) -> gpui::base::Switch {
+    gpui::base::Switch::new(id)
+        .checked(is_checked)
+        .accessibility_label(label)
+        .flex_shrink_0()
+        .w(px(30.))
+        .h(px(17.))
+        .p(px(3.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .cursor_pointer()
+        .bg(rgb(if is_checked { accent() } else { 0x555459 }))
+        .when(is_checked, |d| d.justify_end())
+        .child(div().size(px(11.)).rounded_full().bg(rgb(if is_checked {
+            0x171719
+        } else {
+            0xe1dfe0
+        })))
+        .on_change(move |on, _, w, cx| apply(&on, w, cx))
+}
+pub fn switch_hint(
+    id: &'static str,
+    text: &'static str,
+    switch: gpui::base::Switch,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .child(switch)
+        .tooltip(move |w, cx| gpui::component::tooltip::Tooltip::new(text).build(w, cx))
+}
 pub fn check(
     id: &'static str,
     is_checked: bool,
@@ -189,16 +248,14 @@ pub fn check(
     apply: impl Fn(&mut App, bool) + 'static,
 ) -> Div {
     row()
-        .h(px(21.))
-        .child(
-            Switch::new(id)
-                .xsmall()
-                .color(rgb(GOLD))
-                .checked(is_checked)
-                .accessibility_label(id)
-                .on_change(cx.listener(move |s, v: &bool, _, cx| s.edit(cx, |a| apply(a, *v)))),
-        )
-        .child(id)
+        .h(px(26.))
+        .child(div().flex_1().child(id))
+        .child(toggle(
+            id,
+            id,
+            is_checked,
+            cx.listener(move |s, v: &bool, _, cx| s.edit(cx, |a| apply(a, *v))),
+        ))
 }
 impl Studio {
     pub fn begin_entry(
@@ -270,7 +327,11 @@ impl Studio {
         let step = match suffix {
             _ if field == Field::SamplePower => 0.1,
             _ if field.is_light_output() => (value / 100.).max(0.01),
-            _ if matches!(field, Field::Finish(_)) => 0.00001,
+            _ if matches!(field, Field::Finish(surfaces::Param::Abbe)) => 0.5,
+            _ if matches!(field, Field::Finish(surfaces::Param::Thickness)) => 0.1,
+            _ if matches!(field, Field::Finish(surfaces::Param::Depth)) => 0.01,
+            _ if matches!(field, Field::Finish(surfaces::Param::Radius)) => 0.00001,
+            _ if matches!(field, Field::Finish(_)) && suffix.is_empty() => 0.005,
             " K" => 25.,
             "°" => 0.5,
             " m" | " m/s" => 0.01 / M,
@@ -280,10 +341,11 @@ impl Studio {
         let number = row()
             .flex_1()
             .min_w_0()
-            .justify_center()
+            .justify_end()
+            .pr(px(6.))
             .bg(rgb(0x171719))
-            .rounded(px(4.))
-            .h(px(21.))
+            .rounded(px(6.))
+            .h(px(26.))
             .child(
                 div()
                     .font_family(Theme::global(cx).mono_font_family.clone())
@@ -317,20 +379,19 @@ impl Studio {
         items: &[(&'static str, Field, f32, [f32; 2])],
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut line = row().gap(px(5.));
+        let mut line = stack();
         for &(name, field, value, limits) in items {
             let color = match name {
-                "X" | "W" | "Dist" | "R" => 0xff8c80,
-                "Y" | "H" | "Alt" | "G" => 0x83e3a6,
-                "Z" | "Az" | "B" => 0x8ec5ff,
+                "X" | "R" => 0xff8c80,
+                "Y" | "G" => 0x83e3a6,
+                "Z" | "B" => 0x8ec5ff,
                 _ => MUTED,
             };
             line = line.child(
                 row()
-                    .flex_1()
-                    .min_w_0()
+                    .w_full()
                     .gap(px(4.))
-                    .child(div().text_color(rgb(color)).child(name))
+                    .child(div().w(px(84.)).text_color(rgb(color)).child(name))
                     .child(self.number(field, value, limits, cx)),
             );
         }
@@ -372,11 +433,6 @@ impl Studio {
                     move |x| x.ln_1p() / span,
                     move |t| (t * span).exp_m1().min(max),
                 ))
-            } else if matches!(field, Field::Finish(_)) && min == 0. {
-                slider.mapping(gpui::base::ValueMapping::custom(
-                    move |x| (x / max).cbrt(),
-                    move |t| (max * t.powi(3) * 100_000.).round() / 100_000.,
-                ))
             } else if matches!(field, Field::FlySpeed | Field::OrthoHeight) {
                 slider.mapping(gpui::base::ValueMapping::Logarithmic)
             } else {
@@ -407,27 +463,101 @@ impl Studio {
         if slider.read(cx).step_value() != step {
             slider.update(cx, |s, cx| s.set_step(step, w, cx));
         }
-        let bar = Slider::new(slider)
+        if field == Field::Temperature {
+            let bar = gradient_slider(slider, label, cx, 10, |t| {
+                swatch(Source::new(1., 2000. + 10000. * t).tint().to_array()).into()
+            });
+            return row()
+                .h(px(26.))
+                .gap(px(6.))
+                .child(div().flex_1().mx(px(6.)).child(bar))
+                .child(row().w(px(74.)).flex_shrink_0().child(self.number(
+                    field,
+                    value,
+                    [min, max],
+                    cx,
+                )));
+        }
+        let t = slider.read(cx).percentage().end;
+        let bar = gpui::base::Slider::new(slider)
             .horizontal()
             .disabled(field.is_locked(&self.app))
-            .accessibility_label(label);
+            .accessibility_label(label)
+            .w_full()
+            .child(
+                gpui::base::SliderTrack::new(slider)
+                    .w_full()
+                    .h(px(26.))
+                    .flex()
+                    .items_center()
+                    .child(
+                        gpui::base::SliderIndicator::new(slider)
+                            .relative()
+                            .w_full()
+                            .h(px(4.))
+                            .rounded_full()
+                            .bg(rgb(0x59595e))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(gpui::relative(t))
+                                    .rounded_full()
+                                    .bg(rgb(accent())),
+                            )
+                            .child(
+                                gpui::base::SliderThumb::new(slider)
+                                    .start(false)
+                                    .absolute()
+                                    .left(gpui::relative(t))
+                                    .ml(px(-5.5))
+                                    .top(px(-3.5))
+                                    .size(px(11.))
+                                    .rounded_full()
+                                    .bg(rgb(accent())),
+                            ),
+                    ),
+            );
+        let is_nested = matches!(field, Field::Finish(p) if !matches!(p, surfaces::Param::Metalness | surfaces::Param::Roughness | surfaces::Param::Ior));
+        let is_compact = is_nested || !matches!(field, Field::Finish(_)) && label.len() >= 11;
         row()
-            .h(px(23.))
+            .min_h(px(26.))
             .gap(px(6.))
+            .min_w_0()
+            .child(
+                row()
+                    .gap(px(2.))
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .when(is_nested, |d| d.text_size(px(11.5)))
+                            .line_height(px(15.))
+                            .whitespace_normal()
+                            .child(label),
+                    )
+                    .when_some(
+                        if let Field::Finish(p) = field {
+                            Some(p.tip())
+                        } else {
+                            None
+                        },
+                        |d, tip| d.child(tip),
+                    ),
+            )
             .child(
                 div()
-                    .text_size(px(12.))
-                    .flex_shrink_0()
-                    .mr_auto()
-                    .child(label),
+                    .w(px(if is_compact { 30. } else { 50. }))
+                    .min_w(px(20.))
+                    .mx(px(5.))
+                    .child(bar),
             )
-            .child(div().w(px(90.)).min_w(px(38.)).mx(px(4.)).child(bar))
-            .child(row().w(px(66.)).flex_shrink_0().child(self.number(
-                field,
-                value,
-                [min, max],
-                cx,
-            )))
+            .child(
+                row()
+                    .w(px(if is_compact { 52. } else { 65. }))
+                    .flex_shrink_0()
+                    .child(self.number(field, value, [min, max], cx)),
+            )
     }
 }
 
@@ -463,9 +593,9 @@ pub fn selector(id: &'static str, label: impl Into<gpui::SharedString>) -> Butto
         .dropdown_caret(true)
         .xsmall()
         .w_full()
-        .h(px(22.))
+        .h(px(26.))
         .bg(rgb(0x171719))
-        .rounded(px(4.))
+        .rounded(px(6.))
 }
 
 pub const CAMERA: &str = include_str!("../../../docs/camera-tooltips.txt");
@@ -481,6 +611,8 @@ pub fn help(
     gpui::component::popover::Popover::new(id)
         .trigger(
             icon_button("circle-question-mark", "Help", false)
+                .size(px(15.))
+                .p_0()
                 .accessibility_label(format!("Help for {title}")),
         )
         .content(move |_, _, cx| {
@@ -495,7 +627,7 @@ pub fn help(
                                 .flex_1()
                                 .min_w_0()
                                 .whitespace_normal()
-                                .text_color(rgb(GOLD))
+                                .text_color(rgb(accent()))
                                 .child(title.clone()),
                         )
                         .child(
@@ -532,42 +664,73 @@ pub fn setting_tip(doc: &'static str, group: &str, key: &str) -> Div {
         d.child(help(gpui::SharedString::from(title.clone()), title, text))
     })
 }
-pub fn disclosure(
-    title: &'static str,
-    is_open: bool,
-    body: Div,
-    cx: &mut Context<Studio>,
-    state: fn(&mut Desk) -> &mut bool,
-) -> impl IntoElement {
-    gpui::component::collapsible::Collapsible::new()
-        .motion_id(title)
-        .open(is_open)
-        .child(
-            action(title)
-                .ghost()
-                .w_full()
-                .aria_expanded(is_open)
-                .icon(icon(
-                    if is_open {
-                        "chevron-down"
-                    } else {
-                        "chevron-right"
-                    },
-                    14.,
-                ))
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    *state(&mut s.desk) = !is_open;
-                    cx.notify();
-                })),
-        )
-        .content(body)
+impl Desk {
+    pub fn group(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        is_nested: bool,
+        is_default_open: bool,
+        body: Div,
+        cx: &Context<Studio>,
+    ) -> Div {
+        self.group_with(id, title, is_nested, is_default_open, body, None, cx)
+    }
+    pub fn group_with(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        is_nested: bool,
+        is_default_open: bool,
+        body: Div,
+        accessory: Option<gpui::AnyElement>,
+        cx: &Context<Studio>,
+    ) -> Div {
+        let is_open = self.folds.get(id).copied().unwrap_or(is_default_open);
+        let button = Button::new(gpui::SharedString::from(format!("fold-{id}")))
+            .ghost()
+            .xsmall()
+            .flex_1()
+            .min_w_0()
+            .h(px(24.))
+            .px_0()
+            .aria_expanded(is_open)
+            .accessibility_label(title)
+            .child(
+                row()
+                    .w_full()
+                    .text_color(rgb(accent()))
+                    .child(icon(
+                        if is_open {
+                            "chevron-down"
+                        } else {
+                            "chevron-right"
+                        },
+                        12.,
+                    ))
+                    .child(heading(title).text_size(px(if is_nested { 11. } else { 13. }))),
+            )
+            .on_click(cx.listener(move |s, _, _, cx| {
+                s.desk.folds.insert(id, !is_open);
+                cx.notify();
+            }));
+        stack()
+            .gap_0()
+            .when(is_nested, |d| d.pl(px(10.)))
+            .child(
+                row()
+                    .border_t_1()
+                    .border_color(rgba(0xffffff20))
+                    .h(px(if is_nested { 30. } else { 36. }))
+                    .when(!is_nested, |d| d.ml(px(-10.)).pl(px(10.)))
+                    .child(button)
+                    .children(accessory),
+            )
+            .when(is_open, |d| d.child(body))
+    }
 }
-pub fn guide(
-    doc: &'static str,
-    is_open: bool,
-    cx: &mut Context<Studio>,
-    state: fn(&mut Desk) -> &mut bool,
-) -> impl IntoElement {
+pub fn guide(desk: &Desk, id: &'static str, doc: &'static str, cx: &Context<Studio>) -> Div {
+    let is_open = desk.folds.get(id).copied().unwrap_or(false);
     let mut body = stack();
     if is_open {
         let mut previous = "";
@@ -588,20 +751,81 @@ pub fn guide(
             );
         }
     }
-    disclosure("Setting guide", is_open, body, cx, state)
+    desk.group(id, "Setting guide", false, false, body, cx)
 }
 
-use gpui::component::color_picker::{ColorPickerEvent, ColorPickerState, ColorSelect};
+use gpui::component::color_picker::{ColorPickerEvent, ColorPickerState};
+fn gradient_slider(
+    state: &Entity<SliderState>,
+    label: &'static str,
+    cx: &gpui::App,
+    steps: usize,
+    colour: impl Fn(f32) -> gpui::Hsla,
+) -> gpui::base::Slider {
+    let t = state.read(cx).percentage().end;
+    let ramp = row()
+        .gap_0()
+        .size_full()
+        .rounded(px(6.))
+        .overflow_hidden()
+        .children((0..steps).map(|i| {
+            let stop = |j, t| gpui::linear_color_stop(colour(j as f32 / steps as f32), t);
+            div()
+                .flex_1()
+                .h_full()
+                .bg(gpui::linear_gradient(90., stop(i, 0.), stop(i + 1, 1.)))
+        }));
+    gpui::base::Slider::new(state)
+        .horizontal()
+        .accessibility_label(label)
+        .w_full()
+        .child(
+            gpui::base::SliderTrack::new(state)
+                .w_full()
+                .h(px(26.))
+                .flex()
+                .items_center()
+                .child(
+                    gpui::base::SliderIndicator::new(state)
+                        .relative()
+                        .w_full()
+                        .h(px(12.))
+                        .child(ramp)
+                        .child(
+                            gpui::base::SliderThumb::new(state)
+                                .start(false)
+                                .absolute()
+                                .left(gpui::relative(t))
+                                .ml(px(-7.))
+                                .top(px(-2.))
+                                .w(px(14.))
+                                .h(px(16.))
+                                .rounded(px(5.))
+                                .border_2()
+                                .border_color(rgb(0x171719))
+                                .p(px(1.))
+                                .child(
+                                    div()
+                                        .size_full()
+                                        .rounded(px(3.))
+                                        .border_2()
+                                        .border_color(rgb(0xffffff)),
+                                ),
+                        ),
+                ),
+        )
+}
 
 #[derive(Clone, Copy, Hash, Eq, PartialEq)]
 pub enum ColourTarget {
+    Accent,
     Shape,
     Material(surfaces::Colour),
     Light,
     Gel,
     Paint,
 }
-fn linear_rgb(colour: gpui::Hsla) -> [f32; 3] {
+pub fn linear_rgb(colour: gpui::Hsla) -> [f32; 3] {
     let v: gpui::Rgba = colour.into();
     [v.r, v.g, v.b].map(|c| {
         if c <= 0.04045 {
@@ -641,11 +865,24 @@ impl Studio {
                     return;
                 };
                 let rgb = linear_rgb(*c);
+                if target == ColourTarget::Accent {
+                    let v: gpui::Rgba = (*c).into();
+                    let [r, g, b] = [v.r, v.g, v.b].map(|x| (x * 255.).round() as u32);
+                    ACCENT.set(r << 16 | g << 8 | b);
+                    apply_accent(cx);
+                    s.desk.save_layout();
+                    cx.notify();
+                    return;
+                }
                 let paint = s.desk.build.paint;
                 let a = &mut s.app;
                 a.begin_edit();
                 match target {
+                    ColourTarget::Accent => unreachable!(),
                     ColourTarget::Shape => {
+                        if let Some(&Item::Figure(i)) = a.selection.last() {
+                            a.s.figures[i].pose_mut().material.color = rgb;
+                        }
                         if let Some(&Item::Shape(i)) = a.selection.last() {
                             a.editor_mut().objects.items[i].material.color = rgb;
                         }
@@ -654,8 +891,7 @@ impl Studio {
                     ColourTarget::Light | ColourTarget::Gel => {
                         if let Some(src) = a.source(a.lights.selected) {
                             if target == ColourTarget::Light {
-                                src.colour = Some(rgb);
-                                src.is_temperature = false;
+                                src.set_colour(rgb);
                             } else {
                                 src.gel = Some(rgb);
                             }
@@ -684,7 +920,11 @@ impl Studio {
         if !state.read(cx).is_open() && state.read(cx).value() != Some(value) {
             state.update(cx, |s, cx| s.set_value(value, w, cx));
         }
-        ColorSelect::new(state).xsmall().accessibility_label(label)
+        ColorSelect {
+            state: state.clone(),
+            label,
+            featured: vec![],
+        }
     }
 }
 
@@ -701,7 +941,7 @@ fn picker_preserves_linear_channels_through_srgb() {
 #[test]
 fn inspector_numbers_distinguish_small_material_changes_and_bright_lights() {
     for (field, value, expected) in [
-        (Field::Finish(surfaces::Param::Radius), 0.00005, "0.00005"),
+        (Field::Finish(surfaces::Param::Radius), 0.00005, "0.0448 mm"),
         (Field::Finish(surfaces::Param::Coat), 0.702, "0.702"),
         (Field::Finish(surfaces::Param::Ior), 1.5, "1.50"),
         (Field::Intensity, 0., "0.00"),
@@ -733,5 +973,186 @@ fn sample_entry_round_trips_supported_counts_and_rejects_other_values() {
     }
     for text in ["0", "3", "4.5", "-2", "8192", "NaN"] {
         assert_eq!(input.parse(text), None);
+    }
+}
+
+#[derive(gpui::IntoElement)]
+pub struct ColorSelect {
+    state: Entity<ColorPickerState>,
+    label: &'static str,
+    featured: Vec<gpui::Hsla>,
+}
+impl ColorSelect {
+    pub fn featured_colors(mut self, colours: Vec<gpui::Hsla>) -> Self {
+        self.featured = colours;
+        self
+    }
+}
+impl gpui::RenderOnce for ColorSelect {
+    fn render(self, w: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
+        use gpui::Focusable;
+        use gpui::component::{Colorize, popover::Popover, theme};
+        let state = self.state;
+        let is_open = state.read(cx).is_open();
+        let value = state.read(cx).value().unwrap_or_default();
+        let open_state = state.clone();
+        let click_state = state.clone();
+        let popup = Popover::new(("colour-popup", state.entity_id()))
+            .open(is_open)
+            .w(px(286.))
+            .on_open_change(move |open: &bool, _, cx| {
+                click_state.update(cx, |p, cx| p.set_open(*open, cx))
+            })
+            .trigger_style(gpui::StyleRefinement::default().w_full())
+            .trigger(
+                Button::new(("colour", state.entity_id()))
+                    .xsmall()
+                    .w_full()
+                    .h(px(26.))
+                    .px(px(5.))
+                    .bg(rgb(0x171719))
+                    .child(
+                        row()
+                            .w_full()
+                            .justify_between()
+                            .child(div().w(px(24.)).h(px(20.)).rounded(px(4.)).bg(value))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .font_family(Theme::global(cx).mono_font_family.clone())
+                                    .child(value.to_hex()),
+                            ),
+                    ),
+            );
+        let base = gpui::base::ColorPicker::new(("picker", state.entity_id()))
+            .open(is_open)
+            .w_full()
+            .track_focus(&state.focus_handle(cx))
+            .accessibility_label(self.label)
+            .on_open_change(move |open, _, cx| open_state.update(cx, |p, cx| p.set_open(open, cx)));
+        if !is_open {
+            if state.read(cx).active_tab() != 0 {
+                state.update(cx, |p, cx| p.set_active_tab(0, cx));
+            }
+            return base.child(popup);
+        }
+        state.update(cx, |p, cx| p.sync_pending_value(w, cx));
+        let picker = state.read(cx);
+        let active = picker.active_tab();
+        let mut content =
+            stack()
+                .gap(px(8.))
+                .when(self.label != "Accent colour", |d| {
+                    d.child(
+                        row().children(["HSLA", "Palette"].into_iter().enumerate().map(
+                            |(i, name)| {
+                                let tab = state.clone();
+                                choice(("colour-tab", i), name.into(), i == active).on_click(
+                                    move |_, _, cx| tab.update(cx, |p, cx| p.set_active_tab(i, cx)),
+                                )
+                            },
+                        )),
+                    )
+                });
+        let c = picker.displayed_color().unwrap_or(value);
+        if active == 0 {
+            let sliders = picker.sliders();
+            for (i, (label, slider, number)) in [
+                ("Hue", sliders.hue(), c.h * 360.),
+                ("Saturation", sliders.saturation(), c.s * 100.),
+                ("Lightness", sliders.lightness(), c.l * 100.),
+                ("Alpha", sliders.alpha(), c.a * 100.),
+            ]
+            .into_iter()
+            .take(if self.label == "Accent colour" { 3 } else { 4 })
+            .enumerate()
+            {
+                let bar =
+                    gradient_slider(slider, label, cx, if i == 0 { 6 } else { 2 }, |t| match i {
+                        0 => gpui::hsla(t, 1., 0.5, 1.),
+                        1 => gpui::hsla(c.h, t, c.l, 1.),
+                        2 => gpui::hsla(c.h, c.s, t, 1.),
+                        _ => gpui::hsla(c.h, c.s, c.l, t),
+                    });
+                content = content.child(
+                    row()
+                        .child(div().w(px(70.)).child(label))
+                        .child(div().flex_1().mx(px(7.)).child(bar))
+                        .child(div().w(px(32.)).text_right().child(format!("{number:.0}"))),
+                );
+            }
+        } else {
+            let palette = |index: usize, colors: Vec<gpui::Hsla>| {
+                row()
+                    .gap(px(3.))
+                    .children(colors.into_iter().enumerate().map(|(i, color)| {
+                        let select = state.clone();
+                        let hover = state.clone();
+                        gpui::base::ColorSwatch::new(("colour", index * 32 + i), color)
+                            .selected(value == color)
+                            .size(px(18.))
+                            .rounded(px(2.))
+                            .bg(color)
+                            .on_hover(move |color, is_hovered, w, cx| {
+                                if is_hovered {
+                                    hover.update(cx, |p, cx| p.preview_color(color, w, cx));
+                                }
+                            })
+                            .on_click(move |color, _, w, cx| {
+                                select.update(cx, |p, cx| p.select_color(color, w, cx))
+                            })
+                    }))
+            };
+            let featured = if self.featured.is_empty() {
+                let t = Theme::global(cx);
+                vec![
+                    t.red,
+                    t.red_light,
+                    t.blue,
+                    t.blue_light,
+                    t.green,
+                    t.green_light,
+                    t.yellow,
+                    t.yellow_light,
+                    t.cyan,
+                    t.cyan_light,
+                    t.magenta,
+                    t.magenta_light,
+                ]
+            } else {
+                self.featured
+            };
+            content = content.child(palette(0, featured));
+            let mut rows = stack().gap(px(3.));
+            let scales = [950, 900, 800, 700, 600, 500, 400, 300, 200, 100, 50];
+            for (i, color) in [
+                theme::stone as fn(usize) -> gpui::Hsla,
+                theme::red,
+                theme::orange,
+                theme::yellow,
+                theme::green,
+                theme::cyan,
+                theme::blue,
+                theme::purple,
+                theme::pink,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                rows = rows.child(palette(i + 1, scales.map(color).to_vec()));
+            }
+            content = content.child(rows);
+        }
+        content = content.child(
+            row()
+                .child(
+                    div()
+                        .size(px(20.))
+                        .rounded(px(3.))
+                        .bg(picker.preview().unwrap_or(c)),
+                )
+                .child(Input::new(picker.hex_input()).small()),
+        );
+        base.child(popup.child(content))
     }
 }

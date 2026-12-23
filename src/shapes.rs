@@ -114,7 +114,7 @@ impl Shape {
         }
         (u.y.abs() * self.size.x + v.y.abs() * self.size.y + w.y.abs() * self.size.z) * 0.5
     }
-    pub fn record(&self) -> [[f32; 4]; 11] {
+    pub fn record(&self) -> [[f32; 4]; 5 + crate::material::LAYER_ROWS] {
         let kind = match self.kind {
             Kind::Block => 0.,
             Kind::Sphere => 1.,
@@ -122,21 +122,17 @@ impl Shape {
             Kind::Plane => 3.,
         };
         let (u, v) = self.plane_axes();
-        let [layer, weights, details, emission, coat, diffuse] = self.material.layers();
-        [
+        let mut record = [[0.; 4]; 5 + crate::material::LAYER_ROWS];
+        record[..5].copy_from_slice(&[
             self.center.extend(kind).to_array(),
             (self.size * 0.5).extend(self.material.kind()).to_array(),
             self.material.record(),
             u.extend(self.material.ior).to_array(),
             // Wall blocks use the negative image slot to select the reverse face colour.
             v.extend(if self.is_wall { -1. } else { 0. }).to_array(),
-            layer,
-            weights,
-            details,
-            emission,
-            coat,
-            diffuse,
-        ]
+        ]);
+        record[5..].copy_from_slice(&self.material.layers());
+        record
     }
     pub fn resize_from_base(&mut self, previous_height: f32) {
         match self.kind {

@@ -20,6 +20,7 @@ pub enum Drag {
         pivot: Vec3,
         is_dragged: bool,
         build_view: Option<Rect>,
+        is_orbit_enabled: bool,
     },
     Look {
         last: Pos2,
@@ -27,7 +28,9 @@ pub enum Drag {
         is_descending: bool,
     },
     Pivot(Pos2, f32),
-    Move(Pos2, f32, Option<usize>, Vec3),
+    Move(Pos2, f32, usize, Vec3),
+    Scale(ui::gizmo::Sizing),
+    Toolbar(Vec2),
     Joint(usize, usize, camera::Ring, Pos2),
     Rotate {
         axis: usize,
@@ -43,13 +46,15 @@ pub enum Drag {
     Scrub(ui::Scrub),
 }
 impl App {
-    pub fn handle_center(&self, view: Rect) -> Option<(Pos2, f32)> {
+    pub fn handle_pivot(&self) -> Option<Vec3> {
         if self.nav.is_clean {
             return None;
         }
         let world = match self.tab {
             Tab::Scene | Tab::Builder => match *self.selection.last()? {
-                Item::Figure(i) if self.s.figures[i].is_visible => self.s.figures[i].center(),
+                Item::Figure(i) if self.s.figures[i].is_visible => {
+                    self.figure_pivot(&self.s.figures[i])
+                }
                 Item::Shape(i) if self.editor().shapes()[i].is_visible => {
                     self.editor().shapes()[i].center
                 }
@@ -68,10 +73,7 @@ impl App {
             }
             _ => return None,
         };
-        self.s
-            .camera
-            .project(view, world)
-            .filter(|(p, _)| view.contains(*p))
+        Some(world)
     }
     pub fn translate(&mut self, delta: Vec3) {
         if self.tab == Tab::Lights
@@ -140,6 +142,17 @@ impl Studio {
         } else {
             false
         };
+        if e.button == MouseButton::Left
+            && !e.modifiers.alt
+            && !e.modifiers.control
+            && !is_posing
+            && let Some(gizmo) = self.app.gizmo(view, self.desk.gizmo.mode)
+            && let Some(drag) = gizmo.press(p)
+        {
+            self.drag = Some(drag);
+            cx.notify();
+            return;
+        }
         if !self.app.nav.is_clean
             && e.button == MouseButton::Left
             && !e.modifiers.alt
@@ -160,7 +173,7 @@ impl Studio {
                 .lamp_handles(view)
                 .filter(|(_, center, _)| center.distance(p) <= 16.)
                 .min_by(|a, b| a.1.distance(p).total_cmp(&b.1.distance(p)));
-            if let Some((i, _, scale)) = lamp {
+            if let Some((i, _, _)) = lamp {
                 self.switch_tab(Tab::Lights, cx);
                 self.app.pane = None;
                 self.app
@@ -168,7 +181,6 @@ impl Studio {
                     .choose(Inspect::Lamp(i), e.modifiers.control);
                 if !e.modifiers.control {
                     self.app.lights.is_aiming = false;
-                    self.drag = Some(Drag::Move(p, scale, None, Vec3::ZERO));
                 }
                 return;
             }
@@ -183,35 +195,6 @@ impl Studio {
         };
         match e.button {
             MouseButton::Left => {
-                if !e.modifiers.alt
-                    && !e.modifiers.control
-                    && !is_posing
-                    && let Some((center, scale)) = a.handle_center(view)
-                {
-                    let length = if a.tab == Tab::Builder { 76. } else { 55. };
-                    let axis = (0..3).find(|&i| p.distance(center + camera.axis(i) * length) < 13.);
-                    if axis.is_some() || p.distance(center) < 9. {
-                        self.drag = Some(Drag::Move(p, scale, axis, Vec3::ZERO));
-                        return;
-                    }
-                    if a.tab == Tab::Builder
-                        && let Some((axis, ring)) = a.builder_handles(view, scale).ring_at(p)
-                        && let Some(item) = a.selection.last()
-                    {
-                        let initial = match *item {
-                            Item::Shape(i) => a.editor().shapes()[i].rotation,
-                            Item::Figure(i) => a.s.figures[i].pose().angles[0],
-                        };
-                        self.drag = Some(Drag::Rotate {
-                            axis,
-                            ring,
-                            initial,
-                            start: p,
-                            degrees: 0.,
-                        });
-                        return;
-                    }
-                }
                 if matches!(a.tab, Tab::Materials | Tab::Lights)
                     && !e.modifiers.alt
                     && a.s.room.panes().next().is_some()
@@ -239,7 +222,7 @@ impl Studio {
                     && !e.modifiers.alt
                 {
                     if a.tab == Tab::Builder {
-                        self.desk.build.tool = ui::room_tools::Tool::Object;
+                        self.desk.build = Default::default();
                     }
                     if e.modifiers.control
                         || !a.selection.contains(&item)
@@ -247,18 +230,16 @@ impl Studio {
                     {
                         a.choose(hit, e.modifiers.control);
                     }
-                    if !e.modifiers.control
-                        && !is_posing
-                        && let Some((_, scale)) = camera.project(view, a.orbit_selection())
-                    {
-                        self.drag = Some(Drag::Move(p, scale, None, Vec3::ZERO));
-                    }
                 } else if !a.nav.is_locked || a.tab == Tab::Builder {
                     self.drag = Some(Drag::Orbit {
                         last: p,
                         pivot,
                         is_dragged: false,
                         build_view: (a.tab == Tab::Builder && !e.modifiers.alt).then_some(view),
+                        is_orbit_enabled: a.tab != Tab::Builder
+                            || (self.desk.build.is_idle()
+                                && a.selection.is_empty()
+                                && hit.is_none()),
                     });
                 } else {
                     a.choose(None, false);
@@ -330,20 +311,9 @@ impl Studio {
                 }
                 *last = p;
                 a.begin_edit();
-                let motion = if let Some(i) = *axis {
-                    let mut d = Vec3::ZERO;
-                    d[i] = delta.dot(a.s.camera.axis(i)) / *scale;
-                    d
-                } else {
-                    a.s.camera.drag(delta, *scale)
-                };
+                let motion = Vec3::AXES[*axis] * (delta.dot(a.s.camera.axis(*axis)) / *scale);
                 if a.tab == Tab::Builder {
                     let mut delta = motion;
-                    if axis.is_none() {
-                        delta -=
-                            a.s.camera.forward() * (delta.y / a.s.camera.forward().y.min(-0.01));
-                        delta.y = 0.;
-                    }
                     if a.s.room.is_snapping {
                         *remainder += delta;
                         delta = (*remainder / a.s.room.grid).round() * a.s.room.grid;
@@ -358,14 +328,19 @@ impl Studio {
                 last,
                 pivot,
                 is_dragged,
+                is_orbit_enabled,
                 ..
             } => {
                 if !*is_dragged && p.distance(*last) < 2. {
                     return;
                 }
                 *is_dragged = true;
+                if !*is_orbit_enabled {
+                    return;
+                }
                 let mut delta = p - *last;
                 if a.tab == Tab::Builder {
+                    delta = -delta;
                     delta.y = ((a.s.camera.pitch + delta.y * 0.005).clamp(-1.5, -0.15)
                         - a.s.camera.pitch)
                         / 0.005;
@@ -387,6 +362,15 @@ impl Studio {
                 }
                 a.s.camera.fly(p - *last, Vec3::ZERO, 0., 0.);
                 *last = p;
+            }
+            Drag::Toolbar(offset) => {
+                self.desk.gizmo.position = Some(p - *offset);
+                cx.notify();
+                return;
+            }
+            Drag::Scale(sizing) => {
+                a.begin_edit();
+                sizing.apply(a, p);
             }
             Drag::Panel(grab) => {
                 self.desk.move_panel(grab, p);
@@ -414,6 +398,9 @@ impl Studio {
     }
     pub fn release(&mut self, cx: &mut Context<Self>) {
         let mut drag = self.drag.take();
+        if matches!(drag, Some(Drag::Panel(_))) {
+            self.desk.save_layout();
+        }
         if let Some(Drag::Opening(d)) = drag {
             self.finish_opening(d, cx);
             return;
@@ -448,6 +435,7 @@ impl Studio {
                     | Drag::Rotate { .. }
                     | Drag::Joint(..)
                     | Drag::Move(..)
+                    | Drag::Scale(..)
                     | Drag::Slider
                     | Drag::Scrub(_)
             )
@@ -619,7 +607,7 @@ impl Studio {
                 }
                 "escape" => {
                     self.release(cx);
-                    self.desk.build = Default::default();
+                    self.desk.build = ui::room_tools::Building::idle();
                     self.app.choose(None, false);
                     self.notice = Some(Notice::Dismiss);
                     self.app.nav.is_clean = false;

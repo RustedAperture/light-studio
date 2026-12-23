@@ -194,7 +194,7 @@ impl Launch {
             app.import_stencil(&mask).map_err(anyhow::Error::msg)?;
             app.tab = Tab::Lights;
         }
-        let mut desk = Desk::default();
+        let mut desk = Desk::load();
         if let Some(workspace) = workspace {
             match workspace.as_str() {
                 "scene" | "environment" => app.tab = Tab::Scene,

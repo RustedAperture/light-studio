@@ -46,17 +46,39 @@ fn diffuse_response(surface:vec4f,n:vec3f,v:vec3f,l:vec3f)->vec3f{
     return a*(rho*(1.+r*angular)+multiple*r*loss);
 }
 
+// Reciprocal stretch preserves the GGX slope area. Sampling and both densities
+// must use the same tangent frame and the same projected masking width.
+var<private> stretch:vec2f=vec2f(1.);
+var<private> grain_angle:f32;
+fn aspect(amount:f32)->vec2f{
+    let ratio=sqrt(1.-.9*amount);
+    return vec2f(1./ratio,ratio);
+}
+fn grain_frame(n:vec3f)->mat3x3f{
+    let t=normalize(cross(n,select(vec3f(0,0,1),vec3f(1,0,0),abs(n.z)>.99)));
+    let u=cos(grain_angle)*t+sin(grain_angle)*cross(n,t);
+    return mat3x3f(u,cross(n,u),n);
+}
+fn width_for(n:vec3f,v:vec3f,a:f32)->f32{
+    if stretch.x==1.{return a;}
+    let xy=(v*grain_frame(n)).xy;
+    return a*length(xy*stretch)/max(1e-7,length(xy));
+}
+fn slope_squared(n:vec3f,m:vec3f)->f32{
+    if stretch.x==1.{let s=cross(n,m);return dot(s,s);}
+    let xy=(m*grain_frame(n)).xy/stretch;
+    return dot(xy,xy);
+}
 fn response(surface:vec4f,n:vec3f,v:vec3f,l:vec3f,kind:u32,eta:f32,strength:f32)->vec3f{
     let rough=surface.w;
     if kind==0u{return diffuse_response(surface,n,v,l)*INV_PI;}
     let alpha=rough*rough;
     let nh=clamp(dot(n,normalize(v+l)),0.,1.);
-    let slope=cross(n,normalize(v+l));
-    let den=dot(slope,slope)+nh*nh*alpha*alpha;
+    let den=slope_squared(n,normalize(v+l))+nh*nh*alpha*alpha;
     let nv=max(0.,dot(n,v));
     let nl=max(0.,dot(n,l));
     if nv<=0. || nl<=0. || alpha==0.{return vec3f(0);}
-    let g=smith(nv,alpha)*smith(nl,alpha)/(4.*nv*nl);
+    let g=smith(nv,width_for(n,v,alpha))*smith(nl,width_for(n,l,alpha))/(4.*nv*nl);
     let spec=INV_PI*alpha*alpha*g/(den*den);
     if kind==1u{return reflectance(surface.rgb,dot(normalize(v+l),v))*spec;}
     let f=fresnel(dot(normalize(v+l),v),eta);
@@ -75,9 +97,8 @@ fn smith(c:f32,a:f32)->f32{
 // Dupuy & Benyoub (2023), spherical cap in stretched tangent space.
 fn cap_normal(n:vec3f,v:vec3f,a:f32,u:vec2f)->vec3f{
     if a==0.{return n;}
-    let t=normalize(cross(n,select(vec3f(0,0,1),vec3f(1,0,0),abs(n.z)>.99)));
-    let basis=mat3x3f(t,cross(n,t),n);
-    let scale=vec3f(a,a,1.);
+    let basis=grain_frame(n);
+    let scale=vec3f(a*stretch,1.);
     let view=normalize(scale*(v*basis));
     let z=1.-u.x*(1.+view.z);
     let phi=6.283185307*u.y;
@@ -104,7 +125,7 @@ fn sample_surface(h:Hit,ray:vec3f,n:vec3f,g:vec3f,eta:f32,strength:f32,is_camera
     var m=n;
     var fraction=1.;
     if a>0.{
-        if h.kind==1u{fraction=cap_fraction(max(0.,dot(n,-ray)),a);}
+        if h.kind==1u && stretch.x==1.{fraction=cap_fraction(max(0.,dot(n,-ray)),a);}
         m=cap_normal(n,-ray,a,vec2f(fraction*random(),random()));
     }
     let c=clamp(-dot(ray,m),0.,1.);
@@ -123,7 +144,7 @@ fn sample_surface(h:Hit,ray:vec3f,n:vec3f,g:vec3f,eta:f32,strength:f32,is_camera
     if cosine<=0. || side*dot(wi,g)<=0.{return SurfaceEvent(wi,0.,c,crosses);}
     // With visible normals and Fresnel branching, D, G1(view), branch
     // probability and the direction Jacobian cancel in f |cos| / pdf.
-    var weight=fraction*select(smith(cosine,a),1.,sheet && crosses);
+    var weight=fraction*select(smith(cosine,width_for(n,wi,a)),1.,sheet && crosses);
     if crosses && !sheet && is_camera {weight*=eta*eta;}
     return SurfaceEvent(normalize(wi),weight,c,crosses);
 }
@@ -187,13 +208,12 @@ fn reflection_pdf(h:Hit,n:vec3f,v:vec3f,l:vec3f,eta:f32,strength:f32)->f32{
     let a=h.surface.w*h.surface.w;
     if a==0.{return 0.;}
     let m=normalize(v+l);
-    let slope=cross(n,m);
-    let den=dot(slope,slope)+pow(a*dot(n,m),2.);
+    let den=slope_squared(n,m)+pow(a*dot(n,m),2.);
     let f=fresnel(dot(m,v),eta);
     var branch=1.;
-    if h.kind==1u{branch=1./cap_fraction(nv,a);}
+    if h.kind==1u{if stretch.x==1.{branch=1./cap_fraction(nv,a);}}
     else{branch=reflection_probability(f,strength,h.kind==3u);}
-    return branch*smith(nv,a)*INV_PI*a*a/(4.*nv*den*den);
+    return branch*smith(nv,width_for(n,v,a))*INV_PI*a*a/(4.*nv*den*den);
 }
 
 fn mis(pdf:f32,other:f32)->f32{
@@ -237,8 +257,7 @@ fn transmission_pdf(h:Hit,n:vec3f,v:vec3f,l:vec3f,eta:f32,strength:f32)->f32{
     let f=fresnel(vm,eta);
     if f>=1.{return 0.;}
     let a=h.surface.w*h.surface.w;
-    let slope=cross(n,m);
-    let den=dot(slope,slope)+pow(a*dot(n,m),2.);
+    let den=slope_squared(n,m)+pow(a*dot(n,m),2.);
     let visible=smith(nv,a)*vm/nv*INV_PI*a*a/(den*den);
     return (1.-reflection_probability(f,strength,false))*visible*(-lm)/length2;
 }

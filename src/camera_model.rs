@@ -180,6 +180,7 @@ pub(crate) struct Ring {
 }
 
 impl Ring {
+    #[cfg(feature = "legacy")]
     pub fn project(self, camera: Camera, view: Rect) -> Vec<Pos2> {
         let (u, v) = self.normal.any_orthonormal_pair();
         (0..=96)

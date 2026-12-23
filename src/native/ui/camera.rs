@@ -75,7 +75,7 @@ impl Studio {
         if !is_available && !value.trim().is_empty() {
             body = body.child(
                 div()
-                    .text_color(rgb(GOLD))
+                    .text_color(rgb(accent()))
                     .text_size(px(12.))
                     .child("View name already in use"),
             );
@@ -183,6 +183,10 @@ impl Studio {
             "Framing",
             key,
         ));
+        let projection = self
+            .desk
+            .group("projection-group", "Projection", true, true, body, cx);
+        let mut body = stack();
         let orbit = segments(
             "orbit",
             [
@@ -203,19 +207,16 @@ impl Studio {
         )
         .disabled(is_locked);
         body = body.child(with_help(
-            row()
-                .child("Orbit")
-                .child(div().flex_1().min_w_0().child(orbit))
-                .child(
-                    action("Aim")
-                        .disabled(is_locked)
-                        .tooltip("Centre the orbit target")
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.app.aim_camera();
-                            s.submit(false);
-                            cx.notify();
-                        })),
-                ),
+            row().child(div().flex_1().min_w_0().child(orbit)).child(
+                action("Aim")
+                    .disabled(is_locked)
+                    .tooltip("Centre the orbit target")
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.app.aim_camera();
+                        s.submit(false);
+                        cx.notify();
+                    })),
+            ),
             "Navigation",
             "Orbit target",
         ));
@@ -226,7 +227,18 @@ impl Studio {
                 "Pivot X / Y / Z",
             ));
         }
-        body = body.child(with_help(
+        let orbit = self
+            .desk
+            .group("orbit-group", "Orbit target", true, true, body, cx);
+        let framing = self.desk.group(
+            "framing",
+            "Framing",
+            false,
+            true,
+            stack().child(projection).child(orbit),
+            cx,
+        );
+        let mut body = stack().child(with_help(
             self.control(
                 Field::FlySpeed,
                 "Fly speed",
@@ -238,33 +250,28 @@ impl Studio {
             "Navigation",
             "Fly speed",
         ));
-        body = body.child(controls::disclosure(
-            "Navigation shortcuts",
-            self.desk.is_navigation_open,
-            stack()
-                .text_color(rgb(MUTED))
-                .text_size(px(12.))
-                .child("Drag empty space to orbit")
-                .child("Right-drag to look · Scroll to zoom")
-                .child("WASD to fly · Space to rise")
-                .child("Hold Ctrl while looking to descend"),
-            cx,
-            |desk| &mut desk.is_navigation_open,
-        ));
-        let d = self.app.s.display;
         body = body.child(
-            row()
-                .justify_between()
-                .border_t_1()
-                .border_color(rgba(0xffffff20))
-                .pt(px(4.))
-                .child(heading("Exposure and colour"))
-                .child(
-                    icon_button("rotate-ccw", "Reset exposure and colour", false).on_click(
-                        cx.listener(|s, _, _, cx| s.edit(cx, |a| a.s.display = Default::default())),
-                    ),
-                ),
+            self.desk.group(
+                "nav-shortcuts",
+                "Navigation shortcuts",
+                true,
+                false,
+                stack()
+                    .text_color(rgb(MUTED))
+                    .text_size(px(12.))
+                    .child("Drag empty space to orbit")
+                    .child("Right-drag to look · Scroll to zoom")
+                    .child("WASD to fly · Space to rise")
+                    .child("Hold Ctrl while looking to descend"),
+                cx,
+            ),
         );
+        let navigation = self
+            .desk
+            .group("navigation", "Navigation", false, false, body, cx);
+        let d = self.app.s.display;
+        let mut body = stack();
+        let mut balance = stack();
         let exposure = "Exposure and colour";
         body = body.child(with_help(
             check("Auto exposure", d.is_auto, cx, |a, v| {
@@ -279,7 +286,7 @@ impl Studio {
                 "Compensation",
                 "Exposure compensation",
                 d.stops,
-                [-12., 12.],
+                [-20., 12.],
             ),
             (
                 Field::WhiteBalance,
@@ -290,11 +297,16 @@ impl Studio {
             ),
             (Field::Tint, "Tint", "White balance tint", d.tint, [-1., 1.]),
         ] {
-            body = body.child(with_help(
+            let control = with_help(
                 self.control(field, label, value, limits, w, cx),
                 exposure,
                 key,
-            ));
+            );
+            if field == Field::Exposure {
+                body = body.child(control);
+            } else {
+                balance = balance.child(control);
+            }
         }
         const CURVES: [(ToneCurve, &str); 3] = [
             (ToneCurve::Reinhard, "Reinhard"),
@@ -307,7 +319,21 @@ impl Studio {
             cx,
             |s, i, cx| s.edit(cx, |a| a.s.display.curve = CURVES[i].0),
         );
-        body.child(with_help(div().child(curves), exposure, "Tone mapping"))
+        let exposure_body = body.child(with_help(div().child(curves), exposure, "Tone mapping"));
+        let balance =
+            balance.child(action("Reset exposure and colour").on_click(
+                cx.listener(|s, _, _, cx| s.edit(cx, |a| a.s.display = Default::default())),
+            ));
+        let colour = stack()
+            .child(
+                self.desk
+                    .group("exposure", "Exposure", true, true, exposure_body, cx),
+            )
+            .child(
+                self.desk
+                    .group("white-balance", "White balance", true, true, balance, cx),
+            );
+        let aids = stack()
             .child(with_help(
                 check("Highlight clipping", d.is_clipping_visible, cx, |a, v| {
                     a.s.display.is_clipping_visible = v
@@ -316,8 +342,7 @@ impl Studio {
                 "Highlight clipping",
             ))
             .child(
-                row()
-                    .justify_between()
+                stack()
                     .child(
                         row()
                             .child(check("Greyscale", self.app.s.is_greyscale, cx, |a, v| {
@@ -332,13 +357,20 @@ impl Studio {
                             }))
                             .child(setting_tip(CAMERA, "View aids", "Hide guides")),
                     ),
-            )
-            .child(controls::guide(
-                CAMERA,
-                self.desk.is_camera_guide_open,
+            );
+        stack()
+            .child(framing)
+            .child(self.desk.group(
+                "camera-colour",
+                "Exposure and colour",
+                false,
+                true,
+                colour,
                 cx,
-                |d| &mut d.is_camera_guide_open,
             ))
+            .child(self.desk.group("aids", "View aids", false, false, aids, cx))
+            .child(navigation)
+            .child(controls::guide(&self.desk, "camera-guide", CAMERA, cx))
     }
 }
 #[test]

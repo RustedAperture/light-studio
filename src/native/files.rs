@@ -170,7 +170,7 @@ impl Studio {
                             app.follow_targets();
                             s.app = app;
                             s.path = path;
-                            s.desk = Default::default();
+                            s.desk = Desk::load();
                             s.poses.selected = None;
                             s.sliders.clear();
                             s.keys.clear();

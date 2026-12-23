@@ -23,6 +23,17 @@ fn select(list: &mut Vec<Item>, item: Option<Item>, is_multi: bool) {
     }
 }
 impl App {
+    pub fn figure_pivot(&self, f: &crate::scene::Mannequin) -> glam::Vec3 {
+        if let Some((_, id @ crate::scene::Figure::Static(base))) =
+            self.r.models.iter().find(|(name, _)| name == &f.model)
+            && let Some(mesh) = self.r.static_meshes.get(id)
+        {
+            let transform = crate::rig::static_transform(mesh, *base as usize, f.pose().angles[0]);
+            return f.position + transform.transform_point3(glam::Vec3::Y * 1.06) * f.scale;
+        }
+        f.center()
+    }
+
     pub fn orbit_selection(&self) -> glam::Vec3 {
         if let Some(center) = self.editors[self.s.is_study as usize].selected_center() {
             return center;
@@ -32,7 +43,7 @@ impl App {
             && f.is_visible
             && !self.selection.is_empty()
         {
-            return f.center();
+            return self.figure_pivot(f);
         }
         glam::Vec3::Y
     }
@@ -95,12 +106,19 @@ impl App {
                         }
                     }
                 }
-            } else if let Some((q, k)) = camera.project(view, f.center())
-                && (q.x - p.x).abs() < k * f.scale * 0.3
-                && (q.y - p.y).abs() < k * f.scale
-                && (f.center() - origin).dot(dir) < best
+            } else if let Some((_, id @ crate::scene::Figure::Static(base))) =
+                self.r.models.iter().find(|(name, _)| name == &f.model)
+                && let Some(mesh) = self.r.static_meshes.get(id)
+                && let Some(t) = crate::rig::bvh::hit_static(
+                    mesh,
+                    *base as usize,
+                    f.pose().angles[0],
+                    (origin - f.position) / f.scale,
+                    dir,
+                )
+                && t * f.scale < best
             {
-                best = (f.center() - origin).dot(dir);
+                best = t * f.scale;
                 hit = Some(Item::Figure(i));
             }
         }

@@ -28,6 +28,7 @@ impl Models {
         self.rigs
             .values()
             .map(|rig| rig.records().len())
+            .chain(self.static_meshes.values().map(|mesh| mesh.len()))
             .max()
             .unwrap()
     }

@@ -371,17 +371,54 @@ impl Rig {
         }
         self.surface
             .pose(&self.pivots, &self.angles, self.translation);
-        refit(
-            0,
-            self.offset,
-            &self.original,
-            &mut self.posed,
-            &self.surface.posed,
-        );
+        refit(0, self.offset, &self.original, &mut self.posed, &|i| {
+            self.surface.posed[self.original[i][3] as usize]
+        });
         self.applied = self.angles;
         self.applied_translation = self.translation;
         Some(&self.posed)
     }
+}
+
+pub(crate) fn static_transform(rest: &[Record], offset: usize, angles: Vec3) -> glam::Affine3A {
+    if angles == Vec3::ZERO {
+        return glam::Affine3A::IDENTITY;
+    }
+    let a = angles * (std::f32::consts::PI / 180.);
+    let rotation = glam::Quat::from_euler(glam::EulerRot::YXZ, a.y, a.x, a.z);
+    let center = Vec3::Y * 1.06;
+    let mut translation = -(rotation * center);
+    // Static figure positions track the lowest vertex after a tilt.
+    let up = rotation.inverse() * Vec3::Y;
+    let mut bottom = f32::INFINITY;
+    let mut i = 0;
+    while i < rest.len() {
+        let low = Vec3::from_slice(&rest[i]);
+        let high = Vec3::from_slice(&rest[i + 1]);
+        if up.dot(Vec3::select(up.cmplt(Vec3::ZERO), high, low)) >= bottom {
+            i = rest[i][3] as usize - offset;
+            continue;
+        }
+        let end = i + 2 + 6 * rest[i + 1][3] as usize;
+        for row in rest[i + 2..end].iter().step_by(2) {
+            bottom = bottom.min(up.dot(Vec3::from_slice(row)));
+        }
+        i = end;
+    }
+    translation.y = -bottom;
+    glam::Affine3A::from_rotation_translation(rotation, translation)
+}
+
+pub fn rotate_static(rest: &[Record], offset: usize, angles: Vec3) -> Vec<Record> {
+    let transform = static_transform(rest, offset, angles);
+    let mut out = vec![[0.; 4]; rest.len()];
+    refit(0, offset, rest, &mut out, &|i| {
+        (
+            transform.transform_point3(Vec3::from_slice(&rest[i])),
+            transform.transform_vector3(Vec3::from_slice(&rest[i + 1])),
+        )
+    });
+    out
 }
 
 fn refit(
@@ -389,7 +426,7 @@ fn refit(
     offset: usize,
     rest: &[Record],
     out: &mut [Record],
-    pose: &[(Vec3, Vec3)],
+    pose: &impl Fn(usize) -> (Vec3, Vec3),
 ) -> (Vec3, Vec3) {
     let count = rest[index + 1][3] as usize;
     let (mut lo, mut hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
@@ -403,8 +440,7 @@ fn refit(
         }
     } else {
         for i in (index + 2..index + 2 + 6 * count).step_by(2) {
-            let j = rest[i][3] as usize;
-            let (point, normal) = pose[j];
+            let (point, normal) = pose(i);
             out[i] = point.extend(0.).to_array();
             out[i + 1] = normal.extend(0.).to_array();
             lo = lo.min(point);

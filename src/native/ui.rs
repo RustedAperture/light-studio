@@ -7,15 +7,29 @@ use gpui::component::{
 };
 use gpui::{
     Div, MouseButton,
-    component::{
-        slider::{Slider, SliderEvent},
-        switch::Switch,
-    },
+    component::slider::SliderEvent,
     div, rgba,
 };
 use shapes::Kind;
 
-const GOLD: u32 = 0xffc374;
+thread_local! { static ACCENT: std::cell::Cell<u32> = const { std::cell::Cell::new(0xd6d6d9) }; }
+fn accent() -> u32 {
+    ACCENT.get()
+}
+fn highlight() -> gpui::Rgba {
+    rgba(accent() << 8 | 0x38)
+}
+pub fn apply_accent(cx: &mut gpui::App) {
+    let theme = Theme::global_mut(cx);
+    let colour = gpui::Hsla::from(rgb(accent()));
+    theme.tokens.button_primary = colour.into();
+    theme.tokens.button_primary_hover = colour.into();
+    theme.tokens.button_primary_active = colour.into();
+    theme.tokens.button_primary_foreground =
+        gpui::Hsla::from(rgb(if colour.l > 0.53 { 0x171719 } else { 0xffffff })).into();
+    theme.tokens.slider_bar = colour.into();
+    theme.tokens.slider_thumb = colour.into();
+}
 const MUTED: u32 = 0xd3d0cf;
 
 #[derive(Clone, Copy, Hash, Eq, PartialEq)]
@@ -35,7 +49,6 @@ pub enum Field {
     SunSize,
     SkyStops,
     Backdrop,
-    Occlusion,
     StencilX,
     StencilY,
     StencilScale,
@@ -45,6 +58,7 @@ pub enum Field {
     Target(usize),
     Orbit(usize),
     Angles(usize),
+    Roll,
     Dimension(usize),
     Radius,
     RingWidth,
@@ -52,7 +66,6 @@ pub enum Field {
     Sharpness,
     Beam,
     GelStrength,
-    Colour(usize),
     Gel(usize),
     Finish(surfaces::Param),
     WhiteBalance,
@@ -88,6 +101,13 @@ impl App {
                 }
             }
             Size(axis) | Rotation(axis) => {
+                if let Some(&Item::Figure(i)) = self.selection.last()
+                    && matches!(field, Rotation(_))
+                {
+                    let f = &mut self.s.figures[i];
+                    f.pose_mut().angles[0][axis] = value;
+                    f.constrain_ground(self.r.rig_for(&f.model));
+                }
                 if let Some(Item::Shape(i)) = self.selection.last().copied() {
                     let shape = &mut self.editor_mut().objects.items[i];
                     let previous = 2. * shape.half_height();
@@ -107,12 +127,11 @@ impl App {
             Temperature => {
                 if let Some(source) = self.source(which) {
                     source.is_temperature = true;
-                    source.kelvin = value
+                    source.kelvin = (value / 100.).round().clamp(20., 120.) * 100.
                 }
             }
             SunSize => self.s.lighting.softness = value,
             Backdrop => self.s.lighting.backdrop_scale = value,
-            Occlusion => self.s.lighting.ao_intensity = value,
             StencilX | StencilY | StencilScale | StencilAngle => {
                 if let Inspect::Lamp(i) = which
                     && let Emitter::Spot {
@@ -131,18 +150,17 @@ impl App {
             SkyStops => self.s.lighting.sky_stops = value,
             SkyRotation => self.s.lighting.environment.rotation = value,
             GelStrength => self.source(which).unwrap().gel_strength = value,
-            Colour(i) | Gel(i) => {
+            Gel(i) => {
                 let source = self.source(which).unwrap();
-                if matches!(field, Gel(_)) {
-                    source.gel.get_or_insert([1.; 3])[i] = value;
-                } else {
-                    let mut rgb = source.tint().to_array();
-                    rgb[i] = value;
-                    source.colour = Some(rgb);
-                    source.is_temperature = false;
-                }
+                source.gel.get_or_insert([1.; 3])[i] = value;
             }
-            Finish(param) => *param.value(self.selected_material()) = value,
+            Finish(param) => {
+                let m = self.selected_material();
+                if param == surfaces::Param::Depth {
+                    m.effects.tint.get_or_insert(m.color);
+                }
+                *param.value(m) = value;
+            }
             WhiteBalance => self.s.display.kelvin = value,
             Tint => self.s.display.tint = value,
             FlySpeed => self.nav.speed = value,
@@ -159,8 +177,8 @@ impl App {
             }),
             WallHeight => self.s.room.resize_height(value),
             Grid => self.s.room.grid = value,
-            LightPos(_) | Target(_) | Orbit(_) | Angles(_) | Dimension(_) | Radius | RingWidth
-            | Falloff | Sharpness | Beam => {
+            LightPos(_) | Target(_) | Orbit(_) | Angles(_) | Roll | Dimension(_) | Radius
+            | RingWidth | Falloff | Sharpness | Beam => {
                 if let Inspect::Lamp(i) = which {
                     lights::adjust_lamp(&mut self.s.lighting.lamps[i], field, value)
                 }
@@ -177,10 +195,10 @@ impl App {
     }
 }
 fn row() -> Div {
-    div().flex().items_center().gap(px(5.))
+    div().flex().items_center().gap(px(4.))
 }
 fn col() -> Div {
-    div().flex().flex_col().gap(px(5.))
+    div().flex().flex_col().gap(px(4.))
 }
 fn panel() -> Div {
     col()
@@ -197,6 +215,8 @@ fn panel() -> Div {
 mod camera_panel;
 #[path = "ui/controls.rs"]
 mod controls;
+#[path = "ui/gizmo.rs"]
+pub mod gizmo;
 #[path = "ui/handles.rs"]
 mod handles;
 #[path = "ui/layout.rs"]
@@ -253,7 +273,7 @@ impl Render for Studio {
         let mut root = div()
             .relative()
             .size_full()
-            .text_size(px(13.))
+            .text_size(px(12.))
             .text_color(rgb(0xf4f2ef))
             .when(self.progress.is_none(), |d| d.bg(rgb(0x323235)))
             .on_drop(cx.listener(Self::drop_files))
@@ -345,6 +365,30 @@ impl Render for Studio {
                         if let Some(room_tools::Paint::Wall(index, _)) = s.desk.build.paint {
                             return Self::wall_menu(menu, &studio, index);
                         }
+                        let menu = if matches!(s.desk.build.paint, Some(room_tools::Paint::Floor)) {
+                            let studio = studio.clone();
+                            menu.item(PopupMenuItem::new("Floor colour").on_click(
+                                move |_, w, cx| {
+                                    let _ = studio.update(cx, |s, cx| {
+                                        s.switch_tab(Tab::Builder, cx);
+                                        let target = controls::ColourTarget::Paint;
+                                        let _ = s.colour_select(
+                                            target,
+                                            s.app.s.floor.color,
+                                            "Floor colour",
+                                            w,
+                                            cx,
+                                        );
+                                        let picker = s.desk.colours[&target].clone();
+                                        w.defer(cx, move |_, cx| {
+                                            picker.update(cx, |p, cx| p.set_open(true, cx))
+                                        });
+                                    });
+                                },
+                            ))
+                        } else {
+                            menu
+                        };
                         let Some(at) = s.desk.build.placement else {
                             return menu;
                         };
@@ -368,95 +412,10 @@ impl Render for Studio {
         if let Some(pose) = self.pose_handles(rect) {
             root = root.child(pose.draw(self.desk.joint, self.drag.as_ref()));
         } else if self.desk.build.detail.is_none()
-            && let Some((center, scale)) = self.app.handle_center(rect)
+            && let Some(gizmo) = self.app.gizmo(rect, self.desk.gizmo.mode)
         {
-            let camera = self.app.s.camera;
-            let is_builder = self.app.tab == Tab::Builder;
-            if is_builder {
-                root = root.child(
-                    self.app
-                        .builder_handles(rect, scale)
-                        .draw(self.desk.joint, self.drag.as_ref()),
-                );
-            }
-            if let Some(Drag::Rotate { axis, degrees, .. }) = self.drag {
-                let (name, color) = handles::AXES[axis];
-                root = root.child(
-                    row()
-                        .absolute()
-                        .top(px((center.y - 110.).clamp(4., rect.height() - 32.)))
-                        .left(px((center.x - 38.).clamp(4., rect.width() - 94.)))
-                        .px(px(8.))
-                        .py(px(4.))
-                        .rounded(px(6.))
-                        .bg(rgb(0x212124))
-                        .text_color(rgb(color))
-                        .child(format!("{name}  {:.1}°", degrees + 0.)),
-                );
-            }
-            for (i, (name, color)) in handles::AXES.into_iter().enumerate() {
-                let is_dimmed = match self.drag {
-                    Some(Drag::Rotate { .. }) => true,
-                    Some(Drag::Move(_, _, Some(axis), _)) => axis != i,
-                    _ => false,
-                };
-                let direction = camera.axis(i);
-                let end = center + direction * if is_builder { 76. } else { 55. };
-                root = root
-                    .child(
-                        gpui::canvas(
-                            |_, _, _| (),
-                            move |_, _, window, _| {
-                                let mut line = gpui::PathBuilder::stroke(px(2.));
-                                let point = |p: emath::Pos2| gpui::point(px(p.x), px(p.y));
-                                let tip = end - direction * 12.;
-                                let base = tip - direction * 7.;
-                                let side = emath::vec2(-direction.y, direction.x) * 4.;
-                                line.move_to(point(center));
-                                line.line_to(point(tip));
-                                line.move_to(point(base + side));
-                                line.line_to(point(tip));
-                                line.line_to(point(base - side));
-                                if let Ok(path) = line.build() {
-                                    window.paint_path(
-                                        path,
-                                        rgba((color << 8) | if is_dimmed { 65 } else { 255 }),
-                                    );
-                                }
-                            },
-                        )
-                        .absolute()
-                        .size_full(),
-                    )
-                    .child(
-                        row()
-                            .absolute()
-                            .when(is_dimmed, |d| d.opacity(0.3))
-                            .left(px(end.x - 11.))
-                            .top(px(end.y - 11.))
-                            .size(px(22.))
-                            .justify_center()
-                            .rounded_full()
-                            .bg(rgb(0x212124))
-                            .border_1()
-                            .border_color(rgb(color))
-                            .text_color(rgb(color))
-                            .text_size(px(12.))
-                            .cursor_pointer()
-                            .child(name),
-                    );
-            }
-            root = root.child(
-                div()
-                    .absolute()
-                    .left(px(center.x - 5.))
-                    .top(px(center.y - 5.))
-                    .size(px(10.))
-                    .rounded_full()
-                    .bg(rgb(GOLD))
-                    .border_1()
-                    .border_color(rgb(0x212124)),
-            );
+            root = root.child(gizmo.draw(self.drag.as_ref()));
+            root = self.transform_bar(root, rect, cx);
         }
         root = self.app.guides(root, rect);
         let is_compact = rect.width() < 900.;
@@ -465,7 +424,7 @@ impl Render for Studio {
         let toolbar = panel()
             .flex_row()
             .items_center()
-            .when(is_above_tools, |d| d.bottom(px(59.)))
+            .when(is_above_tools, |d| d.bottom(px(108.)))
             .when(!is_above_tools, |d| d.top(px(14.)))
             .p(px(6.))
             .child(
@@ -509,7 +468,13 @@ impl Render for Studio {
             status
         };
         let hint = if self.app.tab == Tab::Builder {
-            "Drag empty space to orbit"
+            if self.desk.build.is_idle() && self.app.selection.is_empty() {
+                "Drag empty space to orbit"
+            } else if self.desk.build.draft.is_some() || self.desk.build.start.is_some() {
+                "Esc to cancel drawing"
+            } else {
+                "Click empty space to clear selection before orbiting"
+            }
         } else if self.app.nav.is_locked {
             "Camera locked"
         } else {
@@ -525,7 +490,7 @@ impl Render for Studio {
             .rounded(px(8.))
             .text_size(px(12.))
             .child(hint)
-            .child(div().text_color(rgb(GOLD)).child(status));
+            .child(div().text_color(rgb(accent())).child(status));
         root = root.child(row().absolute().size_full().justify_center().child(toolbar));
         if self.desk.build.detail.is_none() && !self.app.nav.is_clean {
             if !is_compact && rect.height() > 602. {
@@ -544,7 +509,7 @@ impl Render for Studio {
                         .child(
                             div()
                                 .bg(rgb(0x212124))
-                                .text_color(rgb(GOLD))
+                                .text_color(rgb(accent()))
                                 .px(px(9.))
                                 .py(px(4.))
                                 .rounded(px(6.))
@@ -616,6 +581,6 @@ mod tests {
         assert_eq!(reopened.editor().shapes()[1].center, after);
         assert_eq!(reopened.s.camera, camera);
         assert_eq!(reopened.s.lighting.sun.intensity, 3.5);
-        assert_eq!(reopened.s.lighting.sun.kelvin, 3750.);
+        assert_eq!(reopened.s.lighting.sun.kelvin, 3800.);
     }
 }

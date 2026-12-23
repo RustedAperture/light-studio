@@ -122,22 +122,28 @@
     },
     "Glossy latex": {
       "color": [
-        0.12,
-        0.004,
-        0.012
+        0.0,
+        0.0,
+        0.0
       ],
-      "ior": 1.5,
+      "ior": 1.2,
       "scatter_depth": 0.0,
       "light_absorption": 0.0,
       "under_colour": null,
-      "roughness": 0.88,
-      "reflectivity": 0.0,
+      "roughness": 0.08,
+      "reflectivity": 0.02,
       "translucency": 0.0,
       "tint_strength": 1.0,
-      "specular": 1.0,
-      "scatter_intensity": 0.65,
+      "specular": 0.3,
+      "scatter_intensity": 0.0,
       "coat": 1.0,
-      "coat_roughness": 0.12
+      "coat_roughness": 0.0,
+      "coat_ior": 1.4,
+      "coat_colour": [
+        1.0,
+        1.0,
+        1.0
+      ]
     }
   }
 }

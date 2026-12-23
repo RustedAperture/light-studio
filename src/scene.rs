@@ -174,6 +174,8 @@ impl Scene {
             floor_size: glam::Vec2::splat(4. / METRES_PER_UNIT),
             ..Default::default()
         };
+        scene.lighting.sun.intensity = 100_000.;
+        scene.display.stops = -14.;
         scene.room.toggle_floor(scene.floor_size);
         scene
     }

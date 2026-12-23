@@ -7,9 +7,93 @@ pub(crate) static PRESETS: std::sync::LazyLock<std::collections::BTreeMap<String
         serde_json::from_value(data["presets"].clone()).unwrap()
     });
 
+pub const LAYER_ROWS: usize = 12;
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct Effects {
+    pub edge_tint: [f32; 3],
+    pub anisotropy: f32,
+    pub rotation: f32,
+    pub tint: Option<[f32; 3]>,
+    pub depth_m: f32,
+    pub volume: f32,
+    pub volume_g: f32,
+    pub is_dispersive: bool,
+    pub abbe: f32,
+    pub radius_scale: [f32; 3],
+    pub scatter_g: f32,
+    pub coat_anisotropy: f32,
+    pub fuzz: f32,
+    pub fuzz_colour: [f32; 3],
+    pub fuzz_roughness: f32,
+    pub is_thin: bool,
+    pub opacity: f32,
+    pub thickness_mm: f32,
+}
+impl Effects {
+    const DEFAULT: Self = Self {
+        edge_tint: [1.; 3],
+        anisotropy: 0.,
+        rotation: 0.,
+        tint: None,
+        depth_m: 1.,
+        volume: 0.,
+        volume_g: 0.,
+        is_dispersive: false,
+        abbe: 50.,
+        radius_scale: [1.; 3],
+        scatter_g: 0.,
+        coat_anisotropy: 0.,
+        fuzz: 0.,
+        fuzz_colour: [1.; 3],
+        fuzz_roughness: 0.5,
+        is_thin: false,
+        opacity: 1.,
+        thickness_mm: 1.,
+    };
+    fn is_default(&self) -> bool {
+        *self == Self::DEFAULT
+    }
+    fn is_valid(self) -> bool {
+        (-180.0..=180.).contains(&self.rotation)
+            && (0.001..=100.).contains(&self.depth_m)
+            && (1.0..=200.).contains(&self.abbe)
+            && (0.001..=1000.).contains(&self.thickness_mm)
+            && self
+                .radius_scale
+                .into_iter()
+                .all(|v| (0.01..=10.).contains(&v))
+            && [self.volume_g, self.scatter_g]
+                .into_iter()
+                .all(|v| (-0.99..=0.99).contains(&v))
+            && self
+                .edge_tint
+                .into_iter()
+                .chain(self.tint.into_iter().flatten())
+                .chain(self.fuzz_colour)
+                .chain([
+                    self.anisotropy,
+                    self.volume,
+                    self.coat_anisotropy,
+                    self.fuzz,
+                    self.fuzz_roughness,
+                    self.opacity,
+                ])
+                .all(|v| (0.0..=1.).contains(&v))
+    }
+}
+impl Default for Effects {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
 #[serde(from = "StoredMaterial")]
 pub struct Material {
+    #[serde(skip_serializing_if = "Effects::is_default")]
+    pub effects: Effects,
     pub color: [f32; 3],
     pub emission_colour: [f32; 3],
     pub luminance: f32,
@@ -42,6 +126,8 @@ enum LegacyFinish {
 
 #[derive(Deserialize)]
 struct StoredMaterial {
+    #[serde(default)]
+    effects: Effects,
     emission_colour: Option<[f32; 3]>,
     luminance: Option<f32>,
     is_two_sided: Option<bool>,
@@ -70,6 +156,7 @@ struct StoredMaterial {
 impl From<StoredMaterial> for Material {
     fn from(old: StoredMaterial) -> Self {
         let mut m = Self::new(old.color);
+        m.effects = old.effects;
         m.emission_colour = old.emission_colour.unwrap_or([1.; 3]);
         m.luminance = old.luminance.unwrap_or(0.);
         m.is_two_sided = old.is_two_sided.unwrap_or(false);
@@ -118,6 +205,7 @@ impl Material {
 
     pub const fn new(color: [f32; 3]) -> Self {
         Self {
+            effects: Effects::DEFAULT,
             color,
             emission_colour: [1.; 3],
             luminance: 0.,
@@ -147,7 +235,8 @@ impl Material {
     }
 
     pub fn is_valid(self) -> bool {
-        (0.0..=1e8).contains(&self.luminance)
+        self.effects.is_valid()
+            && (0.0..=1e8).contains(&self.luminance)
             && (0.0..=0.5).contains(&self.scatter_depth)
             && (0.0..=16.).contains(&self.tint_strength)
             && IOR_RANGE.contains(&self.ior)
@@ -181,7 +270,15 @@ impl Material {
             glam::Vec3::ZERO
         }
     }
-    pub fn layers(self) -> [[f32; 4]; 6] {
+    pub fn layers(self) -> [[f32; 4]; LAYER_ROWS] {
+        let e = self.effects;
+        let unit = crate::scene::METRES_PER_UNIT;
+        let tint = e.tint.unwrap_or(self.color);
+        let density = if e.tint.is_some() {
+            unit / e.depth_m
+        } else {
+            self.tint_strength
+        };
         let [r, g, b] = self.under_colour.unwrap_or(self.color);
         [
             [r, g, b, self.light_absorption],
@@ -191,17 +288,37 @@ impl Material {
                 self.specular,
                 self.scatter_intensity,
             ],
-            [
-                self.scatter_depth,
-                self.coat,
-                self.coat_roughness,
-                self.tint_strength,
-            ],
+            [self.scatter_depth, self.coat, self.coat_roughness, density],
             self.emission().extend(self.is_two_sided.into()).to_array(),
             glam::Vec3::from_array(self.coat_colour)
                 .extend(self.coat_ior)
                 .to_array(),
             [self.diffuse_roughness.unwrap_or(self.roughness), 0., 0., 0.],
+            [e.edge_tint[0], e.edge_tint[1], e.edge_tint[2], e.anisotropy],
+            [tint[0], tint[1], tint[2], e.tint.is_some().into()],
+            [
+                e.volume * unit / e.depth_m,
+                e.volume_g,
+                if e.is_dispersive { 1. / e.abbe } else { 0. },
+                e.rotation.to_radians(),
+            ],
+            [
+                e.radius_scale[0],
+                e.radius_scale[1],
+                e.radius_scale[2],
+                e.scatter_g,
+            ],
+            [e.fuzz_colour[0], e.fuzz_colour[1], e.fuzz_colour[2], e.fuzz],
+            [
+                e.fuzz_roughness,
+                e.coat_anisotropy,
+                if e.is_thin { e.opacity } else { 1. },
+                if e.is_thin {
+                    e.thickness_mm / (1000. * unit)
+                } else {
+                    0.
+                },
+            ],
         ]
     }
 
@@ -211,6 +328,56 @@ impl Material {
     }
 
     pub fn kind(self) -> f32 {
-        if self.translucency > 0. { 2. } else { 0. }
+        if self.translucency == 0. {
+            0.
+        } else if self.effects.is_thin {
+            3.
+        } else {
+            2.
+        }
     }
+}
+
+#[test]
+fn material_effects_round_trip_and_pack_in_scene_units() {
+    let mut m = Material::OBJECT;
+    m.translucency = 0.8;
+    m.effects = Effects {
+        is_thin: true,
+        thickness_mm: 2.5,
+        opacity: 0.35,
+        rotation: 90.,
+        anisotropy: 0.8,
+        coat_anisotropy: 0.4,
+        tint: Some([0.7, 0.3, 1.]),
+        depth_m: 0.25,
+        is_dispersive: true,
+        abbe: 20.,
+        volume: 0.5,
+        volume_g: -0.2,
+        radius_scale: [1., 0.5, 2.],
+        scatter_g: 0.2,
+        fuzz: 0.25,
+        ..Effects::default()
+    };
+    let loaded: Material = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+    assert_eq!(loaded, m);
+    assert!(loaded.is_valid());
+    let unit = crate::scene::METRES_PER_UNIT;
+    let rows = loaded.layers();
+    assert_eq!(loaded.kind(), 3.);
+    assert_eq!(rows[6][3], 0.8);
+    assert_eq!(rows[7], [0.7, 0.3, 1., 1.]);
+    assert_eq!(
+        rows[8],
+        [2. * unit, -0.2, 0.05, std::f32::consts::FRAC_PI_2]
+    );
+    assert_eq!(rows[9], [1., 0.5, 2., 0.2]);
+    assert_eq!(rows[10][3], 0.25);
+    assert_eq!(rows[11], [0.5, 0.4, 0.35, 2.5 / (1000. * unit)]);
+    m.effects.is_thin = false;
+    assert_eq!(m.kind(), 2.);
+    assert_eq!(m.layers()[11], [0.5, 0.4, 1., 0.]);
+    m.effects.abbe = 0.;
+    assert!(!m.is_valid());
 }

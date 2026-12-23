@@ -4,6 +4,14 @@ use controls::{check, stack};
 use glam::Vec3;
 use layout::Panel;
 
+fn dimensions(kind: Kind) -> &'static [&'static str] {
+    match kind {
+        Kind::Block => &["Width", "Height", "Depth"],
+        Kind::Cylinder => &["Diameter", "Height"],
+        Kind::Sphere => &["Diameter"],
+        Kind::Plane => &["Width", "Height"],
+    }
+}
 pub fn builder_camera(scene: &Scene) -> camera::Camera {
     let c = room::centroid(&scene.room.outline);
     let pivot = Vec3::new(c.x, scene.room.wall_height.min(4.) * 0.4, c.y);
@@ -131,12 +139,13 @@ impl Studio {
         }
         menu
     }
-    pub(super) fn pane_list(&self, mut body: Div, cx: &mut Context<Self>) -> Div {
+    pub(super) fn pane_list(&self, body: Div, cx: &mut Context<Self>) -> Div {
+        if self.app.s.room.panes().next().is_none() {
+            return body;
+        }
+        let mut panes = stack();
         for (n, (id, opening)) in self.app.s.room.panes().enumerate() {
-            if n == 0 {
-                body = body.child(heading("Window panes"));
-            }
-            body = body.child(
+            panes = panes.child(
                 row()
                     .child(
                         choice(
@@ -154,17 +163,14 @@ impl Studio {
                     .child(controls::colour_dot(opening.pane.color)),
             );
         }
-        body
+        body.child(
+            self.desk
+                .group("panes", "Window panes", false, true, panes, cx),
+        )
     }
     pub fn object_list(&self, key: Panel, cx: &mut Context<Self>) -> Div {
         let a = &self.app;
         let mut body = stack();
-        if key == Panel::Scene {
-            body = body.child(
-                primary("Build room")
-                    .on_click(cx.listener(|s, _, _, cx| s.switch_tab(Tab::Builder, cx))),
-            );
-        }
         let mut list = stack()
             .gap(px(2.))
             .bg(rgb(0x171719))
@@ -197,22 +203,6 @@ impl Studio {
                         .child(self.add_menu(cx)),
                 ),
             );
-        } else {
-            list = list.child(
-                row()
-                    .child(
-                        choice(
-                            ("floor", 0),
-                            "Floor".into(),
-                            a.selection.is_empty() && a.pane.is_none(),
-                        )
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.switch_tab(Tab::Materials, cx);
-                            s.app.choose(None, false);
-                        })),
-                    )
-                    .child(controls::colour_dot(a.s.floor.color)),
-            );
         }
         let items =
             a.s.figures
@@ -237,20 +227,21 @@ impl Studio {
                             }),
                         )
                     })
-                    .child(
-                        Switch::new(("object", index))
-                            .xsmall()
-                            .checked(visible)
-                            .color(rgb(GOLD))
-                            .on_change(cx.listener(move |s, v: &bool, _, cx| {
+                    .when(key != Panel::Surfaces, |r| {
+                        r.child(controls::toggle(
+                            ("object", index),
+                            format!("Show {}", item_name(a, item)),
+                            visible,
+                            cx.listener(move |s, v: &bool, _, cx| {
                                 s.edit(cx, |a| match item {
                                     Item::Figure(i) => a.s.figures[i].is_visible = *v,
                                     Item::Shape(i) => {
                                         a.editor_mut().objects.items[i].is_visible = *v
                                     }
                                 })
-                            })),
-                    )
+                            }),
+                        ))
+                    })
                     .child(icon(
                         if matches!(item, Item::Figure(_)) {
                             "user"
@@ -291,6 +282,21 @@ impl Studio {
             );
         }
         if key == Panel::Surfaces {
+            list = list.child(
+                row()
+                    .child(
+                        choice(
+                            ("floor", 0),
+                            "Floor".into(),
+                            a.selection.is_empty() && a.pane.is_none(),
+                        )
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.switch_tab(Tab::Materials, cx);
+                            s.app.choose(None, false);
+                        })),
+                    )
+                    .child(controls::colour_dot(a.s.floor.color)),
+            );
             list = self.pane_list(list, cx);
         }
         body.child(list)
@@ -339,7 +345,7 @@ impl Studio {
             .bg(rgb(0x212124))
             .w(px(WIDTH))
             .left(px(x.max(4.)))
-            .top(px(p.y.min(view.height() - 222.).max(4.)))
+            .top(px(p.y.min(view.height() - 315.).max(4.)))
             .on_mouse_down_out(cx.listener(|s, _, _, cx| {
                 s.desk.build.object_menu = None;
                 cx.notify();
@@ -372,7 +378,7 @@ impl Studio {
             .justify_between()
             .child(
                 div()
-                    .text_color(rgb(GOLD))
+                    .text_color(rgb(accent()))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(name),
             )
@@ -431,12 +437,7 @@ impl Studio {
     }
     fn shape_controls(&self, shape: &shapes::Shape, name: String, cx: &mut Context<Self>) -> Div {
         let mut body = stack().child(self.size_header(name, cx));
-        let labels: &[_] = match shape.kind {
-            Kind::Block => &["Width", "Height", "Depth"],
-            Kind::Cylinder => &["Diameter", "Height"],
-            Kind::Sphere => &["Diameter"],
-            Kind::Plane => &["Width", "Height"],
-        };
+        let labels = dimensions(shape.kind);
         for (i, &name) in labels.iter().enumerate() {
             body = body.child(self.counter(name, Size(i), shape.size[i], [0.02, 5.], 0.1 / M, cx));
         }
@@ -455,19 +456,21 @@ impl Studio {
         let Some(item) = self.app.selection.last().copied() else {
             return body.child("Select an object to edit it.");
         };
-        let p = match item {
+        let colour = match item {
+            Item::Shape(i) => self.app.editor().shapes()[i].material.color,
+            Item::Figure(i) => self.app.s.figures[i].pose().material.color,
+        };
+        let picker =
+            self.colour_select(controls::ColourTarget::Shape, colour, "Base colour", w, cx);
+        body = body.child(
+            row()
+                .child("Base colour")
+                .child(div().flex_1().child(picker)),
+        );
+        let mut is_pose = false;
+        let (p, angles, scale) = match item {
             Item::Shape(i) => {
-                let colour = self.app.editor().shapes()[i].material.color;
-                let picker =
-                    self.colour_select(controls::ColourTarget::Shape, colour, "Base colour", w, cx);
                 let shape = &self.app.editor().shapes()[i];
-                body = body
-                    .child(self.shape_controls(shape, "Size".into(), cx))
-                    .child(
-                        row()
-                            .child("Base colour")
-                            .child(div().flex_1().child(picker)),
-                    );
                 if shape.kind == Kind::Plane {
                     body =
                         body.child(heading("Plane image"))
@@ -490,7 +493,12 @@ impl Studio {
                         );
                     }
                 }
-                shape.center
+                let mut size = stack();
+                for (i, &name) in dimensions(shape.kind).iter().enumerate() {
+                    size =
+                        size.child(self.fields(&[(name, Size(i), shape.size[i], [0.02, 5.])], cx));
+                }
+                (shape.center, shape.rotation, size)
             }
             Item::Figure(i) => {
                 let f = &self.app.s.figures[i];
@@ -513,7 +521,6 @@ impl Studio {
                             ),
                         ),
                     ));
-                body = body.child(self.fields(&[("Height", Scale, f.scale, [0.1, 3.])], cx));
                 if self
                     .app
                     .r
@@ -530,44 +537,31 @@ impl Studio {
                         cx,
                         |s, i, cx| {
                             s.desk.is_posing = i == 1;
+                            s.desk.folds.insert("transform", i == 0);
                             cx.notify();
                         },
                     ));
-                    body = body.child(self.pose_list(cx));
                     if self.desk.is_posing {
-                        return body.child(self.joint_controls(*f.pose(), w, cx));
+                        is_pose = true;
+                        body = body.child(self.pose_list(cx));
+                        let joints = self.joint_controls(*f.pose(), w, cx);
+                        body =
+                            body.child(self.desk.group("joints", "Joint", false, true, joints, cx));
                     }
                 }
-                f.position
+                let f = &self.app.s.figures[i];
+                (
+                    f.position,
+                    f.pose().angles[0],
+                    self.fields(&[("Height", Scale, f.scale, [0.1, 3.])], cx),
+                )
             }
         };
         let is_ignored = match item {
             Item::Shape(i) => self.app.editor().shapes()[i].is_ground_ignored,
             Item::Figure(i) => self.app.s.figures[i].is_ground_ignored,
         };
-        let mut actions = row().child(action("Floor").flex_1().on_click(cx.listener(
-            move |s, _, _, cx| {
-                s.edit(cx, |a| match item {
-                    Item::Shape(i) => {
-                        let shape = &mut a.editor_mut().objects.items[i];
-                        shape.center.y = shape.floor_height();
-                    }
-                    Item::Figure(i) => {
-                        let f = &mut a.s.figures[i];
-                        let bottom =
-                            a.r.rig_for(&f.model)
-                                .map_or(0., |r| r.posed_records(f.pose())[0][1]);
-                        f.position.y = -bottom * f.scale;
-                    }
-                })
-            },
-        )));
-        if let Item::Figure(i) = item {
-            actions = actions.child(action("Reset position").flex_1().on_click(cx.listener(
-                move |s, _, _, cx| s.edit(cx, |a| a.s.figures[i].position = Vec3::ZERO),
-            )));
-        }
-        body.child(heading("Position"))
+        let position = stack()
             .child(self.axes(Position, p, [-100., 100.], cx))
             .child(check(
                 "Ignore ground collision",
@@ -585,16 +579,51 @@ impl Studio {
                         f.constrain_ground(a.r.rig_for(&f.model));
                     }
                 },
-            ))
-            .child(actions)
+            ));
+        let mut transform = stack();
+        for (id, title, label, mode, fields) in [
+            (
+                "object-position",
+                "Position",
+                "Reset position",
+                gizmo::Mode::Move,
+                position,
+            ),
+            (
+                "object-rotation",
+                "Rotation",
+                "Reset rotation",
+                gizmo::Mode::Rotate,
+                self.axes(Rotation, angles, [-180., 180.], cx),
+            ),
+            (
+                "object-scale",
+                "Scale",
+                "Reset scale",
+                gizmo::Mode::Scale,
+                scale,
+            ),
+        ] {
+            let reset = icon_button("rotate-ccw", label, false)
+                .on_click(cx.listener(move |s, _, _, cx| s.edit(cx, |a| a.reset_object(mode))));
+            transform = transform.child(self.desk.group_with(
+                id,
+                title,
+                true,
+                true,
+                fields,
+                Some(reset.into_any_element()),
+                cx,
+            ));
+        }
+        body.child(
+            self.desk
+                .group("transform", "Transform", false, !is_pose, transform, cx),
+        )
     }
     pub fn builder(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let r = &self.app.s.room;
         let mut body = stack()
-            .child(
-                primary("←  Return to scene")
-                    .on_click(cx.listener(|s, _, _, cx| s.switch_tab(Tab::Scene, cx))),
-            )
             .child(controls::segments(
                 "room-mode",
                 [("Indoor", !r.is_outside), ("Outdoor", r.is_outside)],
@@ -606,17 +635,23 @@ impl Studio {
                 },
             ))
             .child(
-                Switch::new("ground-plane")
-                    .xsmall()
-                    .label("Ground plane")
-                    .checked(r.outline.is_empty())
-                    .color(rgb(GOLD))
-                    .tooltip("Hide the floor boundary. Switch off to restore the outline.")
-                    .on_change(cx.listener(|s, _, _, cx| {
-                        s.desk.build.draft = None;
-                        s.desk.build.corner = None;
-                        s.edit(cx, |a| a.s.room.toggle_floor(a.s.floor_size));
-                    })),
+                row()
+                    .justify_between()
+                    .child("Ground plane")
+                    .child(controls::switch_hint(
+                        "ground-tooltip",
+                        "Hide the floor boundary. Switch off to restore the outline.",
+                        controls::toggle(
+                            "ground-plane",
+                            "Ground plane",
+                            r.outline.is_empty(),
+                            cx.listener(|s, _, _, cx| {
+                                s.desk.build.draft = None;
+                                s.desk.build.corner = None;
+                                s.edit(cx, |a| a.s.room.toggle_floor(a.s.floor_size));
+                            }),
+                        ),
+                    )),
             );
         if !r.is_outside {
             body = body
@@ -633,7 +668,18 @@ impl Studio {
             s.submit(false);
             cx.notify();
         })));
-        self.building_controls(body, w, cx)
+        let (id, title) = if self.desk.build.wall.is_some()
+            || matches!(self.desk.build.paint, Some(room_tools::Paint::Wall(..)))
+        {
+            ("builder-wall", "Wall")
+        } else if self.desk.build.tool == room_tools::Tool::Floor || self.desk.build.paint.is_some()
+        {
+            ("builder-floor", "Floor")
+        } else {
+            return body;
+        };
+        let tools = self.building_controls(stack(), w, cx);
+        body.child(self.desk.group(id, title, false, true, tools, cx))
     }
     pub fn snap(&self, cx: &mut Context<Self>) -> Div {
         let r = &self.app.s.room;
@@ -676,17 +722,17 @@ impl Studio {
                     .child(rotation),
             );
         row()
-            .child(
-                Switch::new("Snap")
-                    .label("Snap")
-                    .color(rgb(GOLD))
-                    .xsmall()
-                    .checked(r.is_snapping)
-                    .tooltip("Snap movement and rotation. Free keeps grid snapping on.")
-                    .on_change(
-                        cx.listener(|s, v: &bool, _, cx| s.edit(cx, |a| a.s.room.is_snapping = *v)),
-                    ),
-            )
+            .child(controls::switch_hint(
+                "snap-tooltip",
+                "Snap movement and rotation. Free keeps grid snapping on.",
+                controls::toggle(
+                    "Snap",
+                    "Snap",
+                    r.is_snapping,
+                    cx.listener(|s, v: &bool, _, cx| s.edit(cx, |a| a.s.room.is_snapping = *v)),
+                ),
+            ))
+            .child("Snap")
             .child(div().flex_1().min_w_0().child(picks))
     }
 }

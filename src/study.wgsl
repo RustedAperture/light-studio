@@ -8,6 +8,7 @@ struct Layers {
     under:vec3f, absorption:f32,
     reflectivity:f32, translucency:f32, specular:f32, scattering:f32,
     depth:f32, coat:f32, coat_roughness:f32, tint_strength:f32, emission:vec4f, coat_optics:vec4f, diffuse_roughness:f32, solid_index:f32,
+    edge:vec4f, tint:vec4f, volume:vec4f, radius_scale:vec4f, fuzz:vec4f, finish_options:vec4f,
 }
 struct Settings {
     lamp_count:f32, depth: f32, sample_id: f32, hide_sky: f32,
@@ -17,7 +18,7 @@ struct Settings {
     floor_surface:vec4f, finishes:vec4f,
     lamps:array<Lamp,8>, figures:array<Figure,8>,
     figure_layers:array<Layers,8>, floor_layer:Layers, floor_half:vec2f, photon_radius:f32, connection_id:f32, sensor:vec2f,
-    corners:f32, ceiling:f32, outline:array<vec4f,128>, camera_row:u32, solid_count:f32, glass_figures:f32, adaptive:f32, reconnect:f32, builder_grid:f32,
+    corners:f32, ceiling:f32, outline:array<vec4f,128>, camera_row:u32, solid_count:f32, glass_figures:f32, adaptive:f32, reconnect:f32, builder_grid:f32, grid_gain:f32, cutouts:f32,
 }
 @group(0) @binding(0) var<uniform> cfg: Settings;
 @group(0) @binding(1) var output: texture_storage_2d<rgba8unorm,write>;
@@ -336,7 +337,35 @@ fn absorption(coefficient:vec3f,thickness:f32)->vec3f{
 // refracted angle when measuring the path between its parallel faces.
 fn sheet_filter(h:Hit,m:Layers,cosine:f32,eta:f32)->vec3f{
     let inside_cos=sqrt(max(1e-6,1.-eta*eta*(1.-cosine*cosine)));
-    return absorption(log_filter(h.surface.rgb,m.tint_strength,m.absorption),.1/inside_cos);
+    let depth=select(.1,m.finish_options.w,m.finish_options.w>0.);
+    return absorption(log_filter(select(h.surface.rgb,m.tint.rgb,m.tint.w>0.),m.tint_strength,m.absorption),depth/inside_cos);
+}
+fn medium(id:u32)->Layers{
+    if id>=figure_id(0u){return cfg.figure_layers[id-figure_id(0u)];}
+    if id>=2u && id<2u+u32(cfg.count){return shapes[id-2u].layer;}
+    var empty:Layers;
+    return empty;
+}
+// Sample one wavelength band per path so a second refracting boundary uses the same IOR.
+fn band()->u32{return (sky_pixel+u32(cfg.sample_id))%3u;}
+fn band_weight()->vec3f{
+    var v=vec3f(0.);
+    v[band()]=3.;
+    return v;
+}
+fn index_for_band(ior:f32,m:Layers)->f32{
+    return max(1.,ior+(f32(band())-1.)*.5*(ior-1.)*m.volume.z);
+}
+fn scatter_distance(density:f32)->f32{
+    return -log(max(1e-7,1.-random()))/density;
+}
+fn phase_direction(axis:vec3f,g:f32)->vec3f{
+    if abs(g)<.001{return sphere_direction();}
+    let x=(1.-g*g)/(1.-g+2.*g*random());
+    let c=clamp((1.+g*g-x*x)/(2.*g),-1.,1.);
+    let phi=6.283185307*random();
+    let t=normalize(cross(axis,select(vec3f(0,0,1),vec3f(1,0,0),abs(axis.z)>.99)));
+    return c*axis+sqrt(max(0.,1.-c*c))*(cos(phi)*t+sin(phi)*cross(axis,t));
 }
 
 const MAX_STEPS=18u;
@@ -356,11 +385,11 @@ fn glass(id:u32)->vec4f{
     if id>=figure_id(0u){
         let figure=cfg.figures[id-figure_id(0u)];
         let m=cfg.figure_layers[id-figure_id(0u)];
-        return vec4f(log_filter(figure.surface.rgb,m.tint_strength,m.absorption),figure.ior);
+        return vec4f(log_filter(m.tint.rgb,m.tint_strength,m.absorption),index_for_band(figure.ior,m));
     }
     if id==2u+u32(cfg.count){return vec4f(log_tint(vec3f(.98,1,1)),cfg.demo_ior);}
     let shape=shapes[id-2u];
-    return vec4f(log_filter(shape.color.rgb,shape.layer.tint_strength,shape.layer.absorption),shape.u.w);
+    return vec4f(log_filter(shape.layer.tint.rgb,shape.layer.tint_strength,shape.layer.absorption),index_for_band(shape.u.w,shape.layer));
 }
 
 // Trace backwards from the actual ray origin, including orthographic offsets.
@@ -419,7 +448,7 @@ fn boundary(media:ptr<function,Media>,h:Hit,id:u32,entering:bool)->Boundary{
     let count=(*media).count;
     let current=(*media).current;
     if entering{
-        return Boundary(current.w/h.ior,glass(id),count);
+        let next=glass(id);return Boundary(current.w/next.w,next,count);
     }
     var slot=count;
     while slot>0u{
@@ -483,7 +512,7 @@ fn visibility(p:vec3f,dir:vec3f,distance:f32,focus:bool)->vec3f{
     var media:Media;
     media.current=AIR;
     media.base=MAX_STEPS;
-    let is_mesh_opaque=cfg.glass_figures==0.;
+    let is_mesh_opaque=cfg.glass_figures==0. && cfg.cutouts==0.;
     for(var i=0u;i<SHADOW_STEPS;i++){
         let origin=p+travelled*dir;
         trace_analytic(origin,dir);
@@ -495,11 +524,16 @@ fn visibility(p:vec3f,dir:vec3f,distance:f32,focus:bool)->vec3f{
         if is_any_hit{hit.t=min(hit.t,distance);}
         figures(origin,dir,is_any_hit);
         var h=hit;
+        if media.count>0u{
+            let density=medium(medium_ids[media.base+media.count-1u][media_lane]).volume.x;
+            transmission*=exp(-density*min(h.t,distance-travelled));
+        }
         if any(media.current.rgb!=vec3f(0.)){
             transmission*=absorption(media.current.rgb,min(h.t,distance-travelled));
         }
         travelled+=h.t;
         if travelled>=distance{return transmission;}
+        if cfg.cutouts>0. && layers(object_id,h).finish_options.z<=random(){travelled+=.0005;continue;}
         if h.kind<2u{return vec3f(0);}
         // A light subpath owns this connection through the dielectric.
         if focus && (receiver || is_projected || (is_connecting && object_id==u32(cfg.connection_id))) && h.kind==2u{return vec3f(0);}
@@ -580,6 +614,20 @@ fn lighting(path:CoatPath,p:vec3f,n:vec3f,view:vec3f,h:Hit,eta:f32,strength:f32)
 }
 
 fn is_blocked(origin:vec3f,dir:vec3f,distance:f32)->bool{
+    // Nonterminal sky samples compete with unbroken camera segments. Skip
+    // uncovered surface hits, but leave refracted paths to camera continuation.
+    if cfg.cutouts>0.{
+        var travelled=0.;
+        for(var i=0u;i<SHADOW_STEPS;i++){
+            let h=trace(origin+travelled*dir,dir);
+            travelled+=h.t;
+            if travelled>=distance{return false;}
+            let coverage=layers(object_id,h).finish_options.z;
+            if coverage>=1. || random()<coverage{return true;}
+            travelled+=.0005;
+        }
+        return true;
+    }
     trace_analytic(origin,dir);
     if hit.t<distance{return true;}
     hit.t=distance;
@@ -621,7 +669,7 @@ fn layers(id:u32,h:Hit)->Layers{
     if id>=figure_id(0u){return cfg.figure_layers[id-figure_id(0u)];}
     if id>=2u && id<2u+u32(cfg.count){return shapes[id-2u].layer;}
     // The built-in studio wall and demonstration props have no material records.
-    return Layers(h.surface.rgb,0.,select(0.,1.,h.kind==1u),select(0.,1.,h.kind==2u),1.,0.,0.,0.,0.,1.,vec4f(0.),vec4f(1.),h.surface.w,0.);
+    return Layers(h.surface.rgb,0.,select(0.,1.,h.kind==1u),select(0.,1.,h.kind==2u),1.,0.,0.,0.,0.,1.,vec4f(0.),vec4f(1.),h.surface.w,0.,vec4f(1,1,1,0),vec4f(0.),vec4f(0.),vec4f(1,1,1,0),vec4f(0.),vec4f(0,0,1,0));
 }
 
 // OpenPBR (2025), eq. 86. The reflected path crosses the coat twice.
@@ -727,6 +775,7 @@ fn propagate(entry:Segment)->Segment{
     if dot(inside,inside)==0.{return entry;}
     // Lobe selection has already consumed the primary random dimension.
     seed=entry.rng;
+    let g=medium(id).radius_scale.w;
     var collided=false;
     var escaped=false;
     for(var j=0;j<32;j++){
@@ -755,7 +804,7 @@ fn propagate(entry:Segment)->Segment{
         collided=true;
         q+=inside*distance;
         result.travel+=distance;
-        inside=sphere_direction();
+        inside=phase_direction(inside,g);
     }
     // Unresolved walks and open seams use local diffuse lighting
     // instead of losing the sample to a black termination.
@@ -788,6 +837,7 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
     var lamp_path_pdf=0.;
     var is_floor_path=false;
     var is_photon_path=false;
+    var is_banded=false;
     var media:Media;
     var first=0u;
     if QUEUED && is_resuming{
@@ -800,9 +850,15 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
         is_floor_path=(walk.flags&1u)!=0u;
         is_photon_path=(walk.flags&2u)!=0u;
         is_sky_sampled=(walk.flags&4u)!=0u;
+        is_banded=(walk.flags&8u)!=0u;
         media.current=walk.current;media.count=walk.count;
         for(var k=0u;k<media.count;k++){medium_ids[k][media_lane]=walk.ids[k];}
-    }else{initialize_media(&media,start,dir);}
+    }else{
+        initialize_media(&media,start,dir);
+        if media.count>0u && medium(medium_ids[media.count-1u][media_lane]).volume.z>0.{
+            weight*=band_weight();is_banded=true;
+        }
+    }
     for(var i=first;i<MAX_STEPS;i++){
         var h:Hit;
         if QUEUED && is_resuming && i==first{
@@ -814,8 +870,21 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
             if i==0u{primary_id=object_id;}
             path_step=i;
         }
+        if media.count>0u && !(QUEUED && is_resuming && i==first){
+            let volume=medium(medium_ids[media.count-1u][media_lane]).volume;
+            if volume.x>0.{
+                let travel=scatter_distance(volume.x);
+                if travel<h.t{
+                    weight*=absorption(media.current.rgb,travel);
+                    origin+=ray*travel;
+                    ray=phase_direction(ray,volume.y);
+                    previous_pdf=0.;sky_path_pdf=0.;lamp_path_pdf=0.;
+                    continue;
+                }
+            }
+        }
         let surface=h;let rng=seed;let dimension=first_dimension;
-        let incoming=weight;let accumulated=light;
+        let incoming=weight;let accumulated=light;let was_banded=is_banded;
         if diffuse==0. {
             let emitter=source_hit(origin,ray,h.t,i==0u,lamp_path_pdf);
             if emitter.w<h.t{
@@ -833,7 +902,7 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
                 let footprint=span*sqrt(vec2f(1.)+ray.xz*ray.xz/(ray.y*ray.y));
                 let pixels=distance/footprint;
                 let alpha=.34*clamp(1.-min(pixels.x,pixels.y),0.,1.);
-                light+=weight*alpha*vec3f(.105,.115,.14);
+                light+=weight*alpha*cfg.grid_gain*vec3f(.105,.115,.14);
                 weight*=1.-alpha;
             }
         }
@@ -860,6 +929,13 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
             }
         }
         let layer=layers(id,h);
+        if layer.finish_options.z<1. && random()>=layer.finish_options.z{
+            origin=p+.0005*ray;
+            continue;
+        }
+        if layer.volume.z>0. && h.kind==2u && entering && !is_banded{
+            weight*=band_weight();is_banded=true;
+        }
         let emission=layer.emission;
         if (id!=1u || cfg.floor_half.x>0. || cfg.corners>0.) && any(emission.rgb>vec3f(0.)) && (entering || emission.w>0.){
             var balance=1.;
@@ -870,22 +946,33 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
         let strength=layer.specular;
         let is_exit=h.kind==2u && !entering;
         var path=coat_path(layer,dot(outward,-ray),is_exit,h.kind==3u);
+        stretch=vec2f(1.);
+        grain_angle=layer.volume.w;
         var scatter=false;
         if !is_exit {
             // Select a single lobe per sample. The clear coat reflects the
             // incident colour independently of the pigmented surface below.
-            let coat=coat_fraction(layer,dot(outward,-ray),layer.coat_optics.w);
+            let mu=clamp(dot(outward,-ray),0.,1.);
+            let coat=coat_fraction(layer,mu,layer.coat_optics.w);
             // Oversample faint coat reflections to reduce grain at low sample counts.
             let probability=sqrt(coat);
-            if probability>0. && random()<probability {
+            let sheen=layer.fuzz.w*pow(1.-mu,mix(5.,.5,layer.finish_options.x));
+            if sheen>0. && random()<sheen{
+                h.kind=0u;
+                h.surface=vec4f(layer.fuzz.rgb,layer.finish_options.x);
+                path.coverage=0.;
+            }else if probability>0. && random()<probability {
                 path.coverage=0.;
                 weight*=probability;
                 h.kind=1u;
+                stretch=aspect(layer.finish_options.y);
                 h.surface=vec4f(vec3f(1.),layer.coat_roughness);
             }else{
                 weight*=1.+probability;
                 if layer.reflectivity>0. && random()<layer.reflectivity*strength {
                     h.kind=1u;
+                    stretch=aspect(layer.edge.w);
+                    weight*=mix(vec3f(1.),layer.edge.rgb,pow(1.-mu,5.));
                 }else if h.kind<2u || random()>=layer.translucency {
                     // Only diffuse energy enters the scattering layer. Sample
                     // surface highlights along the actual microfacet reflection.
@@ -893,6 +980,7 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
                     if shine>0. && random()<shine {
                         weight*=shine;
                         h.kind=1u;
+                        stretch=aspect(layer.edge.w);
                         h.surface=vec4f(vec3f(1.),h.surface.w);
                     }else{
                         weight*=1.+shine;
@@ -905,18 +993,19 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
             }
         }
         if scatter {
-            let depth=layer.depth;
+            if any(layer.radius_scale.rgb!=vec3f(1.)) && !is_banded{weight*=band_weight();is_banded=true;}
+            let depth=layer.depth*layer.radius_scale[band()];
             let coefficient=log_filter(h.surface.rgb,3.,layer.absorption);
             var travel=0.;
             var ballistic=false;
-            let sheet=id>=2u && id<2u+u32(cfg.count) && shapes[id-2u].kind==3.;
+            let is_plane=id>=2u && id<2u+u32(cfg.count) && shapes[id-2u].kind==3.;
             if is_floor_top(id,h){
                 let profile=dipole_sample(depth,-coefficient,max(1.,h.ior),vec2f(random(),random()));
                 let phi=6.283185307*random();
                 p+=profile.radius*vec3f(cos(phi),0,sin(phi));
                 if !in_floor(p.xz){break;}
                 weight*=profile.weight;
-            }else if !sheet {
+            }else if !is_plane && layer.finish_options.w==0. {
                 let is_saved=QUEUED && is_resuming && i==first;
                 if !is_saved{
                     segment=Segment(p,depth,outward,media.current.w/max(1.,h.ior),ray,strength,id,seed,0.,0u,0u);
@@ -929,7 +1018,7 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
                     walk.diffuse=diffuse;walk.previous_pdf=previous_pdf;
                     walk.sky_pdf=sky_path_pdf;walk.lamp_pdf=lamp_path_pdf;
                     walk.rng=rng;walk.dimension=dimension;
-                    walk.flags=select(0u,1u,is_floor_path)|select(0u,2u,is_photon_path)|select(0u,4u,is_sky_sampled);
+                    walk.flags=select(0u,1u,is_floor_path)|select(0u,2u,is_photon_path)|select(0u,4u,is_sky_sampled)|select(0u,8u,was_banded);
                     walk.current=media.current;walk.count=media.count;
                     for(var k=0u;k<media.count;k++){walk.ids[k]=medium_ids[k][media_lane];}
                     if enqueue(){is_pending=true;return vec3f(0.);}
@@ -944,12 +1033,13 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
             }else{
                 // A plane has no exit geometry. Keep its virtual thickness
                 // and split the transmitted and scattered energy by optical depth.
-                let thickness=.01/max(.0001,abs(dot(ray,outward)));
+                let thickness=select(.01,layer.finish_options.w,layer.finish_options.w>0.)/max(.0001,abs(dot(ray,outward)));
                 ballistic=random()<exp(-thickness/depth);
                 travel=thickness;
                 if ballistic{outward=-outward;}
                 else{
-                    let sample_point=sheet_point(id,p,depth);
+                    var sample_point=p;
+                    if is_plane{sample_point=sheet_point(id,p,depth);}
                     travel=length(vec2f(thickness,distance(sample_point,p)));
                     p=sample_point;
                     if random()<.5{outward=-outward;}

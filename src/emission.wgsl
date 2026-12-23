@@ -360,7 +360,7 @@ fn direct_emission(path:CoatPath,p:vec3f,n:vec3f,v:vec3f,h:Hit,eta:f32,strength:
     let pdf=surface_pdf(e,dist,select(c,abs(c),e.w>0.));
     if pdf<=0.{return vec3f(0.);}
     let balance=mis(pdf,select(0.,reflection_pdf(h,n,v,wi,eta,strength),continues));
-    return coat_filter(path,cosine)*coated_emission(emitter,c)*response(h.surface,n,v,wi,h.kind,eta,strength)*(balance*cosine/pdf);
+    return emitter.finish_options.z*coat_filter(path,cosine)*coated_emission(emitter,c)*response(h.surface,n,v,wi,h.kind,eta,strength)*(balance*cosine/pdf);
 }
 
 fn transmitted_lighting(path:CoatPath,p:vec3f,n:vec3f,g:vec3f,v:vec3f,h:Hit,eta:f32,strength:f32,medium:vec3f)->vec3f{
