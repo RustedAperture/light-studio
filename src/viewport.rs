@@ -262,7 +262,7 @@ pub struct Viewport {
     spare: Option<Buffer>,
     image: Option<(egui::TextureId, Texture, Buffer)>,
     mapping: crate::display::Mapping,
-    displayed: Option<(crate::display::Display, bool, Denoiser)>,
+    displayed: Option<(crate::display::Display, bool, Denoiser, f32)>,
     pub samples: u32,
     pub frames: u64,
     export_result: Option<mpsc::Receiver<String>>,
@@ -296,7 +296,7 @@ impl Viewport {
             filter_error: None,
             spare: None,
             image: None,
-            mapping: crate::display::Mapping::new(&ui.device),
+            mapping: crate::display::Mapping::new(&ui.device, false),
             displayed: None,
             samples: 0,
             frames: 0,
@@ -370,7 +370,14 @@ impl Viewport {
                 !r.view.is_moving
                     && r.view.is_hardware == self.is_hardware
                     && r.view.reuse == self.reuse
-                    && r.scene.same_render(s)
+                    && {
+                        let mut expected = s.visible_scene();
+                        if let (Some(a), Some(b)) = (&mut expected.camera.lens, r.scene.camera.lens)
+                        {
+                            a.is_enabled = b.is_enabled;
+                        }
+                        r.scene.same_render(&expected)
+                    }
             })
     }
     pub fn export_progress(&self) -> Option<u32> {
@@ -476,7 +483,12 @@ impl Viewport {
     }
     fn present(&mut self, s: &Scene) -> Option<egui::TextureId> {
         let (id, texture, linear) = self.image.as_ref()?;
-        let settings = (s.display, s.is_greyscale, self.denoiser);
+        let settings = (
+            s.display,
+            s.is_greyscale,
+            self.denoiser,
+            s.camera.lens.map_or(4., |l| l.aperture),
+        );
         if self.displayed != Some(settings) {
             self.mapping.is_denoised = self.denoiser == Denoiser::Spatial;
             let source = if self.denoiser == Denoiser::Optix {

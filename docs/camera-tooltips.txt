@@ -5,13 +5,18 @@ Light Studio — Camera inspector and help text
 [ ] Keep exposure, colour and diagnostic tools independent of scene lighting.
 
 Each line pairs a UI label with its tooltip. Section notes distinguish existing and planned features.
-Distances below use the planned centimetre scale. The current app uses scene units.
+Sensor and focal length use millimetres. Focus distance uses metres.
 
 [Framing | Existing]
 Projection — Choose Perspective for depth or Orthographic for comparing proportions.
 Perspective — Nearby objects appear larger than distant objects of the same size.
 Orthographic — Objects of the same size appear equally large at every distance.
 Vertical field of view (°) — Increase the angle to fit more of the scene without moving the camera. Perspective only.
+Focal length — Longer focal lengths narrow the angle of view at the same camera position.
+Aperture — A lower f-number increases blur away from the focus plane. In manual exposure it also brightens the image.
+Focus — Set the distance to the sharp plane or Shift-click a surface. The orbit target stays in place.
+Sharp preview — Temporarily disable lens blur in the viewport. Saved images still use the lens.
+Sensor — Set width and height in millimetres. Enter a ratio such as 16:9 to keep the diagonal fixed.
 Visible height (cm) — Set how much vertical space fits in the frame. A smaller height zooms in. Orthographic only.
 Lock — Prevent accidental camera movement and reframing while editing the scene.
 Home — Return the camera to its starting view without moving scene objects.
@@ -33,9 +38,10 @@ Recall view — Click a saved name to return to its framing.
 Update view — Replace the selected saved framing with the current view.
 Remove view — Delete the saved view without moving the camera.
 
-[Exposure and colour | Planned]
+[Exposure and colour | Existing]
 Exposure compensation (stops) — Brighten or darken the whole image. One extra stop doubles the light value sent to the display transform.
-Auto exposure — Let the camera adapt to the scene’s brightness. Turn it off when comparing lights or materials.
+Auto exposure — Aperture priority meters the scene and adjusts brightness automatically. Use EV compensation to change the target. Turn it off for manual ISO and aperture gain.
+ISO — In manual mode, ISO 100 at f/4 gives neutral gain. Doubling ISO doubles linear brightness.
 White balance (K) — Set which light temperature should look neutral. At a fixed light colour, raising this setting warms the image.
 White balance tint — Correct a green or magenta cast across the whole image. Centre leaves that balance unchanged.
 Tone mapping — Choose how bright highlights and dark shadows fit on the display. The scene’s light output stays the same.

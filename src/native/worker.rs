@@ -36,6 +36,16 @@ impl Settings {
     pub fn reuse_for(self, depth: u32) -> Reuse {
         if depth == 0 { Reuse::Off } else { self.reuse }
     }
+    pub fn camera_extent(
+        self,
+        camera: crate::camera::Camera,
+        size: [u32; 2],
+        output: Resolution,
+    ) -> [u32; 2] {
+        let bounds = self.extent(size, output);
+        let rect = frame_rect(camera, bounds);
+        [rect.width(), rect.height()].map(|v| v.round().max(1.) as u32)
+    }
     pub fn extent(self, size: [u32; 2], output: Resolution) -> [u32; 2] {
         let size = emath::vec2(size[0] as f32, size[1] as f32);
         if output == Resolution::Automatic {
@@ -44,6 +54,10 @@ impl Settings {
             output.extent(size, true)
         }
     }
+}
+fn frame_rect(camera: crate::camera::Camera, [w, h]: [u32; 2]) -> emath::Rect {
+    let bounds = emath::Rect::from_min_size(emath::Pos2::ZERO, emath::vec2(w as f32, h as f32));
+    camera.frame(bounds).intersect(bounds)
 }
 pub enum Export {
     Samples(u32),
@@ -61,7 +75,8 @@ pub struct Frame {
 
 impl Frame {
     pub fn extent(&self) -> [u32; 2] {
-        self.settings.extent(
+        self.settings.camera_extent(
+            self.scene.camera,
             self.size,
             self.export
                 .as_ref()
@@ -245,6 +260,7 @@ pub fn run_check(launch: &mut Launch) -> Result<()> {
         Mode::Enhanced(is_optix) => crate::transport_check::enhanced(&mut renderer, is_optix),
         Mode::Optix => crate::optix::check(&mut renderer),
         Mode::Reuse => crate::transport_check::reuse(&mut renderer),
+        Mode::CameraCheck => crate::transport_check::camera::run(&mut renderer),
         Mode::Transport => crate::transport_check::run(&mut renderer),
         #[cfg(feature = "optix-trace")]
         Mode::Trace => crate::renderer::trace::check(&mut renderer),
@@ -283,7 +299,7 @@ fn render(
         "Unsupported display format {:?}",
         config.format
     );
-    let blit = wgpu::util::TextureBlitter::new(&gpu.device, config.format);
+    let blit = crate::present::Present::new(&gpu.device, config.format);
     let mut renderer = create_renderer(gpu, models, settings, is_ray_required)?;
     let mut benchmark = (mode == Mode::Benchmark).then(Benchmark::default);
     if let Mode::Profile(threads) = mode {
@@ -315,7 +331,12 @@ fn render(
                 frame.objects = geometry;
             }
             let settings = frame.settings;
-            let reuse = settings.reuse_for(frame.scene.depth);
+            // Light projection in the reuse passes assumes a pinhole.
+            let reuse = if frame.scene.camera.pupil_radius() > 0. {
+                Reuse::Off
+            } else {
+                settings.reuse_for(frame.scene.depth)
+            };
             renderer.set_hardware(settings.is_hardware);
             renderer.set_reuse(reuse);
             renderer.set_adaptive(
@@ -418,6 +439,7 @@ fn render(
             &mut encoder,
             &view,
             &target.texture.create_view(&Default::default()),
+            frame_rect(frame.scene.camera, frame.size),
         );
         gpu.queue.submit([encoder.finish()]);
         gpu.queue.present(target);
@@ -465,6 +487,43 @@ fn latest_edit_keeps_the_opened_projects_models() {
     assert_eq!(latest.scene.lighting.sun.intensity, 3.);
     assert!(latest.is_moving);
     assert_eq!(pending.models.unwrap().labels.len(), app.r.models.len());
+}
+
+#[test]
+fn physical_camera_sharp_preview_preserves_export() {
+    let mut app = crate::App::new().unwrap();
+    app.nav.is_sharp_preview = true;
+    let preview = app.preview_frame([900, 600], false, 1);
+    let export = app.frame([900, 600], false, 1);
+    assert_eq!(preview.scene.camera.pupil_radius(), 0.);
+    assert!(export.scene.camera.pupil_radius() > 0.);
+    assert!(!preview.scene.same_render(&export.scene));
+    assert_eq!(preview.extent(), export.extent());
+    assert!(preview.scene.display == export.scene.display);
+}
+
+#[test]
+fn physical_camera_export_and_preview_fit() {
+    let settings = Settings::default();
+    let mut c = crate::camera::Camera {
+        lens: Some(Default::default()),
+        ..Default::default()
+    };
+    for (ratio, preview, export) in [
+        (1.5, [810, 540], [1620, 1080]),
+        (2. / 3., [360, 540], [720, 1080]),
+        (16. / 9., [960, 540], [1920, 1080]),
+    ] {
+        c.lens.as_mut().unwrap().set_ratio(ratio);
+        assert_eq!(
+            settings.camera_extent(c, [960, 540], Resolution::Automatic),
+            preview
+        );
+        assert_eq!(
+            settings.camera_extent(c, [960, 540], Resolution::FullHd),
+            export
+        );
+    }
 }
 
 #[test]

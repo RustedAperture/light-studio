@@ -12,6 +12,7 @@ pub enum Mode {
     Headless,
     Reuse,
     Transport,
+    CameraCheck,
     Enhanced(bool),
     Optix,
     Trace,
@@ -56,6 +57,7 @@ impl Launch {
                 "--profile-still"
                     | "--reuse-check"
                     | "--transport-check"
+                    | "--camera-check"
                     | "--enhanced-check"
                     | "--trace-check"
             ) {
@@ -68,6 +70,7 @@ impl Launch {
                 "--capture" => capture = Some(PathBuf::from(value()?)),
                 "--headless" => is_headless = true,
                 "--benchmark" => is_benchmark = true,
+                "--camera-check" => mode = Mode::CameraCheck,
                 "--transport-check" => mode = Mode::Transport,
                 "--reuse-check" => mode = Mode::Reuse,
                 "--enhanced-check" => mode = Mode::Enhanced(false),
@@ -147,7 +150,11 @@ impl Launch {
         if is_headless {
             mode = match mode {
                 Mode::Benchmark | Mode::Headless => Mode::Headless,
-                Mode::Enhanced(_) | Mode::Optix | Mode::Trace | Mode::Transport => mode,
+                Mode::Enhanced(_)
+                | Mode::Optix
+                | Mode::Trace
+                | Mode::Transport
+                | Mode::CameraCheck => mode,
                 _ => bail!("Use --headless with --benchmark or a renderer check."),
             };
         }

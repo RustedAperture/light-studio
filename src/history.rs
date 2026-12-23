@@ -22,7 +22,9 @@ impl Edit {
     }
     fn is_changed(&self, next: &Self) -> bool {
         let mut previous = self.scene.clone();
+        let lens = previous.camera.lens;
         previous.camera = next.scene.camera;
+        previous.camera.lens = lens;
         previous.is_greyscale = next.scene.is_greyscale;
         previous.is_study = next.scene.is_study;
         previous != next.scene
@@ -34,7 +36,9 @@ impl Edit {
                 .any(|(a, b)| a.shapes() != b.shapes())
     }
     fn apply(mut self, app: &mut App) {
+        let lens = self.scene.camera.lens;
         self.scene.camera = app.s.camera;
+        self.scene.camera.lens = lens;
         self.scene.is_greyscale = app.s.is_greyscale;
         app.s = self.scene;
         app.editors = self.editors;
@@ -47,8 +51,8 @@ impl Edit {
 
 #[derive(Default)]
 pub struct History {
-    undo: Vec<Edit>,
-    redo: Vec<Edit>,
+    undo: Vec<(Edit, bool)>,
+    redo: Vec<(Edit, bool)>,
     before: Option<Edit>,
 }
 
@@ -80,7 +84,8 @@ impl History {
             if self.undo.len() == 100 {
                 self.undo.remove(0);
             }
-            self.undo.push(before);
+            let is_lens_edit = before.scene.camera.lens != after.scene.camera.lens;
+            self.undo.push((before, is_lens_edit));
             self.redo.clear();
         }
     }
@@ -90,8 +95,11 @@ impl History {
         } else {
             (&mut self.undo, &mut self.redo)
         };
-        let state = from.pop()?;
-        to.push(current);
+        let (mut state, is_lens_edit) = from.pop()?;
+        if !is_lens_edit {
+            state.scene.camera.lens = current.scene.camera.lens;
+        }
+        to.push((current, is_lens_edit));
         self.before = None;
         Some(state)
     }

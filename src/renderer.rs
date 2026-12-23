@@ -353,7 +353,7 @@ impl Renderer {
                 &gpu.queue,
                 Pipelines::source(Traversal::Compute, Reuse::Off, false, TILE_HEIGHT),
             ),
-            mapping: crate::display::Mapping::new(d),
+            mapping: crate::display::Mapping::new(d, false),
             is_display_dirty: false,
             pipelines: Pipelines::new(
                 d,
@@ -776,7 +776,28 @@ impl Renderer {
         self.gpu.queue.submit([enc.finish()]);
         Self::map_read(device, &dst)
     }
+    #[cfg(feature = "native")]
+    pub(crate) fn enable_linear_check(&mut self) {
+        assert!(self.output.is_none());
+        self.mapping = crate::display::Mapping::new(&self.gpu.device, true);
+    }
+    #[cfg(feature = "native")]
+    pub(crate) fn check_pixel(
+        &self,
+        scene: &Scene,
+        is_export: bool,
+    ) -> Result<f32, Box<dyn std::error::Error>> {
+        let (_, bytes) = self.read_display(scene, is_export)?;
+        Ok(f32::from_le_bytes(bytes[..4].try_into()?))
+    }
     fn pixels(&self, scene: &Scene) -> Result<([u32; 2], Vec<u8>), Box<dyn std::error::Error>> {
+        self.read_display(scene, true)
+    }
+    fn read_display(
+        &self,
+        scene: &Scene,
+        is_export: bool,
+    ) -> Result<([u32; 2], Vec<u8>), Box<dyn std::error::Error>> {
         let Output {
             size: [width, height],
             texture,
@@ -792,14 +813,16 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let mut encoder = device.create_command_encoder(&Default::default());
-        self.mapping.encode(
-            &self.gpu.queue,
-            &mut encoder,
-            scene,
-            [*width, *height],
-            true,
-            None,
-        );
+        if is_export {
+            self.mapping.encode(
+                &self.gpu.queue,
+                &mut encoder,
+                scene,
+                [*width, *height],
+                true,
+                None,
+            );
+        }
         encoder.copy_texture_to_buffer(
             texture.as_image_copy(),
             TexelCopyBufferInfo {
@@ -1146,6 +1169,10 @@ impl Renderer {
         if s.is_builder_view {
             data[BAND_OFFSET + 5] = s.room.grid;
         }
+        data[BAND_OFFSET + 6] = s.camera.pupil_radius();
+        if let Some(l) = s.camera.lens {
+            data[BAND_OFFSET + 7] = l.focus_m / crate::scene::METRES_PER_UNIT;
+        }
         data[BAND_OFFSET + 3] = f32::from(self.is_adaptive);
         data[BAND_OFFSET + 4] = f32::from(
             self.reuse == Reuse::Enhanced
@@ -1245,6 +1272,10 @@ impl Renderer {
         self.is_display_dirty = !is_displayed;
         if let Some((prev, _)) = &mut self.last {
             redraw |= prev.display != s.display || prev.is_greyscale != s.is_greyscale;
+            if prev.camera.lens != s.camera.lens && prev.same_render(s) {
+                prev.camera.lens = s.camera.lens;
+                redraw = true;
+            }
             prev.display = s.display;
             prev.is_greyscale = s.is_greyscale;
         }

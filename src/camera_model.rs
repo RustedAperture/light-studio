@@ -2,7 +2,52 @@ use emath::{Pos2, Rect, Vec2, vec2};
 use glam::{Vec3, vec3};
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Lens {
+    pub sensor: glam::Vec2,
+    pub focal_mm: f32,
+    pub aperture: f32,
+    pub focus_m: f32,
+    pub is_enabled: bool,
+}
+impl Default for Lens {
+    fn default() -> Self {
+        Self {
+            sensor: glam::vec2(36., 24.),
+            focal_mm: 24. / 0.65,
+            aperture: 4.,
+            focus_m: 5.,
+            is_enabled: true,
+        }
+    }
+}
+impl Lens {
+    pub fn set_ratio(&mut self, ratio: f32) {
+        let mut proposed = *self;
+        proposed.sensor = glam::vec2(ratio, 1.).normalize() * self.sensor.length();
+        if proposed.is_valid() {
+            *self = proposed;
+        }
+    }
+    pub fn angles(self) -> [f32; 2] {
+        self.sensor
+            .to_array()
+            .map(|v| 2. * (v / (2. * self.focal_mm)).atan().to_degrees())
+    }
+    fn is_valid(self) -> bool {
+        self.sensor
+            .to_array()
+            .iter()
+            .all(|v| (0.1..=1000.).contains(v))
+            && (1.0..=2000.).contains(&self.focal_mm)
+            && (0.5..=128.).contains(&self.aperture)
+            && (0.001..=10000.).contains(&self.focus_m)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Camera {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lens: Option<Lens>,
     pub(crate) position: Vec3,
     pub(crate) yaw: f32,
     pub(crate) pitch: f32,
@@ -16,6 +61,7 @@ pub struct Camera {
 impl Default for Camera {
     fn default() -> Self {
         Self {
+            lens: None,
             position: vec3(0., 1.14, 5.),
             yaw: 0.,
             pitch: 0.,
@@ -29,7 +75,8 @@ impl Default for Camera {
 
 impl Camera {
     pub fn is_valid(self) -> bool {
-        self.position.is_finite()
+        self.lens.is_none_or(Lens::is_valid)
+            && self.position.is_finite()
             && self.orbit_point.is_none_or(|p| p.is_finite())
             && self.yaw.is_finite()
             && (-1.56..=1.56).contains(&self.pitch)
@@ -46,9 +93,33 @@ impl Camera {
     pub(crate) fn up(self) -> Vec3 {
         self.right().cross(self.forward())
     }
+    pub fn frame(self, view: Rect) -> Rect {
+        let Some(l) = self.lens.filter(|_| !self.is_ortho) else {
+            return view;
+        };
+        let scale = (view.width() / l.sensor.x).min(view.height() / l.sensor.y);
+        Rect::from_center_size(view.center(), vec2(l.sensor.x * scale, l.sensor.y * scale))
+    }
+    pub fn pupil_radius(self) -> f32 {
+        self.lens
+            .filter(|l| l.is_enabled && !self.is_ortho)
+            .map_or(0., |l| {
+                l.focal_mm / (2000. * l.aperture * crate::scene::METRES_PER_UNIT)
+            })
+    }
+    pub fn focus_depth(self, dir: Vec3, t: f32) -> f32 {
+        t * dir.dot(self.forward()) * crate::scene::METRES_PER_UNIT
+    }
     pub(crate) fn span(self) -> f32 {
         if self.is_ortho {
             self.height
+        } else {
+            self.perspective_span()
+        }
+    }
+    fn perspective_span(self) -> f32 {
+        if let Some(l) = self.lens {
+            l.sensor.y / l.focal_mm
         } else {
             2. * (self.fov.to_radians() * 0.5).tan()
         }
@@ -57,7 +128,7 @@ impl Camera {
         // Orthographic rays are parallel. Project the backdrop with the saved
         // perspective field of view so it stays independent of world zoom.
         let backdrop_scale = if self.is_ortho {
-            backdrop_scale * self.height / (2. * (self.fov.to_radians() * 0.5).tan())
+            backdrop_scale * self.height / self.perspective_span()
         } else {
             backdrop_scale
         };
@@ -76,6 +147,10 @@ impl Camera {
         if self.is_ortho {
             self.height = (self.height * (-scroll * 0.002).exp()).clamp(0.25, 16.);
         } else {
+            if let Some(l) = &mut self.lens {
+                l.focal_mm = (l.focal_mm * (scroll * 0.002).exp()).clamp(1., 2000.);
+                return;
+            }
             self.fov = (self.fov - scroll * 0.06).clamp(10., 110.);
         }
     }
@@ -152,6 +227,7 @@ pub struct Navigation {
     #[cfg(feature = "legacy")]
     pub is_looking: bool,
     pub is_clean: bool,
+    pub is_sharp_preview: bool,
     pub is_locked: bool,
     #[cfg(feature = "legacy")]
     pub(crate) name: String,
@@ -164,6 +240,7 @@ impl Default for Navigation {
             #[cfg(feature = "legacy")]
             is_looking: false,
             is_clean: false,
+            is_sharp_preview: false,
             is_locked: false,
             #[cfg(feature = "legacy")]
             name: String::new(),
@@ -225,4 +302,69 @@ impl Ring {
         }
         n.dot(a.cross(b)).atan2(a.dot(b))
     }
+}
+
+#[cfg(test)]
+mod physical_camera {
+    use super::*;
+
+    #[test]
+    fn diagonal_and_framing() {
+        let mut camera = Camera::default();
+        let mut lens = Lens::default();
+        for ratio in [16. / 9., 2. / 3., 1.5] {
+            lens.set_ratio(ratio);
+            assert!((lens.sensor.length() - 36_f32.hypot(24.)).abs() < 0.0001);
+            for focal in [24., 50., 85., 200.] {
+                lens.focal_mm = focal;
+                camera.lens = Some(lens);
+                assert!(camera.is_valid());
+                let view = camera.frame(Rect::from_min_size(Pos2::ZERO, vec2(1200., 900.)));
+                assert!((view.aspect_ratio() - ratio).abs() < 0.0001);
+                let point = camera.position + camera.forward() * 5. + camera.right() * 0.1;
+                let (pixel, _) = camera.project(view, point).unwrap();
+                let expected = view.center().x + view.width() * focal * 0.1 / (5. * lens.sensor.x);
+                assert!((pixel.x - expected).abs() < 1.);
+                let (origin, d) = camera.ray(view, pixel);
+                assert!((origin + d * point.distance(origin) - point).length() < 1e-4);
+                assert!(
+                    (camera.focus_depth(d, point.distance(origin))
+                        - 5. * crate::scene::METRES_PER_UNIT)
+                        .abs()
+                        < 1e-5
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_and_saved_lens() {
+        let mut c = Camera::default();
+        let mut data = serde_json::to_value(c).unwrap();
+        data.as_object_mut().unwrap().remove("lens");
+        assert_eq!(serde_json::from_value::<Camera>(data).unwrap(), c);
+        c.lens = Some(Lens::default());
+        assert_eq!(
+            serde_json::from_value::<Camera>(serde_json::to_value(c).unwrap()).unwrap(),
+            c
+        );
+        assert!(c.pupil_radius() > 0.);
+        c.is_ortho = true;
+        assert_eq!(c.pupil_radius(), 0.);
+    }
+}
+
+#[test]
+fn physical_camera_backdrop_tracks_lens_when_switching_projection() {
+    let mut c = Camera {
+        lens: Some(Lens {
+            focal_mm: 85.,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let perspective = c.span();
+    c.is_ortho = true;
+    let data = c.uniforms(false, 0., 1.);
+    assert!((data[13] / data[15] - perspective).abs() < 1e-5);
 }

@@ -628,6 +628,27 @@ mod tests {
     }
 
     #[test]
+    fn physical_camera_project_units_and_validation() {
+        let mut project = example();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lens.lightstudy");
+        project.scene.camera.lens = Some(crate::camera::Lens {
+            focal_mm: 200.,
+            focus_m: 1.75,
+            ..Default::default()
+        });
+        project.scene.display.iso = 400.;
+        project.views[0].1 = project.scene.camera;
+        project.write(&path).unwrap();
+        let read = Project::read(&path).unwrap();
+        assert_eq!(read.scene.camera.lens, project.scene.camera.lens);
+        assert_eq!(read.views, project.views);
+        assert_eq!(read.scene.display.iso, 400.);
+        project.views[0].1.lens.as_mut().unwrap().sensor.x = 0.;
+        assert!(project.validate().is_err());
+    }
+
+    #[test]
     fn version_ten_keeps_rig_and_framing_when_output_units_change() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("legacy.lightstudy");

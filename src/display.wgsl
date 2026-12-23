@@ -1,3 +1,4 @@
+override check_linear:bool=false;
 struct Display { gain:vec3f, curve:f32, grey:f32, auto_gain:f32, warnings:f32, denoise:f32 }
 @group(0) @binding(0) var<uniform> settings:Display;
 @group(0) @binding(1) var output:texture_storage_2d<rgba8unorm,write>;
@@ -46,6 +47,11 @@ fn display(@builtin(global_invocation_id) id:vec3u){
     }
     c*=settings.gain;
     if settings.auto_gain>0.{c*=adjustment;}
+    if check_linear {
+        // Preserve one float through the existing RGBA8 readback for the camera check.
+        textureStore(output,id.xy,unpack4x8unorm(bitcast<u32>(c.x)));
+        return;
+    }
     if settings.grey>0.{c=vec3f(dot(c,Y));}
     if settings.curve==0.{c=c/(c+.54);}
     if settings.curve==2.{

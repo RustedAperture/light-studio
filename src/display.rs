@@ -1,5 +1,5 @@
-use wgpu::*;
 use serde::{Deserialize, Serialize};
+use wgpu::*;
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
 pub enum ToneCurve {
@@ -13,6 +13,7 @@ pub enum ToneCurve {
 #[serde(default)]
 pub struct Display {
     pub stops: f32,
+    pub iso: f32,
     pub kelvin: f32,
     pub tint: f32,
     pub curve: ToneCurve,
@@ -23,6 +24,7 @@ impl Default for Display {
     fn default() -> Self {
         Self {
             stops: 0.,
+            iso: 100.,
             kelvin: 6500.,
             tint: 0.,
             curve: ToneCurve::Reinhard,
@@ -33,16 +35,26 @@ impl Default for Display {
 }
 impl Display {
     pub fn is_valid(self) -> bool {
-        (-32.0..=32.).contains(&self.stops)
+        (1.0..=204800.).contains(&self.iso)
+            && (-32.0..=32.).contains(&self.stops)
             && (2000.0..=12000.).contains(&self.kelvin)
             && (-1.0..=1.).contains(&self.tint)
     }
-    fn parameters(self, grey: bool) -> [f32; 8] {
+    fn exposure_gain(self, aperture: f32) -> f32 {
+        // Metering already compensates both ISO and aperture on the unscaled HDR buffer.
+        let manual = if self.is_auto {
+            1.
+        } else {
+            self.iso / 100. * (4. / aperture).powi(2)
+        };
+        self.stops.exp2() * manual
+    }
+    fn parameters(self, grey: bool, aperture: f32) -> [f32; 8] {
         let daylight = crate::lighting::Source::new(1., 6500.).tint();
         let illuminant = crate::lighting::Source::new(1., self.kelvin).tint();
         let mut gain = daylight / illuminant;
         gain.y *= (-self.tint).exp2();
-        gain *= self.stops.exp2() / gain.dot(crate::lighting::LUMA);
+        gain *= self.exposure_gain(aperture) / gain.dot(crate::lighting::LUMA);
         [
             gain.x,
             gain.y,
@@ -73,7 +85,7 @@ pub struct Mapping {
 }
 
 impl Mapping {
-    pub fn new(d: &Device) -> Self {
+    pub fn new(d: &Device, is_linear_check: bool) -> Self {
         let module = d.create_shader_module(ShaderModuleDescriptor {
             label: Some("Camera display"),
             source: ShaderSource::Wgsl(include_str!("display.wgsl").into()),
@@ -84,7 +96,10 @@ impl Mapping {
                 layout: None,
                 module: &module,
                 entry_point: Some(name),
-                compilation_options: Default::default(),
+                compilation_options: PipelineCompilationOptions {
+                    constants: &[("check_linear", f64::from(is_linear_check))],
+                    ..Default::default()
+                },
                 cache: None,
             })
         };
@@ -142,7 +157,8 @@ impl Mapping {
     ) {
         let mut settings = s.display;
         settings.is_clipping_visible &= !is_export;
-        let mut params = settings.parameters(s.is_greyscale);
+        let mut params =
+            settings.parameters(s.is_greyscale, s.camera.lens.map_or(4., |l| l.aperture));
         params[7] = f32::from(self.is_denoised && !is_export);
         q.write_buffer(&self.params, 0, bytemuck::cast_slice(&params));
         let groups = self.groups.as_ref().unwrap();
@@ -168,6 +184,28 @@ fn manual_stops_preserve_neutral_white() {
             stops,
             ..Default::default()
         };
-        assert_eq!(&settings.parameters(false)[..3], &[gain; 3]);
+        assert_eq!(&settings.parameters(false, 4.)[..3], &[gain; 3]);
+    }
+}
+
+#[test]
+fn physical_camera_exposure() {
+    for aperture in [2., 4., 8.] {
+        for ev in [-1., 0., 1. / 3., 1.] {
+            let d = Display {
+                is_auto: true,
+                stops: ev,
+                ..Default::default()
+            };
+            assert!((d.exposure_gain(aperture) - ev.exp2()).abs() < 1e-6);
+        }
+    }
+    for (iso, aperture, gain) in [(100., 4., 1.), (200., 4., 2.), (400., 8., 1.)] {
+        let d = Display {
+            iso,
+            is_auto: false,
+            ..Default::default()
+        };
+        assert_eq!(d.exposure_gain(aperture), gain);
     }
 }

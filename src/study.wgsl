@@ -17,7 +17,7 @@ struct Settings {
     floor_surface:vec4f, finishes:vec4f,
     lamps:array<Lamp,8>, figures:array<Figure,8>,
     figure_layers:array<Layers,8>, floor_layer:Layers, floor_half:vec2f, photon_radius:f32, connection_id:f32, sensor:vec2f,
-    corners:f32, ceiling:f32, outline:array<vec4f,128>, camera_row:u32, solid_count:f32, glass_figures:f32, adaptive:f32, reconnect:f32, builder_grid:f32,
+    corners:f32, ceiling:f32, outline:array<vec4f,128>, camera_row:u32, solid_count:f32, glass_figures:f32, adaptive:f32, reconnect:f32, builder_grid:f32, pupil_radius:f32, focus_distance:f32,
 }
 @group(0) @binding(0) var<uniform> cfg: Settings;
 @group(0) @binding(1) var output: texture_storage_2d<rgba8unorm,write>;
@@ -1100,9 +1100,20 @@ fn camera_pixel(index:u32,size:vec2u){
     sky_pixel=index;
     let uv=(vec2f(id.xy)+primary.xy-.5*vec2f(size))/f32(size.y);
     let shift=uv.x*cfg.right.xyz-uv.y*cfg.up.xyz;
-    let ray=normalize(cfg.forward.xyz+(1.-cfg.camera.w)*shift);
-    let backdrop=normalize(cfg.forward.xyz+shift/cfg.backdrop_scale);
-    let origin=cfg.camera.xyz+cfg.camera.w*shift;
+    var ray=normalize(cfg.forward.xyz+(1.-cfg.camera.w)*shift);
+    var backdrop=normalize(cfg.forward.xyz+shift/cfg.backdrop_scale);
+    var origin=cfg.camera.xyz+cfg.camera.w*shift;
+    if cfg.pupil_radius>0. {
+        // Replay the same pupil sample when a queued path resumes.
+        let key=path_hash(index^path_hash(u32(cfg.sample_id)+0x85ebca6bu));
+        let u=vec2f(vec2u(key,path_hash(key^0xc2b2ae35u))>>vec2u(8))/16777216.;
+        let angle=6.283185307*u.y;
+        let offset=cfg.pupil_radius*sqrt(u.x)*(cos(angle)*normalize(cfg.right)+sin(angle)*normalize(cfg.up));
+        origin+=offset;
+        let slope=shift-offset/cfg.focus_distance;
+        ray=normalize(cfg.forward.xyz+slope);
+        backdrop=normalize(cfg.forward.xyz+slope/cfg.backdrop_scale);
+    }
     var c=vec3f(0.);
     let pass_id=u32(cfg.sample_id);
     let candidates=select(1u,3u,REUSE>0u && REUSE!=3u && pass_id%8u!=0u);
