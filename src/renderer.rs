@@ -656,6 +656,10 @@ impl Renderer {
                 binding: 16,
                 resource: BindingResource::TextureView(&order),
             });
+            bindings.push(BindGroupEntry {
+                binding: 20,
+                resource: BindingResource::TextureView(&self.mapping.meter_hits),
+            });
             let pipeline = if let Some(passes) = &walks {
                 bindings.push(BindGroupEntry {
                     binding: 18,
@@ -1026,7 +1030,7 @@ impl Renderer {
         size: [u32; 2],
         moving: bool,
         spare: Option<Buffer>,
-    ) -> ([u32; 2], Buffer) {
+    ) -> ([u32; 2], Buffer, TextureView) {
         self.render_sample(s, shapes, size, moving, false);
         let extent = self.output.as_ref().unwrap().size;
         let src = self.history.as_ref().unwrap();
@@ -1041,9 +1045,16 @@ impl Renderer {
         });
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         encoder.copy_buffer_to_buffer(src, 0, &dst, 0, src.size());
+        // A later render or export can replace the worker's mask before the UI presents this frame.
+        let hits = crate::display::Mapping::meter_texture(&self.gpu.device);
+        encoder.copy_texture_to_texture(
+            self.mapping.meter_hits.texture().as_image_copy(),
+            hits.texture().as_image_copy(),
+            hits.texture().size(),
+        );
         self.gpu.queue.submit([encoder.finish()]);
         self.wait_for_scene();
-        (extent, dst)
+        (extent, dst, hits)
     }
 
     fn render_sample(

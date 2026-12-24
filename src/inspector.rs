@@ -90,14 +90,26 @@ pub fn exposure(ui: &mut Ui, d: &mut Display) {
         help(ui, CAMERA, "Auto exposure");
     });
     if !d.is_auto {
+        let [min, max] = Display::SHUTTER_RANGE;
+        ui.add(
+            egui::Slider::new(&mut d.shutter_seconds, min..=max)
+                .logarithmic(true)
+                .suffix(" s")
+                .text("Shutter speed"),
+        );
         ui.add(
             egui::Slider::new(&mut d.iso, 25.0..=102400.)
                 .logarithmic(true)
                 .text("ISO"),
         );
     }
+    let stops = if d.is_auto {
+        &mut d.auto_stops
+    } else {
+        &mut d.stops
+    };
     for (key, value, range, unit) in [
-        ("Exposure compensation", &mut d.stops, -12.0..=12., " stops"),
+        ("Exposure compensation", stops, -20.0..=12., " stops"),
         ("White balance", &mut d.kelvin, 2000.0..=12000., " K"),
         ("White balance tint", &mut d.tint, -1.0..=1., ""),
     ] {

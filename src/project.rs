@@ -366,6 +366,19 @@ impl Project {
             }
             scale_lengths(&mut data, 1. / crate::scene::CM_PER_UNIT);
         }
+        if let Some(display) = data["scene"]["display"].as_object_mut()
+            && !display.contains_key("auto_stops")
+            && let Some(stops) = display.get("stops").cloned()
+        {
+            display.insert("auto_stops".into(), stops);
+            if display.get("is_auto").and_then(|v| v.as_bool()) == Some(true) {
+                display.insert("stops".into(), 0.into());
+                display.insert(
+                    "shutter_seconds".into(),
+                    crate::display::Display::DAYLIGHT_SECONDS.into(),
+                );
+            }
+        }
         let project: Self =
             serde_json::from_value(data).map_err(|e| format!("Invalid project: {e}"))?;
         project.validate()?;
@@ -638,12 +651,26 @@ mod tests {
             ..Default::default()
         });
         project.scene.display.iso = 400.;
+        project.scene.display.shutter_seconds = 1. / 125.;
+        project.scene.display.auto_stops = -2.;
         project.views[0].1 = project.scene.camera;
         project.write(&path).unwrap();
         let read = Project::read(&path).unwrap();
         assert_eq!(read.scene.camera.lens, project.scene.camera.lens);
         assert_eq!(read.views, project.views);
         assert_eq!(read.scene.display.iso, 400.);
+        assert_eq!(read.scene.display.shutter_seconds, 1. / 125.);
+        assert_eq!(read.scene.display.auto_stops, -2.);
+        let mut old: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        for (is_auto, trim, seconds) in [(true, 0., 0.001), (false, -14., 19.2)] {
+            old["scene"]["display"] = serde_json::json!({"stops": -14., "is_auto": is_auto});
+            std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+            let display = Project::read(&path).unwrap().scene.display;
+            assert_eq!(display.auto_stops, -14.);
+            assert_eq!(display.stops, trim);
+            assert_eq!(display.shutter_seconds, seconds);
+        }
         project.views[0].1.lens.as_mut().unwrap().sensor.x = 0.;
         assert!(project.validate().is_err());
     }

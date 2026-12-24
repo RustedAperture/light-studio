@@ -178,12 +178,14 @@ impl Scene {
             },
             display: crate::display::Display {
                 is_auto: true,
+                shutter_seconds: crate::display::Display::DAYLIGHT_SECONDS,
                 ..Default::default()
             },
             ..Default::default()
         };
         scene.lighting.sun.intensity = 100_000.;
-        scene.display.stops = -14.;
+        // The bundled Desert panorama integrates to 3.876 lx on a horizontal plane at unit scale.
+        scene.lighting.sky.intensity = 20_000. / 3.876;
         scene.room.toggle_floor(scene.floor_size);
         scene
     }

@@ -399,7 +399,11 @@ impl Studio {
                 }
                 scrub.is_dragged = true;
                 a.begin_edit();
-                let mut value = scrub.value + delta * scrub.step;
+                let mut value = if scrub.field == ui::Field::Shutter {
+                    scrub.value * (delta / 40.).exp2()
+                } else {
+                    scrub.value + delta * scrub.step
+                };
                 let room = &a.s.room;
                 if matches!(scrub.field, ui::Field::Rotation(_)) && a.tab == Tab::Builder {
                     value = scrub.value + room.snap_angle(value - scrub.value);

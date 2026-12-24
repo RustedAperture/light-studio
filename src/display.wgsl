@@ -5,21 +5,28 @@ struct Display { gain:vec3f, curve:f32, grey:f32, auto_gain:f32, warnings:f32, d
 @group(0) @binding(2) var<storage,read> linear:array<vec4f>;
 @group(0) @binding(3) var<storage,read_write> adjustment:f32;
 const Y=vec3f(.2126,.7152,.0722);
-var<workgroup> levels:array<f32,256>;
+@group(0) @binding(4) var meter_hits:texture_2d<u32>;
+var<workgroup> levels:array<vec4f,256>;
 
 @compute @workgroup_size(16,16)
 fn meter(@builtin(local_invocation_id) id:vec3u,@builtin(local_invocation_index) i:u32){
     let size=textureDimensions(output);
-    let p=((2u*id.xy+1u)*size)/32u;
+    let grid=min(size,textureDimensions(meter_hits));
+    let cell=min(id.xy,grid-1u);
+    let p=(2u*cell+1u)*size/(2u*grid);
     let y=dot(linear[p.y*size.x+p.x].rgb,Y);
-    levels[i]=log2(max(1e-6,y));
+    let hit=textureLoad(meter_hits,cell,0).x!=0u;
+    let sample=select(vec2f(0.),vec2f(log2(max(1e-6,y)),1.),y>1e-6 && all(id.xy<grid));
+    levels[i]=vec4f(select(vec2f(0.),sample,hit),sample);
     for(var stride=128u;stride>0u;stride>>=1u){
         workgroupBarrier();
         if i<stride{levels[i]+=levels[i+stride];}
     }
     if i==0u{
-        let mean=exp2(levels[0]/256.);
-        adjustment=select(1.,.18/mean,mean>1.01e-6 && settings.auto_gain>0.);
+        // Use the panorama only when there are no lit surfaces in the meter grid.
+        let sum=select(levels[0].zw,levels[0].xy,levels[0].y>0.);
+        let mean=exp2(sum.x/max(sum.y,1.));
+        adjustment=select(1.,.18/mean,sum.y>0. && settings.auto_gain>0.);
     }
 }
 

@@ -299,8 +299,8 @@ pub fn run(r: &mut Renderer) -> Result<()> {
             }
             std::fs::remove_file(clean)?;
             for (output, stops, is_auto) in [("plus-one", 1., false), ("auto", 0., true)] {
-                s.display.stops = stops;
                 s.display.is_auto = is_auto;
+                *s.display.compensation() = stops;
                 r.render(&s, &objects, [672, 384], false);
                 if r.samples != s.samples || r.read_linear()? != pixels {
                     return Err("Display changed transport".into());
@@ -1768,7 +1768,7 @@ pub fn enhanced(r: &mut Renderer, is_denoising: bool) -> Result<()> {
                 drift * 100.
             );
             if is_denoising {
-                let (_, snapshot) = r.render_snapshot(&scene, shapes, size, false, None);
+                let (_, snapshot, _) = r.render_snapshot(&scene, shapes, size, false, None);
                 let mut filter_times = [0.; 3];
                 let mut filtered_error = 0.;
                 for time in &mut filter_times {

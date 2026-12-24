@@ -3,6 +3,7 @@ use crate::{camera::Lens, scene::METRES_PER_UNIT};
 
 pub fn run(r: &mut Renderer) -> Result<()> {
     r.enable_linear_check();
+    check_backdrop_metering(r)?;
     let mut s = Scene {
         samples: 4,
         depth: 0,
@@ -23,18 +24,21 @@ pub fn run(r: &mut Renderer) -> Result<()> {
         s.camera.lens.as_mut().unwrap().aperture = aperture;
         s.display.is_auto = true;
         let raw = render(r, &s, shapes, [24, 16])?;
-        for (auto, ev, iso) in [
-            (true, -1., 100.),
-            (true, 0., 100.),
-            (true, 1. / 3., 100.),
-            (true, 1., 100.),
-            (false, 0., 100.),
-            (false, 0., 200.),
-            (false, 0., 400.),
+        for (auto, ev, iso, seconds) in [
+            (true, -1., 100., 19.2),
+            (true, 0., 100., 19.2),
+            (true, 1. / 3., 100., 19.2),
+            (true, 1., 100., 19.2),
+            (false, 0., 100., 19.2),
+            (false, 0., 100., 1. / 125.),
+            (false, 0., 100., 1. / 250.),
+            (false, 0., 200., 19.2),
+            (false, 0., 400., 19.2),
         ] {
             s.display.is_auto = auto;
-            s.display.stops = ev;
+            *s.display.compensation() = ev;
             s.display.iso = iso;
+            s.display.shutter_seconds = seconds;
             r.render(&s, shapes, [24, 16], false);
             if r.samples != s.samples || raw != r.read_linear()? {
                 return Err("Display edit invalidated history".into());
@@ -42,19 +46,21 @@ pub fn run(r: &mut Renderer) -> Result<()> {
             let expected = if auto {
                 0.18 * ev.exp2()
             } else {
-                0.125 * (iso / 100.) * 16. / (aperture * aperture)
+                0.125 * (iso / 100.) * seconds / (1.2 * aperture * aperture)
             };
             for export in [false, true] {
                 let value = r.check_pixel(&s, export)?;
                 if !value.is_finite() || (value / expected - 1.).abs() > 0.01 {
-                    return Err(format!("f/{aperture} {ev} EV ISO {iso} export={export}: {value} expected {expected}").into());
+                    return Err(format!("f/{aperture} {ev} EV ISO {iso} {seconds}s export={export}: {value} expected {expected}").into());
                 }
             }
         }
     }
-    println!("Aperture priority and manual gains within 1% on viewport and export, unchanged HDR");
+    println!(
+        "Auto exposure and manual shutter gains within 1% on viewport and export, unchanged HDR"
+    );
     s.display.is_auto = true;
-    s.display.stops = 0.;
+    s.display.auto_stops = 0.;
     s.lighting.is_backdrop_hidden = true;
     s.camera.position.y = 10.;
     plane.material.luminance = 1.;
@@ -145,4 +151,45 @@ fn moments(pixels: &[[f32; 4]], width: usize) -> Result<(glam::Vec2, glam::Vec2)
     }
     mean /= sum;
     Ok((mean.as_vec2(), (second / sum - mean * mean).as_vec2()))
+}
+
+fn check_backdrop_metering(r: &mut Renderer) -> Result<()> {
+    let mut s = Scene::new_studio();
+    s.camera.position.y = 10.;
+    s.samples = 8;
+    s.depth = 0;
+    s.lighting.lamps.clear();
+    let mut card = Shape::new(Kind::Plane, 0);
+    card.center = s.camera.position + vec3(-0.35, 0.25, -1.);
+    card.size = vec3(0.5, 0.5, 0.);
+    card.material = Material {
+        roughness: 0.,
+        specular: 0.,
+        ..Material::new([0.18; 3])
+    };
+    let size = [48, 32];
+    let raw = render(r, &s, &[], size)?;
+    let sky = r.check_pixel(&s, false)?;
+    if raw[0][0] < 100. || !(0.01..3.).contains(&sky) {
+        return Err(format!("Desert backdrop raw {:?}, metered {sky}", raw[0]).into());
+    }
+    let mut reference = None;
+    for hidden in [false, true] {
+        s.lighting.is_backdrop_hidden = hidden;
+        let pixels = render(r, &s, std::slice::from_ref(&card), size)?;
+        for export in [false, true] {
+            let value = r.check_pixel(&s, export)?;
+            let visible = *reference.get_or_insert(value);
+            if !(0.12..0.25).contains(&value) || (value / visible).log2().abs() > 0.1 {
+                return Err(
+                    format!("Card exposure {value}, hidden={hidden} export={export}").into(),
+                );
+            }
+            println!(
+                "Desert hidden={hidden} export={export} card={value} raw={:?}",
+                pixels[0]
+            );
+        }
+    }
+    Ok(())
 }

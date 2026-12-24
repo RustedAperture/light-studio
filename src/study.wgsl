@@ -823,6 +823,7 @@ struct Walk {
 var<private> walk:Walk;
 var<private> is_resuming:bool;
 var<private> is_pending:bool;
+@group(0) @binding(20) var meter_hits:texture_storage_2d<r32uint,write>;
 var<private> primary_id:u32;
 var<private> path_step:u32;
 var<private> scatter_steps:u32;
@@ -866,6 +867,16 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
         }else if REUSE==3u && i==1u && selected_path.weight>0.{
             h=selected_path.surface;face=selected_path.normal;object_id=selected_path.id;
         }else{h=trace(origin,ray);}
+        // Keep the same surface selection throughout refinement, even when auto is enabled later.
+        if i==0u && cfg.sample_id==0. {
+            let size=textureDimensions(output);
+            let pixel=vec2u(sky_pixel%size.x,sky_pixel/size.x);
+            let grid=min(size,textureDimensions(meter_hits));
+            let cell=(2u*pixel+1u)*grid/(2u*size);
+            if all(pixel==(2u*cell+1u)*size/(2u*grid)){
+                textureStore(meter_hits,cell,vec4u(u32(h.t<1000.)));
+            }
+        }
         if QUEUED {
             if i==0u{primary_id=object_id;}
             path_step=i;

@@ -131,7 +131,7 @@ enum Job {
     Export(Arc<Request>, [u32; 2], mpsc::Sender<String>),
 }
 enum Image {
-    Sample([u32; 2], Buffer, u32),
+    Sample([u32; 2], Buffer, TextureView, u32),
     Filtered(Result<Buffer, String>),
 }
 
@@ -167,7 +167,7 @@ impl Worker {
                         renderer.set_reuse(req.view.reuse);
                         renderer.set_adaptive(req.view.is_adaptive);
                         let start = std::time::Instant::now();
-                        let (size, pixels) = renderer.render_snapshot(
+                        let (size, pixels, hits) = renderer.render_snapshot(
                             &req.scene,
                             &req.shapes,
                             req.view.size,
@@ -176,7 +176,7 @@ impl Worker {
                         );
                         renderer.camera_bands = bands(start.elapsed());
                         if results
-                            .send(Image::Sample(size, pixels, renderer.samples))
+                            .send(Image::Sample(size, pixels, hits, renderer.samples))
                             .is_err()
                         {
                             break;
@@ -555,9 +555,10 @@ impl Viewport {
         }
         if self.is_busy {
             match self.worker.as_ref().unwrap().receiver.try_recv() {
-                Ok(Image::Sample(extent, pixels, samples)) => {
+                Ok(Image::Sample(extent, pixels, hits, samples)) => {
                     self.frames += 1;
                     if state != Match::Obsolete {
+                        self.mapping.meter_hits = hits;
                         self.accept(extent, pixels);
                     }
                     if is_current {

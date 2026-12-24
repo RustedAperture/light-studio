@@ -40,8 +40,9 @@ Remove view — Delete the saved view without moving the camera.
 
 [Exposure and colour | Existing]
 Exposure compensation (stops) — Brighten or darken the whole image. One extra stop doubles the light value sent to the display transform.
-Auto exposure — Aperture priority meters the scene and adjusts brightness automatically. Use EV compensation to change the target. Turn it off for manual ISO and aperture gain.
-ISO — In manual mode, ISO 100 at f/4 gives neutral gain. Doubling ISO doubles linear brightness.
+Auto exposure — Meter lit surfaces, using the background only when no lit surfaces are sampled. Turn off Auto exposure to set shutter speed and ISO. Auto compensation and manual trim are stored separately.
+Shutter speed — Turn off Auto exposure to enter seconds or a fraction like 1/125. Twice the time gives twice the exposure. Motion blur is unchanged.
+ISO — In manual mode, doubling ISO doubles linear brightness.
 White balance (K) — Set which light temperature should look neutral. At a fixed light colour, raising this setting warms the image.
 White balance tint — Correct a green or magenta cast across the whole image. Centre leaves that balance unchanged.
 Tone mapping — Choose how bright highlights and dark shadows fit on the display. The scene’s light output stays the same.

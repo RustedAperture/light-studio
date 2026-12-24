@@ -66,7 +66,7 @@ pub fn check(r: &mut Renderer) -> Result<(), Box<dyn std::error::Error>> {
     for _ in 0..7 {
         r.render(&scene, shapes, size, false);
     }
-    let (_, snapshot) = r.render_snapshot(&scene, shapes, size, false, None);
+    let (_, snapshot, _) = r.render_snapshot(&scene, shapes, size, false, None);
     let original = r.read_linear()?;
     let start = std::time::Instant::now();
     let filtered = filter(r, &snapshot, size)?;

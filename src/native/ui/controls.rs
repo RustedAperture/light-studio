@@ -42,7 +42,7 @@ impl Field {
     pub fn is_display_only(self, app: &App) -> bool {
         matches!(
             self,
-            Self::Exposure | Self::Iso | Self::WhiteBalance | Self::Tint
+            Self::Exposure | Self::Shutter | Self::Iso | Self::WhiteBalance | Self::Tint
         ) || (matches!(self, Self::Focus | Self::Aperture)
             && (app.nav.is_sharp_preview || app.s.camera.pupil_radius() == 0.))
     }
@@ -102,6 +102,10 @@ impl Field {
         let suffix = self.suffix();
         match self {
             Self::SamplePower => (1u32 << shown.round() as u32).to_string(),
+            Self::Shutter if shown <= 0.1 || shown.recip().fract() == 0. && shown < 1. => {
+                format!("1/{:.0} s", shown.recip())
+            }
+            Self::Shutter => format!("{shown:.3} s"),
             Self::Aperture => format!("f/{shown:.2}"),
             Self::Ratio => format!("{shown:.4}"),
             Self::Iso | Self::Temperature | Self::WhiteBalance | Self::Bounces => {
@@ -169,6 +173,12 @@ impl Field {
 }
 impl Scrub {
     pub fn initial(&self) -> String {
+        if self.field == Field::Shutter && self.value < 1. {
+            let denominator = self.value.recip().round();
+            if denominator.recip() == self.value {
+                return format!("1/{denominator}");
+            }
+        }
         if self.field == Field::SamplePower {
             return self.field.display(self.value);
         }
@@ -179,6 +189,19 @@ impl Scrub {
             let count: u32 = text.parse().ok()?;
             return (count.is_power_of_two() && count <= 1 << scene::MAX_SAMPLE_POWER)
                 .then(|| count.ilog2() as f32);
+        }
+        if self.field == Field::Shutter {
+            let seconds = if let Some((a, b)) = text.split_once('/') {
+                let a = a.trim().parse::<f32>().ok()?;
+                let b = b.trim().parse::<f32>().ok()?;
+                if a <= 0. || b <= 0. {
+                    return None;
+                }
+                a / b
+            } else {
+                text.parse().ok()?
+            };
+            return (self.min..=self.max).contains(&seconds).then_some(seconds);
         }
         if self.field == Field::Ratio
             && let Some((a, b)) = text.split_once(':')
@@ -476,6 +499,7 @@ impl Studio {
                 Field::FlySpeed
                     | Field::Focal
                     | Field::Focus
+                    | Field::Shutter
                     | Field::Iso
                     | Field::Aperture
                     | Field::OrthoHeight
@@ -601,7 +625,10 @@ impl Studio {
             .child(
                 row()
                     .w(px(
-                        if matches!(field, Field::Exposure | Field::Focal | Field::Iso) {
+                        if matches!(
+                            field,
+                            Field::Exposure | Field::Focal | Field::Iso | Field::Shutter
+                        ) {
                             76.
                         } else if is_compact {
                             52.
@@ -1243,5 +1270,32 @@ fn physical_camera_drag_uses_active_lens() {
         }
         assert!(Field::Exposure.is_display_only(&app));
         assert!(!Field::Focal.is_display_only(&app));
+    }
+}
+
+#[test]
+fn shutter_entry_accepts_seconds_and_fractions() {
+    let [min, max] = display::Display::SHUTTER_RANGE;
+    let mut input = Scrub {
+        field: Field::Shutter,
+        start: 0.,
+        value: 0.,
+        min,
+        max,
+        step: 0.,
+        is_dragged: false,
+    };
+    for (text, seconds) in [
+        ("1/125", 0.008),
+        ("0.5", 0.5),
+        ("1/32000", min),
+        ("30", max),
+    ] {
+        assert_eq!(input.parse(text), Some(seconds));
+        input.value = seconds;
+        assert_eq!(input.parse(&input.initial()), Some(seconds));
+    }
+    for text in ["1/0", "-1", "0", "31", "1/64000", "NaN"] {
+        assert_eq!(input.parse(text), None);
     }
 }

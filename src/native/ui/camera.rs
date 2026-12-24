@@ -335,19 +335,28 @@ impl Studio {
         let mut balance = stack();
         let exposure = "Exposure and colour";
         body = body.child(with_help(
-            check(
-                if c.lens.is_some() {
-                    "Aperture priority"
-                } else {
-                    "Auto exposure"
-                },
-                d.is_auto,
-                cx,
-                |a, v| a.s.display.is_auto = v,
-            ),
+            check("Auto exposure", d.is_auto, cx, |a, v| {
+                a.s.display.is_auto = v
+            }),
             exposure,
             "Auto exposure",
         ));
+        let shutter = if d.is_auto {
+            row()
+                .child("Shutter speed")
+                .child(div().flex_1())
+                .child(div().text_color(rgb(MUTED)).child("Auto"))
+        } else {
+            self.control(
+                Field::Shutter,
+                "Shutter speed",
+                d.shutter_seconds,
+                display::Display::SHUTTER_RANGE,
+                w,
+                cx,
+            )
+        };
+        body = body.child(with_help(shutter, exposure, "Shutter speed"));
         if !d.is_auto {
             body = body.child(self.control(Field::Iso, "ISO", d.iso, [25., 102400.], w, cx));
         }
@@ -355,12 +364,12 @@ impl Studio {
             (
                 Field::Exposure,
                 if d.is_auto {
-                    "EV compensation"
+                    "Compensation"
                 } else {
                     "Exposure trim"
                 },
                 "Exposure compensation",
-                d.stops,
+                if d.is_auto { d.auto_stops } else { d.stops },
                 [-20., 12.],
             ),
             (
@@ -400,20 +409,12 @@ impl Studio {
                 s.edit(cx, |a| {
                     a.s.display = display::Display {
                         is_auto: a.s.camera.lens.is_some(),
+                        shutter_seconds: display::Display::DAYLIGHT_SECONDS,
                         ..Default::default()
                     }
                 })
             },
         )));
-        let colour = stack()
-            .child(
-                self.desk
-                    .group("exposure", "Exposure", true, true, exposure_body, cx),
-            )
-            .child(
-                self.desk
-                    .group("white-balance", "White balance", true, true, balance, cx),
-            );
         let aids = stack()
             .child(with_help(
                 check("Highlight clipping", d.is_clipping_visible, cx, |a, v| {
@@ -440,15 +441,15 @@ impl Studio {
                     ),
             );
         stack()
+            .child(
+                self.desk
+                    .group("exposure", "Exposure", false, true, exposure_body, cx),
+            )
             .child(framing)
-            .child(self.desk.group(
-                "camera-colour",
-                "Exposure and colour",
-                false,
-                true,
-                colour,
-                cx,
-            ))
+            .child(
+                self.desk
+                    .group("white-balance", "White balance", false, true, balance, cx),
+            )
             .child(self.desk.group("aids", "View aids", false, false, aids, cx))
             .child(navigation)
             .child(controls::guide(&self.desk, "camera-guide", CAMERA, cx))

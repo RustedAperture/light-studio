@@ -44,6 +44,7 @@ pub enum Field {
     Elevation,
     Exposure,
     Iso,
+    Shutter,
     SensorWidth,
     SensorHeight,
     Ratio,
@@ -196,7 +197,8 @@ impl App {
             SamplePower => {
                 self.s.samples = 1 << (value.round() as u32).min(scene::MAX_SAMPLE_POWER)
             }
-            Exposure => self.s.display.stops = value,
+            Exposure => *self.s.display.compensation() = value,
+            Shutter => self.s.display.shutter_seconds = value,
             Iso => self.s.display.iso = value,
             SensorWidth | SensorHeight | Ratio | Focal | Aperture | Focus => {
                 if let Some(l) = &mut self.s.camera.lens {
