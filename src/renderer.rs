@@ -1,4 +1,5 @@
 mod profile;
+pub(crate) mod reconstruction;
 #[cfg(feature = "optix-trace")]
 pub mod trace;
 use crate::lighting::{LAMP_FLOATS, MASK_PIXELS, MAX_LAMPS};
@@ -22,6 +23,9 @@ pub struct RenderState {
 
 struct Output {
     groups: [BindGroup; 2],
+    classify: Option<(BindGroup, Buffer)>,
+    route_map: Option<Texture>,
+    filter: Option<reconstruction::Filter>,
     size: [u32; 2],
     texture: Texture,
 }
@@ -86,15 +90,17 @@ pub(crate) const SHAPE_QUERY_THRESHOLD: usize = 512;
 enum Traversal {
     Compute,
     Figures,
+    Hybrid,
     Scene,
 }
 
 impl Traversal {
-    fn select(is_hardware: bool, count: usize) -> Self {
+    fn select(is_hardware: bool, count: usize, is_split: bool) -> Self {
         // The second ray query costs more than a short primitive loop on the RX 9070 XT.
         match (is_hardware, count) {
             (false, _) => Self::Compute,
             (true, SHAPE_QUERY_THRESHOLD..) => Self::Scene,
+            _ if is_split => Self::Hybrid,
             _ => Self::Figures,
         }
     }
@@ -104,15 +110,27 @@ struct Pipelines {
     main: ComputePipeline,
     caustics: ComputePipeline,
     order: ComputePipeline,
+    classify: Option<ComputePipeline>,
     traversal: Traversal,
 }
 impl Pipelines {
     fn source(traversal: Traversal, reuse: Reuse, is_queued: bool, camera_height: u32) -> String {
         let direct_studio = traversal != Traversal::Compute && is_queued;
-        let mesh = if traversal != Traversal::Compute {
-            include_str!("ray_query.wgsl")
-        } else {
-            include_str!("mesh.wgsl")
+        let is_hybrid = traversal == Traversal::Hybrid;
+        let mesh = match traversal {
+            Traversal::Hybrid => concat!(
+                include_str!("ray_query.wgsl"),
+                "\n",
+                include_str!("mesh.wgsl")
+            ),
+            Traversal::Compute => concat!(
+                include_str!("mesh.wgsl"),
+                "\nfn primary_figures(p:vec3f,v:vec3f,any_hit:bool){figures(p,v,any_hit);}"
+            ),
+            _ => concat!(
+                include_str!("ray_query.wgsl"),
+                "\nfn figures(p:vec3f,v:vec3f,any_hit:bool){primary_figures(p,v,any_hit);}"
+            ),
         };
         let shapes = if traversal == Traversal::Scene {
             include_str!("shape_query.wgsl")
@@ -126,6 +144,7 @@ impl Pipelines {
         };
         format!(
             "{mesh}
+const HYBRID:bool={is_hybrid};
 {shapes}
 const QUEUED:bool={is_queued};
 const DIRECT_STUDIO:bool={direct_studio};
@@ -138,7 +157,15 @@ const GROUP_SIZE:u32={GROUP_SIZE}u;
 const ORDER_TILE:u32={ORDER_TILE}u;
 const ROOM_THICKNESS:f32={};
 const SKY_BINS:u32={}u;
-const REUSE:u32={}u;
+const REPLAY:bool={};
+const RECONNECT:bool={};
+const BIDIRECTIONAL:bool={};
+const SELECTIVE:bool={};
+const GROUPED:bool={};
+const PER_PIXEL:bool={};
+const BUDGET:bool={};
+const GUIDED:bool={};
+const GUIDE:i32={};
 const CELLS_PER_UNIT:f32={CELLS_PER_UNIT}.;
 const PHOTON_WORDS:u32={PHOTON_WORDS}u;
 {}
@@ -146,7 +173,23 @@ const PHOTON_WORDS:u32={PHOTON_WORDS}u;
 {}",
             crate::room::THICKNESS,
             crate::picture::SKY_BINS,
-            reuse as u32,
+            matches!(
+                reuse,
+                Reuse::Path
+                    | Reuse::Bidirectional
+                    | Reuse::Configured {
+                        base: Base::Path | Base::Bdpt,
+                        ..
+                    }
+            ),
+            reuse.is_enhanced(),
+            reuse.is_bidirectional(),
+            reuse.is_selective(),
+            reuse.is_grouped(),
+            reuse.is_routed(),
+            reuse.is_sparse(),
+            reuse.is_guided(),
+            reuse.guide_offset(),
             concat!(
                 include_str!("triangle_traversal.wgsl"),
                 include_str!("transport.wgsl"),
@@ -192,6 +235,7 @@ const PHOTON_WORDS:u32={PHOTON_WORDS}u;
             main: pipeline("main"),
             caustics: pipeline("photons"),
             order: pipeline("order_pixels"),
+            classify: reuse.is_grouped().then(|| pipeline("classify")),
             traversal,
         }
     }
@@ -240,7 +284,135 @@ pub enum Reuse {
     Path,
     Bidirectional,
     Enhanced,
+    Unified,
+    Selective,
+    Grouped,
+    PerPixel,
+    Combined,
+    Configured {
+        base: Base,
+        is_sparse: bool,
+        is_guided: bool,
+    },
 }
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Base {
+    Standard,
+    Unified,
+    Selective,
+    Router,
+    Path,
+    Bdpt,
+    Enhanced,
+}
+
+impl Reuse {
+    pub(crate) fn is_sparse(self) -> bool {
+        matches!(
+            self,
+            Self::Configured {
+                is_sparse: true,
+                ..
+            }
+        )
+    }
+    pub(crate) fn is_guided(self) -> bool {
+        matches!(
+            self,
+            Self::Configured {
+                is_guided: true,
+                ..
+            }
+        )
+    }
+    pub(crate) fn guided(self) -> Self {
+        let base = match self {
+            Self::Off => Base::Standard,
+            Self::Unified => Base::Unified,
+            Self::Path => Base::Path,
+            Self::Bidirectional => Base::Bdpt,
+            Self::Enhanced => Base::Enhanced,
+            _ => return self,
+        };
+        Self::Configured {
+            base,
+            is_sparse: false,
+            is_guided: true,
+        }
+    }
+    fn is_enhanced(self) -> bool {
+        matches!(
+            self,
+            Self::Enhanced
+                | Self::Configured {
+                    base: Base::Enhanced,
+                    ..
+                }
+        )
+    }
+    fn guide_offset(self) -> u32 {
+        if matches!(
+            self,
+            Self::Configured {
+                base: Base::Path | Base::Bdpt,
+                ..
+            }
+        ) {
+            return 1;
+        }
+        if self.is_enhanced() {
+            return 6;
+        }
+        if self.is_routed() {
+            9
+        } else if self.is_selective() {
+            2
+        } else {
+            0
+        }
+    }
+    pub(crate) fn is_selective(self) -> bool {
+        matches!(
+            self,
+            Self::Configured {
+                base: Base::Selective | Base::Router,
+                ..
+            } | Self::Selective
+                | Self::Grouped
+                | Self::PerPixel
+                | Self::Combined
+        )
+    }
+    pub(crate) fn is_routed(self) -> bool {
+        matches!(
+            self,
+            Self::PerPixel
+                | Self::Combined
+                | Self::Configured {
+                    base: Base::Router,
+                    ..
+                }
+        )
+    }
+    fn is_grouped(self) -> bool {
+        matches!(self, Self::Grouped | Self::Combined)
+    }
+
+    pub(crate) fn is_bidirectional(self) -> bool {
+        self.is_selective()
+            || matches!(
+                self,
+                Self::Bidirectional
+                    | Self::Unified
+                    | Self::Configured {
+                        base: Base::Unified | Base::Bdpt,
+                        ..
+                    }
+            )
+    }
+}
+
 impl WalkPass {
     fn new(d: &Device, traversal: Traversal, height: u32) -> Self {
         let compile = Pipelines::compiler(d, traversal, Reuse::Off, true, height);
@@ -263,6 +435,19 @@ struct WalkGroups {
     rebalance: BindGroup,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sampling {
+    Full,
+    Moving,
+    FastRefinement,
+}
+
+impl Sampling {
+    fn from_motion(is_moving: bool) -> Self {
+        if is_moving { Self::Moving } else { Self::Full }
+    }
+}
+
 pub struct Renderer {
     profile: Option<profile::Profile>,
     walks: Option<WalkPass>,
@@ -278,6 +463,7 @@ pub struct Renderer {
     flux: Buffer,
     photon_area: f64,
     photon_group: Option<BindGroup>,
+    is_split: bool,
     hardware: Option<crate::ray_query::RayScene>,
     params: Buffer,
     mask: Buffer,
@@ -297,7 +483,7 @@ pub struct Renderer {
     pub rigs: std::collections::HashMap<Figure, crate::rig::Rig>,
     pub models: Vec<(String, Figure)>,
     output: Option<Output>,
-    last: Option<(Scene, bool)>,
+    last: Option<(Scene, Sampling)>,
     pub samples: u32,
     pub camera_bands: u32,
     is_adaptive: bool,
@@ -357,7 +543,7 @@ impl Renderer {
             is_display_dirty: false,
             pipelines: Pipelines::new(
                 d,
-                Traversal::select(is_hardware && hardware.is_some(), 0),
+                Traversal::select(is_hardware && hardware.is_some(), 0, true),
                 Reuse::Off,
             ),
             alternates: vec![],
@@ -367,6 +553,7 @@ impl Renderer {
                 BufferUsages::STORAGE | BufferUsages::COPY_DST,
             ),
             photon_group: None,
+            is_split: true,
             hardware,
             params,
             mask,
@@ -433,7 +620,14 @@ impl Renderer {
         if !self.is_hardware_available() || is_enabled == self.is_hardware_enabled() {
             return;
         }
-        self.select_traversal(Traversal::select(is_enabled, self.uploaded.len()));
+        self.select_traversal(Traversal::select(
+            is_enabled,
+            self.uploaded.len(),
+            self.is_split,
+        ));
+    }
+    pub(crate) fn set_hybrid_check(&mut self, is_hybrid: bool) {
+        self.is_split = is_hybrid;
     }
     fn select_traversal(&mut self, traversal: Traversal) {
         if self.pipelines.traversal == traversal {
@@ -583,24 +777,47 @@ impl Renderer {
             resource: self.emitters.as_entire_binding(),
         });
         entries.extend(self.albedo.bindings());
-        let [rw, rh] = if self.reuse == Reuse::Off {
-            [1, 1]
-        } else {
-            [width, height]
-        };
-        let slots = [0, 1].map(|_| {
+        let slots = [0, 1].map(|i| {
+            let [rw, rh] = match self.reuse {
+                Reuse::Off | Reuse::Unified => [1, 1],
+                Reuse::Configured { .. } => [width, height],
+                Reuse::Grouped if i == 0 => [1, 1],
+                _ => [width, height],
+            };
             d.create_texture(&TextureDescriptor {
                 label: Some("Path reservoirs"),
                 size: Extent3d {
                     width: rw,
                     height: rh,
-                    depth_or_array_layers: if self.reuse == Reuse::Enhanced { 6 } else { 1 },
+                    depth_or_array_layers: match self.reuse {
+                        Reuse::Enhanced => 6,
+                        mode @ Reuse::Configured { .. } => {
+                            mode.guide_offset()
+                                + 3 * u32::from(mode.is_guided())
+                                + u32::from(mode.is_sparse())
+                        }
+                        mode if mode.is_routed() => {
+                            if i == 0 {
+                                1
+                            } else {
+                                9
+                            }
+                        }
+                        mode if mode.is_selective() => 2,
+                        _ => 1,
+                    },
                 },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: TextureDimension::D2,
                 format: TextureFormat::Rg32Uint,
-                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING,
+                usage: TextureUsages::TEXTURE_BINDING
+                    | TextureUsages::STORAGE_BINDING
+                    | if self.reuse.is_selective() && i == 0 {
+                        TextureUsages::COPY_SRC
+                    } else {
+                        TextureUsages::empty()
+                    },
                 view_formats: &[],
             })
             .create_view(&TextureViewDescriptor {
@@ -642,6 +859,50 @@ impl Renderer {
             });
             WalkGroups { scatter, rebalance }
         });
+        let sorted = self.pipelines.classify.as_ref().map(|pipeline| {
+            let counters = d.create_buffer(&BufferDescriptor {
+                label: Some("Active pixels"),
+                size: 8,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let sorted = self.pipelines.pixel_order(&self.gpu, width, height);
+            let group = d.create_bind_group(&BindGroupDescriptor {
+                label: Some("Group cache misses"),
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: self.params.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 2,
+                        resource: history.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 8,
+                        resource: self.flux.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 15,
+                        resource: BindingResource::TextureView(&slots[0]),
+                    },
+                    BindGroupEntry {
+                        binding: 21,
+                        resource: counters.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 14,
+                        resource: BindingResource::TextureView(&slots[1]),
+                    },
+                    BindGroupEntry {
+                        binding: 17,
+                        resource: BindingResource::TextureView(&sorted),
+                    },
+                ],
+            });
+            (sorted, (group, counters))
+        });
         let group = [0, 1].map(|i| {
             let mut bindings = entries.clone();
             bindings.push(BindGroupEntry {
@@ -654,7 +915,10 @@ impl Renderer {
             });
             bindings.push(BindGroupEntry {
                 binding: 16,
-                resource: BindingResource::TextureView(&order),
+                resource: BindingResource::TextureView(match &sorted {
+                    Some((alternate, _)) if i == 1 => alternate,
+                    _ => &order,
+                }),
             });
             bindings.push(BindGroupEntry {
                 binding: 20,
@@ -687,9 +951,21 @@ impl Renderer {
             entries: &entries,
         }));
         self.mapping.bind(d, &view, &history);
+        let filter = self.reuse.is_guided().then(|| {
+            reconstruction::Filter::new(d, &history, &slots, self.reuse.guide_offset(), true)
+        });
+        if let Some(f) = &filter {
+            self.mapping.bind_filtered(d, &view, &f.result);
+        }
         self.history = Some(history);
         self.output = Some(Output {
             groups: group,
+            route_map: self
+                .reuse
+                .is_selective()
+                .then(|| slots[0].texture().clone()),
+            filter,
+            classify: sorted.map(|(_, group)| group),
             size: [width, height],
             texture: view.texture().clone(),
         });
@@ -706,6 +982,49 @@ impl Renderer {
         rx.recv()??;
         crate::mapped_range(buffer)
     }
+    pub(crate) fn routes(&self) -> Result<Vec<u32>, Box<dyn std::error::Error>> {
+        let t = self
+            .output
+            .as_ref()
+            .and_then(|o| o.route_map.as_ref())
+            .ok_or("No route map")?;
+        let stride = (t.width() * 8).next_multiple_of(COPY_BYTES_PER_ROW_ALIGNMENT);
+        let d = &self.gpu.device;
+        let buf = d.create_buffer(&BufferDescriptor {
+            label: None,
+            size: u64::from(stride) * u64::from(t.height()),
+            usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut enc = d.create_command_encoder(&Default::default());
+        enc.copy_texture_to_buffer(
+            t.as_image_copy(),
+            TexelCopyBufferInfo {
+                buffer: &buf,
+                layout: TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(stride),
+                    rows_per_image: None,
+                },
+            },
+            Extent3d {
+                width: t.width(),
+                height: t.height(),
+                depth_or_array_layers: 1,
+            },
+        );
+        self.gpu.queue.submit([enc.finish()]);
+        let bytes = Self::map_read(d, &buf)?;
+        Ok(bytes
+            .chunks_exact(stride as usize)
+            .flat_map(|row| {
+                bytemuck::cast_slice::<u8, [u32; 2]>(&row[..8 * t.width() as usize])
+                    .iter()
+                    .map(|p| p[1])
+            })
+            .collect())
+    }
+
     pub fn read_linear(&self) -> Result<Vec<[f32; 4]>, Box<dyn std::error::Error>> {
         let src = self.history.as_ref().ok_or("No samples")?;
         Ok(bytemuck::cast_slice(&self.map_pixels(src)?).to_vec())
@@ -797,7 +1116,7 @@ impl Renderer {
     fn pixels(&self, scene: &Scene) -> Result<([u32; 2], Vec<u8>), Box<dyn std::error::Error>> {
         self.read_display(scene, true)
     }
-    fn read_display(
+    pub(crate) fn read_display(
         &self,
         scene: &Scene,
         is_export: bool,
@@ -840,7 +1159,11 @@ impl Renderer {
             texture.size(),
         );
         self.gpu.queue.submit([encoder.finish()]);
-        if scene.display.is_clipping_visible {
+        if is_export
+            && (scene.display.is_clipping_visible
+                || self.reuse.is_guided()
+                || self.mapping.is_denoised)
+        {
             let mut restore = device.create_command_encoder(&Default::default());
             self.mapping.encode(
                 &self.gpu.queue,
@@ -975,7 +1298,7 @@ impl Renderer {
         size: [u32; 2],
         moving: bool,
     ) -> &Texture {
-        self.render_sample(s, shapes, size, moving, true);
+        self.render_sample(s, shapes, size, Sampling::from_motion(moving), true);
         &self.output.as_ref().unwrap().texture
     }
 
@@ -1015,12 +1338,35 @@ impl Renderer {
         }
     }
 
+    #[cfg(feature = "native")]
+    pub(crate) fn has_guided_output(&self, size: [u32; 2]) -> bool {
+        self.output
+            .as_ref()
+            .is_some_and(|o| o.size == size && o.filter.is_some())
+    }
+
+    #[cfg(feature = "native")]
+    pub(crate) fn render_refinement(
+        &mut self,
+        s: &Scene,
+        shapes: &[Shape],
+        size: [u32; 2],
+        passes: u32,
+    ) -> &Texture {
+        // Only the displayed pass needs reconstruction and tone mapping.
+        for _ in 1..passes.min(s.samples.saturating_sub(self.samples)) {
+            self.render_sample(s, shapes, size, Sampling::FastRefinement, false);
+        }
+        self.render_sample(s, shapes, size, Sampling::FastRefinement, true);
+        &self.output.as_ref().unwrap().texture
+    }
+
     pub fn render_export_sample(&mut self, s: &Scene, shapes: &[Shape], size: [u32; 2]) {
-        self.render_sample(s, shapes, size, false, false);
+        self.render_sample(s, shapes, size, Sampling::Full, false);
         self.wait_for_scene();
     }
 
-    fn wait_for_scene(&self) {
+    pub(crate) fn wait_for_scene(&self) {
         self.gpu.device.poll(PollType::wait_indefinitely()).unwrap();
     }
 
@@ -1032,7 +1378,7 @@ impl Renderer {
         moving: bool,
         spare: Option<Buffer>,
     ) -> ([u32; 2], Buffer, TextureView) {
-        self.render_sample(s, shapes, size, moving, false);
+        self.render_sample(s, shapes, size, Sampling::from_motion(moving), false);
         let extent = self.output.as_ref().unwrap().size;
         let src = self.history.as_ref().unwrap();
         // Only a buffer released by the UI can become the next snapshot.
@@ -1063,10 +1409,11 @@ impl Renderer {
         s: &Scene,
         shapes: &[Shape],
         size: [u32; 2],
-        moving: bool,
+        sampling: Sampling,
         is_displayed: bool,
     ) {
-        let traversal = Traversal::select(self.is_hardware_enabled(), shapes.len());
+        let moving = sampling == Sampling::Moving;
+        let traversal = Traversal::select(self.is_hardware_enabled(), shapes.len(), self.is_split);
         self.select_traversal(traversal);
         self.profile_frame(moving, s);
         let mut data = [0.; UNIFORM_FLOATS];
@@ -1206,13 +1553,14 @@ impl Renderer {
                 || shapes.iter().any(|s| has_cutouts(&s.material))
                 || s.figures.iter().any(|f| has_cutouts(&f.pose().material)),
         );
+        data[BAND_OFFSET + 10] = f32::from(sampling == Sampling::FastRefinement);
         data[BAND_OFFSET + 8] = s.camera.pupil_radius();
         if let Some(l) = s.camera.lens {
             data[BAND_OFFSET + 9] = l.focus_m / crate::scene::METRES_PER_UNIT;
         }
         data[BAND_OFFSET + 3] = f32::from(self.is_adaptive);
         data[BAND_OFFSET + 4] = f32::from(
-            self.reuse == Reuse::Enhanced
+            (self.reuse.is_enhanced() || self.reuse.is_selective())
                 && depth > 0
                 && shapes.iter().all(|shape| shape.image.is_none()),
         );
@@ -1223,7 +1571,7 @@ impl Renderer {
         };
         // Use one connection strategy per scene so no path is counted twice.
         let mut sensor_pixels = 0u64;
-        if self.reuse == Reuse::Bidirectional && glass > 0 && s.floor.translucency == 0. {
+        if self.reuse.is_bidirectional() && glass > 0 && s.floor.translucency == 0. {
             // Narrow transmission peaks make direct vertex connections noisy.
             // Direct connections require the first hit to be the selected solid.
             // Projection can transport the prefix through intervening sheets.
@@ -1320,21 +1668,25 @@ impl Renderer {
             prev.display = s.display;
             prev.is_greyscale = s.is_greyscale;
         }
-        if self.last.as_ref().is_none_or(|(prev, was_moving)| {
-            !prev.same_render(s) || *was_moving != moving || self.samples > s.samples
+        if self.last.as_ref().is_none_or(|(prev, previous_sampling)| {
+            !prev.same_render(s) || *previous_sampling != sampling || self.samples > s.samples
         }) {
             self.upload_masks(s);
             self.samples = 0;
-            self.last = Some((s.clone(), moving));
+            self.last = Some((s.clone(), sampling));
         }
         let Output {
             groups: group,
+            classify,
             size: [w, h],
             ..
         } = self.output.as_ref().unwrap();
         if self.samples >= s.samples {
             if redraw && is_displayed {
                 let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+                if let Some(filter) = &self.output.as_ref().unwrap().filter {
+                    filter.encode(&mut enc, self.samples, [*w, *h]);
+                }
                 self.mapping
                     .encode(&self.gpu.queue, &mut enc, s, [*w, *h], false, None);
                 self.gpu.queue.submit([enc.finish()]);
@@ -1395,6 +1747,8 @@ impl Renderer {
         }
         let rays = if moving {
             PHOTON_COUNT / 4
+        } else if self.reuse.is_selective() && sensor_pixels > 0 && size_units == 0 {
+            PHOTON_COUNT / 2
         } else {
             PHOTON_COUNT
         };
@@ -1428,6 +1782,16 @@ impl Renderer {
             pass.set_bind_group(0, self.photon_group.as_ref().unwrap(), &[]);
             pass.dispatch_workgroups(rays / GROUP_SIZE, 1, 1);
         }
+        if self.samples % 2 == 1
+            && let (Some(pipeline), Some((bindings, counters))) =
+                (&self.pipelines.classify, classify)
+        {
+            enc.clear_buffer(counters, 0, None);
+            let mut pass = enc.begin_compute_pass(&ComputePassDescriptor::default());
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, bindings, &[]);
+            pass.dispatch_workgroups(w.div_ceil(ORDER_TILE), h.div_ceil(ORDER_TILE), 1);
+        }
         {
             let walks = self.walks.as_ref().zip(self.walk_groups.as_ref());
             if let Some((walks, _)) = walks {
@@ -1436,6 +1800,8 @@ impl Renderer {
             let camera_height = self.profile.as_ref().map_or(TILE_HEIGHT, |p| p.height);
             let rows = h.div_ceil(camera_height);
             let band = rows.div_ceil(self.camera_bands);
+            let is_sparse = self.reuse.is_sparse() && self.samples >= 2;
+            let columns = if is_sparse { w.div_ceil(2) } else { *w };
             let (pipeline, bindings) = match walks {
                 Some((walks, _)) => (&walks.start, &group[0]),
                 None => (&self.pipelines.main, &group[self.samples as usize % 2]),
@@ -1459,7 +1825,7 @@ impl Renderer {
                 });
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, bindings, &[]);
-                pass.dispatch_workgroups(w.div_ceil(TILE_WIDTH), band.min(rows - first), 1);
+                pass.dispatch_workgroups(columns.div_ceil(TILE_WIDTH), band.min(rows - first), 1);
                 if first + band < rows {
                     continue;
                 }
@@ -1478,6 +1844,9 @@ impl Renderer {
             }
         }
         if is_displayed {
+            if let Some(filter) = &self.output.as_ref().unwrap().filter {
+                filter.encode(&mut enc, self.samples + 1, [*w, *h]);
+            }
             self.mapping.encode(
                 &self.gpu.queue,
                 &mut enc,
@@ -1490,5 +1859,35 @@ impl Renderer {
         self.gpu.queue.submit([enc.finish()]);
         self.samples += 1;
         self.profile_sample(data[42] > 0.);
+    }
+}
+
+#[test]
+fn split_keeps_dense_shape_queries_and_compute_fallback() {
+    for (hardware, count, split, expected) in [
+        (true, 0, true, Traversal::Hybrid),
+        (true, SHAPE_QUERY_THRESHOLD - 1, true, Traversal::Hybrid),
+        (true, SHAPE_QUERY_THRESHOLD, true, Traversal::Scene),
+        (false, SHAPE_QUERY_THRESHOLD, true, Traversal::Compute),
+        (true, 0, false, Traversal::Figures),
+    ] {
+        assert!(Traversal::select(hardware, count, split) == expected);
+    }
+}
+
+#[test]
+fn guided_storage_follows_transport_reservoirs() {
+    for (mode, offset) in [
+        (Reuse::Off, 0),
+        (Reuse::Path, 1),
+        (Reuse::Bidirectional, 1),
+        (Reuse::Enhanced, 6),
+        (Reuse::Unified, 0),
+    ] {
+        let guided = mode.guided();
+        assert!(guided.is_guided());
+        assert_eq!(guided.guide_offset(), offset);
+        assert_eq!(guided.is_bidirectional(), mode.is_bidirectional());
+        assert_eq!(guided.is_enhanced(), mode.is_enhanced());
     }
 }

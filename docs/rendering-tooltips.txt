@@ -3,11 +3,10 @@ Export — Viewport uses the rendered size. A fixed height preserves the camera 
 
 [Rendering]
 Viewport — Limit the height of the image while keeping the interface at native resolution. Smaller windows stay at their native size. Movement previews halve both dimensions.
-Denoise — Spatial blends nearby colours to reduce noise in the viewport. PNG exports keep the unfiltered image.
-Adaptive sampling — After 32 passes, stable pixels take fewer samples. This can miss rare highlights. Select Standard or switch off path tracing to enable it. ReSTIR pauses this setting.
-Hardware ray tracing — Use Vulkan ray queries for figure meshes and dense geometry. Switch off to use compute rendering.
-Path tracing — Switch off for direct light, reflections and glass. Switch on to restore the previous method and diffuse bounce count.
-Method — Standard traces fresh paths. ReSTIR PT reuses nearby paths. BDPT traces light through glass. Enhanced reconnects diffuse paths unless the scene has picture planes. ReSTIR uses extra GPU memory.
+Denoise — Guided uses surface detail and noise estimates. Direct light and adaptive sampling use Spatial instead. Off shows raw samples. PNG exports keep the unfiltered image.
+Adaptive sampling — After 32 passes, stable pixels take fewer samples. This can miss rare highlights. Select Fast or Off to enable it. Accurate pauses this setting.
+Hardware ray tracing — Use Vulkan for primary figure hits and photon paths, with compute for secondary rays. Dense scenes use full ray queries. Switch off to use compute rendering.
+Path tracing — Off keeps direct light, reflections and glass. Fast traces fresh paths. Accurate reuses nearby paths and traces light through glass at higher GPU cost. Depth of field uses Fast. Switching back on restores the bounce count.
 Diffuse bounces — Set how many times light can bounce between diffuse surfaces. More bounces can brighten indirectly lit areas and increase render time.
 Floor caustics area — Set the area around the floor origin that can receive focused light. Larger areas use more GPU memory.
 Samples — Drag to double or halve the target, or click the number and enter a power of two from 1 to 4,096. More samples reduce noise and take longer.

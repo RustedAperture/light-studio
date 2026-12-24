@@ -610,9 +610,7 @@ fn measure_noise(r: &mut Renderer, scene: &mut Scene, dir: &std::path::Path) -> 
         for _ in 0..4 {
             r.render(scene, &[], [448, 448], false);
         }
-        r.gpu
-            .device
-            .poll(wgpu::PollType::wait_indefinitely())?;
+        r.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
         if start.elapsed() >= Duration::from_secs(1) || r.samples >= 3072 {
             break;
         }
@@ -1433,11 +1431,13 @@ pub fn reuse(r: &mut Renderer) -> Result<()> {
             s.depth = 0;
         }
         let mut reference = Vec::new();
+        let mut caustic_reference = None;
         let mut baseline_mean = 0.;
         for (mode, label) in [
             (Reuse::Off, "base"),
             (Reuse::Path, "pt"),
             (Reuse::Bidirectional, "bdpt"),
+            (Reuse::Unified, "unified"),
         ] {
             r.set_reuse(mode);
             s.samples = 1;
@@ -1462,14 +1462,12 @@ pub fn reuse(r: &mut Renderer) -> Result<()> {
                 baseline_mean = mean;
                 reference = pixels.clone();
             }
-            let expected = if mode == Reuse::Bidirectional && name != "bounce" {
-                &pixels
-            } else {
-                &reference
-            };
+            if mode == Reuse::Bidirectional && name != "bounce" {
+                caustic_reference = Some(pixels.clone());
+            }
             let mse = preview
                 .iter()
-                .zip(expected)
+                .zip(caustic_reference.as_ref().unwrap_or(&reference))
                 .map(|(a, b)| f64::from(a[1] - b[1]).powi(2))
                 .sum::<f64>()
                 / preview.len() as f64;
@@ -1480,7 +1478,7 @@ pub fn reuse(r: &mut Renderer) -> Result<()> {
             if mean <= 0. || (mode == Reuse::Path && (mean / baseline_mean - 1.).abs() > 0.015) {
                 return Err("Path replay changed mean energy".into());
             }
-            if mode == Reuse::Bidirectional
+            if mode.is_bidirectional()
                 && name == "cylinder"
                 && pixels
                     .iter()
@@ -1514,7 +1512,10 @@ pub fn reuse(r: &mut Renderer) -> Result<()> {
             }
         }
     }
-    check_connections(r)?;
+    for mode in [Reuse::Bidirectional, Reuse::Unified] {
+        r.set_reuse(mode);
+        check_connections(r)?;
+    }
     check_pose_reuse(r, &dir)
 }
 
@@ -1679,6 +1680,60 @@ fn check_connections(r: &mut Renderer) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "native")]
+pub(crate) mod routing;
+
+pub(crate) fn comparison_scene(name: &str) -> Scene {
+    let mut scene = Scene {
+        samples: 32,
+        figures: vec![crate::scene::Mannequin::new("BodyChan")],
+        caustic_size: 0,
+        is_optical: name != "studio",
+        ..Default::default()
+    };
+    if name == "area" {
+        scene.lighting.sky.is_enabled = false;
+        scene.lighting.sun.is_enabled = false;
+        scene.lighting.lamps = vec![Lamp::area()];
+        let lamp = &mut scene.lighting.lamps[0];
+        lamp.source.intensity = 24.;
+        lamp.position = vec3(-1.4, 2.6, 2.1);
+        lamp.target = vec3(0., 0.6, 1.);
+    }
+    scene
+}
+
+fn comparison_reference(
+    r: &mut Renderer,
+    scene: &mut Scene,
+    shapes: &[Shape],
+    size: [u32; 2],
+) -> Result<Vec<[f32; 4]>> {
+    r.set_reuse(crate::renderer::Reuse::Off);
+    let prefix = render(r, scene, shapes, size)?;
+    scene.samples = 160;
+    let mut reference = render(r, scene, shapes, size)?;
+    for (p, q) in reference.iter_mut().zip(prefix) {
+        for k in 0..3 {
+            p[k] = (p[k] * 160. - q[k] * 32.) / 128.;
+        }
+    }
+    Ok(reference)
+}
+
+fn energy(p: &[[f32; 4]]) -> f64 {
+    p.iter().map(|v| f64::from(v[0] + v[1] + v[2])).sum::<f64>()
+}
+fn rgb_error(pixels: &[[f32; 4]], reference: &[[f32; 4]]) -> f64 {
+    (pixels
+        .iter()
+        .zip(reference)
+        .map(|(p, q)| (0..3).map(|k| f64::from(p[k] - q[k]).powi(2)).sum::<f64>())
+        .sum::<f64>()
+        / (3 * pixels.len()) as f64)
+        .sqrt()
+}
+
 pub fn enhanced(r: &mut Renderer, is_denoising: bool) -> Result<()> {
     if is_denoising && !crate::optix::available(r) {
         return Err("Requires an NVIDIA GPU and the Windows OptiX build".into());
@@ -1694,40 +1749,20 @@ pub fn enhanced(r: &mut Renderer, is_denoising: bool) -> Result<()> {
     for name in ["studio", "area", "stress"] {
         let is_stress = name == "stress";
         let shapes = &crate::shapes::STUDY;
-        let mut scene = Scene {
-            samples: 32,
-            figures: vec![crate::scene::Mannequin::new("BodyChan")],
-            caustic_size: 0,
-            is_optical: name != "studio",
-            ..Default::default()
-        };
-        if name == "area" {
-            scene.lighting.sky.is_enabled = false;
-            scene.lighting.sun.is_enabled = false;
-            scene.lighting.lamps = vec![Lamp::area()];
-            let lamp = &mut scene.lighting.lamps[0];
-            lamp.source.intensity = 24.;
-            lamp.position = vec3(-1.4, 2.6, 2.1);
-            lamp.target = vec3(0., 0.6, 1.);
-        }
-        r.set_reuse(Reuse::Off);
-        let prefix = render(r, &scene, shapes, size)?;
-        scene.samples = 160;
-        let mut reference = render(r, &scene, shapes, size)?;
-        for (p, q) in reference.iter_mut().zip(prefix) {
-            for k in 0..3 {
-                p[k] = (p[k] * 160. - q[k] * 32.) / 128.;
-            }
-        }
-        let energy = |p: &[[f32; 4]]| p.iter().map(|v| f64::from(v[0] + v[1] + v[2])).sum::<f64>();
+        let mut scene = comparison_scene(name);
+        let reference = comparison_reference(r, &mut scene, shapes, size)?;
         for (mode, label, samples) in [
             (Reuse::Off, "Standard", 8),
             (Reuse::Off, "Standard", 24),
             (Reuse::Path, "PT", 8),
+            (Reuse::Bidirectional, "BDPT", 8),
+            (Reuse::Unified, "Unified", 8),
+            (Reuse::Selective, "Selective", 8),
+            (Reuse::Unified, "Unified", if is_stress { 16 } else { 24 }),
             (Reuse::Enhanced, "Enhanced", 8),
             (Reuse::Enhanced, "Enhanced", 16),
         ] {
-            if is_stress && samples != 8 {
+            if is_stress && samples != 8 && mode != Reuse::Unified {
                 continue;
             }
             r.set_reuse(mode);
@@ -1752,19 +1787,15 @@ pub fn enhanced(r: &mut Renderer, is_denoising: bool) -> Result<()> {
                 }
             }
             times.sort_by(f64::total_cmp);
-            let error = |pixels: &[[f32; 4]]| {
-                (pixels
-                    .iter()
-                    .zip(&reference)
-                    .map(|(p, q)| (0..3).map(|k| f64::from(p[k] - q[k]).powi(2)).sum::<f64>())
-                    .sum::<f64>()
-                    / (3 * pixels.len()) as f64)
-                    .sqrt()
+            let rmse = rgb_error(&pixels, &reference);
+            let unit = if mode == Reuse::Selective {
+                " passes"
+            } else {
+                "spp"
             };
-            let rmse = error(&pixels);
             let drift = energy(&pixels) / energy(&reference) - 1.;
             println!(
-                "{name} {label} {samples}spp ms={times:.2?} RMSE={rmse:.6} energy={:.3}%",
+                "{name} {label} {samples}{unit} ms={times:.2?} RMSE={rmse:.6} energy={:.3}%",
                 drift * 100.
             );
             if is_denoising {
@@ -1780,29 +1811,39 @@ pub fn enhanced(r: &mut Renderer, is_denoising: bool) -> Result<()> {
                     if result.len() != pixels.len() || result == pixels {
                         return Err("Invalid OptiX output".into());
                     }
-                    filtered_error = error(result);
+                    filtered_error = rgb_error(result, &reference);
                 }
                 if r.read_linear()? != pixels {
                     return Err("OptiX modified accumulation".into());
                 }
                 filter_times.sort_by(f64::total_cmp);
                 println!(
-                    "{name} {label} {samples}spp OptiX ms={filter_times:.2?} RMSE={filtered_error:.6}"
+                    "{name} {label} {samples}{unit} OptiX ms={filter_times:.2?} RMSE={filtered_error:.6}"
                 );
             }
             if drift.abs() > 0.015 && !is_stress {
                 return Err("Energy drift over 1.5%".into());
             }
         }
+        #[cfg(feature = "native")]
+        if !is_denoising {
+            routing::guided_baselines(r, &mut scene, name, &reference)?;
+        }
         if name == "studio" {
             scene.samples = 4;
-            check_enhanced_edits(r, scene)?;
+            for (mode, label) in [
+                (Reuse::Enhanced, "Enhanced"),
+                (Reuse::Selective, "Selective"),
+            ] {
+                r.set_reuse(mode);
+                check_reuse_edits(r, scene.clone(), label)?;
+            }
         }
     }
     Ok(())
 }
 
-fn check_enhanced_edits(r: &mut Renderer, mut scene: Scene) -> Result<()> {
+fn check_reuse_edits(r: &mut Renderer, mut scene: Scene, label: &str) -> Result<()> {
     let size = [97, 65];
     let mut shapes = crate::shapes::STUDY.to_vec();
     render(r, &scene, &shapes, size)?;
@@ -1848,9 +1889,9 @@ fn check_enhanced_edits(r: &mut Renderer, mut scene: Scene) -> Result<()> {
         // A size change forces new reservoir textures even if the scene keys match.
         render(r, &scene, &shapes, [32, 24])?;
         if edited != render(r, &scene, &shapes, size)? {
-            return Err(format!("Stale Enhanced reservoir after {edit} edit").into());
+            return Err(format!("Stale {label} history after {edit} edit").into());
         }
-        println!("{edit} edit matched fresh reservoirs");
+        println!("{label} {edit} edit matched fresh history");
     }
     Ok(())
 }

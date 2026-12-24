@@ -102,7 +102,7 @@ fn photons(@builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_ind
     var is_banded=false;
     var first=true;
     for(var depth=0u;depth<MAX_STEPS;depth++){
-        var h=trace(origin,ray);
+        var h=primary_trace(origin,ray);
         if media.count>0u{
             let volume=medium(medium_ids[media.count-1u][media_lane]).volume;
             if volume.z>0. && !is_banded{power*=band_weight();is_banded=true;}
@@ -133,7 +133,7 @@ fn photons(@builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_ind
             return;
         }
         if h.kind<2u{
-            if REUSE==2u && cfg.sensor.x>0. && h.kind==0u && layer.depth==0.{
+            if BIDIRECTIONAL && cfg.sensor.x>0. && h.kind==0u && layer.depth==0.{
                 project_light(id.x,h,layer,p,-ray,power);
             }
             return;

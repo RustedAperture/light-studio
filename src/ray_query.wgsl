@@ -3,7 +3,7 @@ enable wgpu_ray_query;
 @group(0) @binding(7) var<storage,read> indices:array<u32>;
 
 // Keep closest-hit queries for strict distance tests at the light endpoint.
-fn figures(origin:vec3f,dir:vec3f,_is_any_hit:bool){
+fn primary_figures(origin:vec3f,dir:vec3f,_is_any_hit:bool){
     if cfg.figure_count==0. || hit.t<=.0001 {return;}
     var query:ray_query;
     rayQueryInitialize(&query,world,RayDesc(0u,1u,.0001,hit.t,origin,dir));

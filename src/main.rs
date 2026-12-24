@@ -157,6 +157,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     viewport::configure(&mut options, is_ray_query, profile.is_some());
     let is_enhanced = args.iter().any(|a| a == "--restir-pt-enhanced");
     let is_pt = args.iter().any(|a| a == "--restir-pt");
+    let is_unified = args.iter().any(|a| a == "--unified");
     let is_bdpt = args.iter().any(|a| a == "--restir-bdpt");
     let create_renderer = move |gpu: eframe::egui_wgpu::RenderState| -> Result<Renderer, String> {
         let mut r = Renderer::new(
@@ -172,7 +173,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "Vulkan ray queries unavailable. Start without --ray-query for compute.".into(),
             );
         }
-        if is_enhanced {
+        if is_unified {
+            r.set_reuse(renderer::Reuse::Unified);
+        } else if is_enhanced {
             r.set_reuse(renderer::Reuse::Enhanced);
         } else if is_pt {
             r.set_reuse(renderer::Reuse::Path);
@@ -783,9 +786,16 @@ fn path_controls(
         (Reuse::Path, "ReSTIR PT"),
         (Reuse::Bidirectional, "ReSTIR BDPT"),
         (Reuse::Enhanced, "ReSTIR PT Enhanced"),
+        (Reuse::Unified, "Unified"),
     ];
     egui::ComboBox::from_id_salt("transport")
-        .selected_text(methods[*method as usize].1)
+        .selected_text(
+            methods
+                .iter()
+                .find(|(m, _)| m == method)
+                .expect("Editor method")
+                .1,
+        )
         .width(ui.available_width())
         .show_ui(ui, |ui| {
             for (mode, name) in methods {
@@ -795,6 +805,7 @@ fn path_controls(
     if *method != Reuse::Off {
         ui.small(match method {
             Reuse::Enhanced => "Experimental · Reconnects diffuse paths",
+            Reuse::Unified => "Fresh paths and glass caustics",
             Reuse::Path => "Experimental · Reuses nearby paths",
             _ => "Experimental · Traces glass caustics",
         })

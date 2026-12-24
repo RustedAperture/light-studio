@@ -28,13 +28,23 @@ impl Default for Settings {
             reuse: Reuse::Off,
             is_hardware: true,
             is_adaptive: false,
-            denoiser: Denoiser::Off,
+            denoiser: Denoiser::Guided,
         }
     }
 }
 impl Settings {
     pub fn reuse_for(self, depth: u32) -> Reuse {
         if depth == 0 { Reuse::Off } else { self.reuse }
+    }
+    fn viewport_denoiser(self, mode: Mode, depth: u32, is_adaptive_selected: bool) -> Denoiser {
+        if matches!(mode, Mode::Profile(_)) {
+            return Denoiser::Off;
+        }
+        // Adaptive history packs the sample count. Direct lighting can use queued scattering.
+        if self.denoiser == Denoiser::Guided && (depth == 0 || is_adaptive_selected) {
+            return Denoiser::Spatial;
+        }
+        self.denoiser
     }
     pub fn camera_extent(
         self,
@@ -257,6 +267,8 @@ pub fn run_check(launch: &mut Launch) -> Result<()> {
             }
             Ok(())
         }
+        Mode::Matrix => crate::transport_check::routing::matrix(&mut renderer),
+        Mode::Routing => crate::transport_check::routing::run(&mut renderer),
         Mode::Enhanced(is_optix) => crate::transport_check::enhanced(&mut renderer, is_optix),
         Mode::Optix => crate::optix::check(&mut renderer),
         Mode::Reuse => crate::transport_check::reuse(&mut renderer),
@@ -267,6 +279,12 @@ pub fn run_check(launch: &mut Launch) -> Result<()> {
         _ => unreachable!(),
     }
     .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+fn refinement_passes(previous: u32, elapsed: std::time::Duration) -> u32 {
+    // Aim for 12 ms between updates, limiting growth when a cheap pass follows an edit.
+    let estimate = (previous as f64 * 0.012 / elapsed.as_secs_f64()) as u32;
+    estimate.clamp(1, (previous * 2).min(8))
 }
 
 fn render(
@@ -311,6 +329,8 @@ fn render(
     let mut fps = 0.;
     let mut active = None;
     let mut extent = None;
+    let mut passes = 1;
+    let mut is_refining_fast = false;
     loop {
         let next = {
             let mut pending = inbox.lock().unwrap();
@@ -323,6 +343,7 @@ fn render(
                 .map(|frame| (frame, pending.models.take()))
         };
         if let Some((mut frame, models)) = next {
+            passes = 1;
             if let Some(models) = models {
                 renderer.install(models);
             }
@@ -338,14 +359,21 @@ fn render(
                 settings.reuse_for(frame.scene.depth)
             };
             renderer.set_hardware(settings.is_hardware);
-            renderer.set_reuse(reuse);
-            renderer.set_adaptive(
-                settings.is_adaptive
-                    && reuse == Reuse::Off
-                    && !frame.is_moving
-                    && frame.export.is_none(),
-            );
-            renderer.set_spatial_denoise(settings.denoiser == Denoiser::Spatial);
+            let is_adaptive_selected = settings.is_adaptive && reuse == Reuse::Off;
+            let is_adaptive = is_adaptive_selected && !frame.is_moving && frame.export.is_none();
+            let denoiser =
+                settings.viewport_denoiser(mode, frame.scene.depth, is_adaptive_selected);
+            let is_guided = denoiser == Denoiser::Guided
+                && (frame.export.is_none() || renderer.has_guided_output(frame.extent()));
+            is_refining_fast = mode == Mode::Editor
+                && !frame.is_moving
+                && frame.export.is_none()
+                && settings.reuse == Reuse::Off
+                && frame.scene.depth > 0
+                && is_guided;
+            renderer.set_reuse(if is_guided { reuse.guided() } else { reuse });
+            renderer.set_adaptive(is_adaptive);
+            renderer.set_spatial_denoise(denoiser == Denoiser::Spatial && frame.export.is_none());
             active = Some(frame);
         }
         let Some(frame) = &active else {
@@ -399,12 +427,17 @@ fn render(
             }
             error => anyhow::bail!("Vulkan presentation failed: {error:?}"),
         };
+        let started = std::time::Instant::now();
         let texture = if let Some(bench) = &mut benchmark {
             let Some(texture) = bench.next_texture(&mut renderer, frame.size) else {
                 let _ = updates.force_send(Ok(None));
                 return Ok(());
             };
             texture
+        } else if is_refining_fast {
+            renderer
+                .render_refinement(&frame.scene, &frame.objects, frame.extent(), passes)
+                .clone()
         } else {
             renderer
                 .render(
@@ -446,6 +479,9 @@ fn render(
         gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
         let samples = renderer.samples;
         let now = std::time::Instant::now();
+        if is_refining_fast {
+            passes = refinement_passes(passes, now - started);
+        }
         let elapsed = (now - last).as_secs_f32();
         if elapsed > 0. {
             fps = if fps == 0. {
@@ -556,5 +592,113 @@ fn adapter_selection_prefers_a_gpu_even_if_software_lists_ray_queries() {
             .max_by_key(|&(kind, ray)| adapter_priority(kind, ray))
             .unwrap();
         assert_eq!(selected.0, expected);
+    }
+}
+
+#[test]
+fn viewport_denoising_respects_history_format_and_user_choice() {
+    let defaults = Settings::default();
+    for (mode, depth, is_adaptive_selected, choice, expected) in [
+        (Mode::Editor, 2, false, defaults.denoiser, Denoiser::Guided),
+        (Mode::Editor, 0, false, defaults.denoiser, Denoiser::Spatial),
+        (Mode::Editor, 2, true, defaults.denoiser, Denoiser::Spatial),
+        (
+            Mode::Profile(64),
+            2,
+            false,
+            defaults.denoiser,
+            Denoiser::Off,
+        ),
+        (Mode::Editor, 2, false, Denoiser::Off, Denoiser::Off),
+        (Mode::Editor, 2, false, Denoiser::Spatial, Denoiser::Spatial),
+        (Mode::Editor, 2, true, Denoiser::Optix, Denoiser::Optix),
+    ] {
+        let settings = Settings {
+            denoiser: choice,
+            ..defaults
+        };
+        assert!(settings.viewport_denoiser(mode, depth, is_adaptive_selected) == expected);
+    }
+}
+
+#[test]
+fn refinement_limits_growth_and_backs_off_after_slow_updates() {
+    for (previous, micros, expected) in [
+        (1, 500, 2),
+        (4, 1_000, 8),
+        (8, 4_000, 8),
+        (8, 16_000, 6),
+        (2, 40_000, 1),
+    ] {
+        assert_eq!(
+            refinement_passes(previous, std::time::Duration::from_micros(micros)),
+            expected
+        );
+    }
+}
+
+#[test]
+#[ignore = "Release benchmark requiring a Vulkan ray-query GPU"]
+fn fast_refinement_matches_every_pass() {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let gpu = device(&instance, None, Mode::Editor).unwrap();
+    let mut app = crate::App::new().unwrap();
+    let mut renderer =
+        create_renderer(gpu, app.r.pending.take().unwrap(), app.settings, true).unwrap();
+    renderer.set_reuse(Reuse::Off.guided());
+    for size in [[640, 360], [1280, 720]] {
+        for name in ["studio", "area", "stress"] {
+            let mut scene = crate::transport_check::comparison_scene(name);
+            scene.samples = 128;
+            let mut reference = None;
+            for round in 0..6 {
+                let mut schedules = [1, 2, 4, 8, 16, 0];
+                schedules.rotate_left(round);
+                for schedule in schedules {
+                    renderer.samples = 0;
+                    let mut passes = 1;
+                    let mut updates = 0;
+                    let start = std::time::Instant::now();
+                    while renderer.samples < scene.samples {
+                        let tick = std::time::Instant::now();
+                        renderer.render_refinement(&scene, &crate::shapes::STUDY, size, passes);
+                        renderer.wait_for_scene();
+                        updates += 1;
+                        passes = if schedule == 0 {
+                            refinement_passes(passes, tick.elapsed())
+                        } else {
+                            schedule
+                        };
+                    }
+                    let ms = start.elapsed().as_secs_f64() * 1000.;
+                    assert_eq!(renderer.samples, scene.samples);
+                    let pixels = crate::renderer::reconstruction::read_filtered(&renderer).unwrap();
+                    assert!(
+                        pixels
+                            .iter()
+                            .all(|p| p[3] == 128. && p.iter().all(|v| v.is_finite()))
+                    );
+                    let expected = reference.get_or_insert_with(|| pixels.clone());
+                    assert!(pixels == *expected, "{name} {size:?} schedule {schedule}");
+                    println!(
+                        "refine {} {name} {round} {schedule} {ms:.3} {updates}",
+                        size[0]
+                    );
+                }
+            }
+
+            renderer.render_export_sample(&scene, &crate::shapes::STUDY, size);
+            assert_eq!(renderer.samples, 1, "export must restart after Fast");
+            for _ in 1..4 {
+                renderer.render_export_sample(&scene, &crate::shapes::STUDY, size);
+            }
+            let full = renderer.read_linear().unwrap();
+            renderer.render_refinement(&scene, &crate::shapes::STUDY, size, 4);
+            assert_eq!(renderer.samples, 4, "Fast must restart after export");
+            assert!(renderer.read_linear().unwrap() == full, "{name} {size:?}");
+        }
     }
 }

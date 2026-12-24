@@ -92,6 +92,8 @@ impl Display {
 pub enum Denoiser {
     Off,
     Spatial,
+    #[cfg(feature = "native")]
+    Guided,
     Optix,
 }
 
@@ -103,6 +105,7 @@ pub struct Mapping {
     params: Buffer,
     adjustment: Buffer,
     groups: Option<[BindGroup; 2]>,
+    raw: Option<[BindGroup; 2]>,
 }
 
 impl Mapping {
@@ -160,9 +163,11 @@ impl Mapping {
             params: buffer(32, BufferUsages::UNIFORM | BufferUsages::COPY_DST),
             adjustment: buffer(4, BufferUsages::STORAGE),
             groups: None,
+            raw: None,
         }
     }
     pub fn bind(&mut self, d: &Device, view: &TextureView, history: &Buffer) {
+        self.raw = None;
         let entries = [
             BindGroupEntry {
                 binding: 0,
@@ -194,6 +199,11 @@ impl Mapping {
         };
         self.groups = Some([bind(&self.meter, &entries), bind(&self.map, &entries[..4])]);
     }
+    pub fn bind_filtered(&mut self, d: &Device, view: &TextureView, filtered: &Buffer) {
+        let raw = self.groups.take();
+        self.bind(d, view, filtered);
+        self.raw = raw;
+    }
     pub fn encode(
         &self,
         q: &Queue,
@@ -209,7 +219,12 @@ impl Mapping {
             settings.parameters(s.is_greyscale, s.camera.lens.map_or(4., |l| l.aperture));
         params[7] = f32::from(self.is_denoised && !is_export);
         q.write_buffer(&self.params, 0, bytemuck::cast_slice(&params));
-        let groups = self.groups.as_ref().unwrap();
+        let groups = if is_export {
+            self.raw.as_ref().or(self.groups.as_ref())
+        } else {
+            self.groups.as_ref()
+        }
+        .unwrap();
         let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
             timestamp_writes,
             ..Default::default()

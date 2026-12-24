@@ -73,12 +73,19 @@ fn render_switch(
 }
 
 impl App {
-    fn path_tracing(&mut self, on: bool) {
-        if !on && self.s.depth > 0 {
-            self.saved_bounces = self.s.depth;
-            self.s.depth = 0;
-        } else if on && self.s.depth == 0 {
-            self.s.depth = self.saved_bounces;
+    fn path_tracing(&mut self, method: Option<Reuse>) {
+        match method {
+            Some(reuse) => {
+                self.settings.reuse = reuse;
+                if self.s.depth == 0 {
+                    self.s.depth = self.saved_bounces;
+                }
+            }
+            None if self.s.depth > 0 => {
+                self.saved_bounces = self.s.depth;
+                self.s.depth = 0;
+            }
+            None => {}
         }
     }
 }
@@ -341,15 +348,21 @@ impl Studio {
         let name = |v| match v {
             Denoiser::Off => "Off",
             Denoiser::Spatial => "Spatial",
+            Denoiser::Guided => "Guided",
             Denoiser::Optix => "OptiX AI",
         };
         let is_optix_available = self.progress.as_ref().is_some_and(|p| p.is_optix_available);
         let denoise = dropdown(
             selector("Denoise", name(settings.denoiser)),
-            [Denoiser::Off, Denoiser::Spatial, Denoiser::Optix]
-                .into_iter()
-                .filter(|&v| v != Denoiser::Optix || is_optix_available)
-                .map(|v| (name(v).into(), v == settings.denoiser, v)),
+            [
+                Denoiser::Off,
+                Denoiser::Guided,
+                Denoiser::Spatial,
+                Denoiser::Optix,
+            ]
+            .into_iter()
+            .filter(|&v| v != Denoiser::Optix || is_optix_available)
+            .map(|v| (name(v).into(), v == settings.denoiser, v)),
             cx,
             |s, v, _, cx| {
                 s.app.settings.denoiser = v;
@@ -387,45 +400,38 @@ impl Studio {
         if self.progress.is_some() && !is_hardware_available {
             body = body.child(note("Ray queries unavailable · Using compute"));
         }
-        body = body.child(render_switch(
+        let choices = [
+            (None, "Off"),
+            (Some(Reuse::Off), "Fast"),
+            (Some(Reuse::Bidirectional), "Accurate"),
+        ];
+        let selected = (self.app.s.depth > 0).then_some(settings.reuse);
+        let label = choices
+            .iter()
+            .find(|(mode, _)| *mode == selected)
+            .map(|(_, label)| *label)
+            .unwrap_or(match settings.reuse {
+                Reuse::Path => "ReSTIR PT",
+                Reuse::Enhanced => "ReSTIR PT Enhanced",
+                Reuse::Unified => "Unified",
+                _ => "Experimental",
+            });
+        body = body.child(with_help(
             "Path tracing",
-            self.app.s.depth != 0,
-            true,
-            cx,
-            App::path_tracing,
+            row().child(div().flex_1().min_w_0().child(dropdown(
+                selector("Path tracing", label),
+                choices.map(|(mode, name)| (name.into(), mode == selected, mode)),
+                cx,
+                |s, mode, _, cx| s.edit(cx, |a| a.path_tracing(mode)),
+            ))),
         ));
         if self.app.s.depth == 0 {
             body = body.child(note("Direct light, reflections and glass"));
         } else {
-            let methods = [
-                (Reuse::Off, "Standard"),
-                (Reuse::Path, "ReSTIR PT"),
-                (Reuse::Bidirectional, "ReSTIR BDPT"),
-                (Reuse::Enhanced, "ReSTIR PT Enhanced"),
-            ];
-            body = body.child(with_help(
-                "Method",
-                row().child(div().w(px(61.)).child("Method")).child(
-                    div().flex_1().min_w_0().child(dropdown(
-                        selector("Method", methods[settings.reuse as usize].1),
-                        methods.map(|(v, name)| (name.into(), v == settings.reuse, v)),
-                        cx,
-                        |s, v, _, cx| {
-                            s.app.settings.reuse = v;
-                            s.submit(false);
-                            cx.notify();
-                        },
-                    )),
-                ),
-            ));
             if settings.reuse != Reuse::Off && is_lens_active {
-                body = body.child(note("Depth of field uses Standard rendering"));
-            } else if settings.reuse != Reuse::Off {
-                body = body.child(note(match settings.reuse {
-                    Reuse::Enhanced => "Experimental · Reconnects diffuse paths",
-                    Reuse::Path => "Experimental · Reuses nearby paths",
-                    _ => "Experimental · Traces glass caustics",
-                }));
+                body = body.child(note("Depth of field uses Fast rendering"));
+            } else if settings.reuse == Reuse::Bidirectional {
+                body = body.child(note("Traces light through glass · Higher GPU cost"));
             }
             body = body.child(with_help(
                 "Diffuse bounces",
@@ -472,16 +478,18 @@ fn note(text: &'static str) -> Div {
 }
 
 #[test]
-fn direct_light_restores_depth_and_keeps_the_selected_method() {
+fn tracing_preserves_bounces_and_applies_the_selected_method() {
     let mut a = App::new().unwrap();
     a.s.depth = 6;
-    a.settings.reuse = Reuse::Enhanced;
     a.settings.is_adaptive = true;
-    a.path_tracing(false);
-    assert_eq!(a.s.depth, 0);
-    assert!(a.settings.reuse_for(a.s.depth) == Reuse::Off);
-    a.path_tracing(true);
-    assert_eq!(a.s.depth, 6);
-    assert!(a.settings.reuse_for(a.s.depth) == Reuse::Enhanced);
-    assert!(a.settings.is_adaptive);
+    for method in [Reuse::Bidirectional, Reuse::Off] {
+        a.path_tracing(None);
+        a.path_tracing(None);
+        assert_eq!(a.s.depth, 0);
+        assert!(a.settings.reuse_for(a.s.depth) == Reuse::Off);
+        a.path_tracing(Some(method));
+        assert_eq!(a.s.depth, 6);
+        assert!(a.settings.reuse_for(a.s.depth) == method);
+        assert!(a.settings.is_adaptive);
+    }
 }

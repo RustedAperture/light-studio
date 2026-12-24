@@ -18,7 +18,7 @@ struct Settings {
     floor_surface:vec4f, finishes:vec4f,
     lamps:array<Lamp,8>, figures:array<Figure,8>,
     figure_layers:array<Layers,8>, floor_layer:Layers, floor_half:vec2f, photon_radius:f32, connection_id:f32, sensor:vec2f,
-    corners:f32, ceiling:f32, outline:array<vec4f,128>, camera_row:u32, solid_count:f32, glass_figures:f32, adaptive:f32, reconnect:f32, builder_grid:f32, grid_gain:f32, cutouts:f32, pupil_radius:f32, focus_distance:f32,
+    corners:f32, ceiling:f32, outline:array<vec4f,128>, camera_row:u32, solid_count:f32, glass_figures:f32, adaptive:f32, reconnect:f32, builder_grid:f32, grid_gain:f32, cutouts:f32, pupil_radius:f32, focus_distance:f32, fast_refinement:f32,
 }
 @group(0) @binding(0) var<uniform> cfg: Settings;
 @group(0) @binding(1) var output: texture_storage_2d<rgba8unorm,write>;
@@ -43,13 +43,14 @@ fn primary_sample(pixel:u32,sample_id:u32)->vec3f{
 }
 
 var<private> sky_pixel:u32;
+var<private> budget_sample:u32;
 var<private> is_sky_sampled:bool;
 fn sky_dimensions()->vec3f{
     if is_sky_sampled{return vec3f(random(),random(),random());}
     is_sky_sampled=true;
     // Shuffle within aligned blocks to break camera/sky correlations
     // without changing the O2m3 point set at multiples of 16 samples.
-    let i=u32(cfg.sample_id);
+    let i=select(u32(cfg.sample_id),budget_sample,BUDGET);
     let block=i&0xfffffff0u;
     let key=(sky_pixel^block)*0x9e3779b9u;
     let j=((i*(1u|key)+(key>>16u))&15u);
@@ -303,6 +304,11 @@ fn trace_analytic(origin:vec3f,dir:vec3f){
     }
     face=hit.n;
 }
+fn primary_trace(origin:vec3f,dir:vec3f)->Hit{
+    trace_analytic(origin,dir);
+    primary_figures(origin,dir,false);
+    return hit;
+}
 fn trace(origin:vec3f,dir:vec3f)->Hit{
     trace_analytic(origin,dir);
     figures(origin,dir,false);
@@ -347,7 +353,7 @@ fn medium(id:u32)->Layers{
     return empty;
 }
 // Sample one wavelength band per path so a second refracting boundary uses the same IOR.
-fn band()->u32{return (sky_pixel+u32(cfg.sample_id))%3u;}
+fn band()->u32{return (sky_pixel+select(u32(cfg.sample_id),budget_sample,BUDGET))%3u;}
 fn band_weight()->vec3f{
     var v=vec3f(0.);
     v[band()]=3.;
@@ -568,7 +574,7 @@ fn lighting(path:CoatPath,p:vec3f,n:vec3f,view:vec3f,h:Hit,eta:f32,strength:f32)
     var l=vec3f(0.);
     receiver=(h.kind==0u || (h.kind==1u && h.surface.w>0.)) && is_floor_top(object_id,h) && cfg.finishes.z>0. && all(abs(p.xz)*CELLS_PER_UNIT<vec2f(cfg.grid_width*.5-1.));
     if receiver {l+=floor_radiance(path,p.xz,n,view,h);}
-    is_connecting=REUSE==2u && cfg.connection_id>0. && !receiver && h.kind==0u && object_id!=u32(cfg.connection_id);
+    is_connecting=BIDIRECTIONAL && cfg.connection_id>0. && !receiver && h.kind==0u && object_id!=u32(cfg.connection_id);
     if is_connecting {l+=connect_light(path,p,n,view,h);}
     if any(cfg.sun.rgb>vec3f(0.)){
         if h.kind!=0u && h.surface.w==0.{
@@ -828,6 +834,38 @@ var<private> primary_id:u32;
 var<private> path_step:u32;
 var<private> scatter_steps:u32;
 
+const CACHE_LAYER=select(0,6,PER_PIXEL);
+const FRESH=0u;
+const NEARBY=1u;
+const INDIRECT=2u;
+const CAUSTIC=3u;
+const STABLE=4u;
+var<private> strategy:u32;
+var<private> direct_light:vec3f;
+var<private> guide_normal:u32;
+var<private> guide_depth:f32=1000.;
+var<private> guide_id:u32=65535u;
+var<private> guide_roughness:f32=1.;
+var<private> guide_distance:f32=1000.;
+var<private> reuse_depth:f32;
+var<private> reuse_normal:u32;
+var<private> reuse_id:u32;
+
+fn nearby_light(pixel:vec2u,depth:f32,n:vec3f,id:u32)->vec4f{
+    var sum=vec4f(0.);
+    let offsets=array(vec2i(-1,0),vec2i(1,0),vec2i(0,-1),vec2i(0,1));
+    for(var j=0u;j<4u;j++){
+        let pos=vec2i(pixel)+offsets[j];
+        if any(vec2u(pos)>=textureDimensions(old_paths)){continue;}
+        let geometry=textureLoad(old_paths,pos,CACHE_LAYER,0);
+        if abs(bitcast<f32>(geometry.x)-depth)>.03*depth || dot(unpack_unit(geometry.y),n)<.98{continue;}
+        let rgb=textureLoad(old_paths,pos,CACHE_LAYER+1,0);
+        if rgb.y>>16u!=id{continue;}
+        sum+=vec4f(unpack2x16float(rgb.x),unpack2x16float(rgb.y).x,1.);
+    }
+    return sum;
+}
+
 fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
     let bounce_limit=select(cfg.depth,0.,DIRECT_STUDIO);
     var origin=start;var ray=dir;
@@ -864,9 +902,10 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
         var h:Hit;
         if QUEUED && is_resuming && i==first{
             h=walk.surface;face=walk.normal;object_id=walk.id;
-        }else if REUSE==3u && i==1u && selected_path.weight>0.{
+        }else if (RECONNECT || PER_PIXEL) && i==1u && selected_path.weight>0.{
             h=selected_path.surface;face=selected_path.normal;object_id=selected_path.id;
-        }else{h=trace(origin,ray);}
+        }else if HYBRID && i==0u{h=primary_trace(origin,ray);}
+        else{h=trace(origin,ray);}
         // Keep the same surface selection throughout refinement, even when auto is enabled later.
         if i==0u && cfg.sample_id==0. {
             let size=textureDimensions(output);
@@ -876,6 +915,10 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
             if all(pixel==(2u*cell+1u)*size/(2u*grid)){
                 textureStore(meter_hits,cell,vec4u(u32(h.t<1000.)));
             }
+        }
+        if GUIDED && i==1u{guide_distance=h.t;}
+        if PER_PIXEL && i==1u && any(current_receiver.n!=vec3f(0.)) && (u32(cfg.sample_id)&1u)==0u {
+            selected_path=DiffusePath(h,face,object_id,ray,seed,1.);
         }
         if QUEUED {
             if i==0u{primary_id=object_id;}
@@ -918,6 +961,7 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
             }
         }
         if h.t>=1000.{
+            if PER_PIXEL && i==0u {reuse_depth=-1.;}
             if i>0u || cfg.hide_sky==0.{
                 var balance=1.;
                 if sky_path_pdf>0.{balance=mis(sky_path_pdf,sky_pdf(ray));}
@@ -940,6 +984,17 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
             }
         }
         let layer=layers(id,h);
+        if GUIDED && i==0u {
+            guide_normal=pack_unit(outward);
+            guide_depth=h.t;
+            guide_id=id;
+            guide_roughness=select(h.surface.w,1.,h.kind==0u);
+        }
+        if SELECTIVE && i==0u && cfg.reconnect>0. && cfg.cutouts==0. && h.kind==0u && layer.depth==0. && layer.translucency==0. && id<65536u {
+            reuse_depth=h.t;
+            reuse_normal=pack_unit(outward);
+            reuse_id=id;
+        }
         if layer.finish_options.z<1. && random()>=layer.finish_options.z{
             origin=p+.0005*ray;
             continue;
@@ -1089,7 +1144,7 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
         }
         if direct{
             if !is_photon_path {
-                is_projected=REUSE==2u && cfg.sensor.x>0. && i==0u && h.kind==0u && layer.translucency==0. && layer.depth==0. && (!is_floor_top(id,h) || cfg.grid_width<=2.);
+                is_projected=BIDIRECTIONAL && cfg.sensor.x>0. && i==0u && h.kind==0u && layer.translucency==0. && layer.depth==0. && (!is_floor_top(id,h) || cfg.grid_width<=2.);
                 light+=weight*lighting(path,origin,outward,-ray,h,b.eta,select(strength,0.,scatter));
                 is_floor_path=is_floor_path || (receiver && h.kind==1u);
             }
@@ -1112,6 +1167,11 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
                 if h.kind==3u {weight*=sheet_filter(h,layer,event.cosine,b.eta);}
                 else {cross_surface(&media,b,id,entering);}
                 origin=p-.0005*geometric;
+                // A normal offset shifts narrow reflected highlights after refraction.
+                // Keep normal clearance at grazing angles to avoid self-intersection.
+                if REPLAY && BIDIRECTIONAL && h.kind==2u && h.surface.w==0. && abs(dot(event.direction,geometric))>.1 {
+                    origin=p+.0005*event.direction;
+                }
             }
             ray=event.direction;
             continue;
@@ -1121,9 +1181,14 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
         let colour=select(min(h.surface.rgb,vec3f(1.)),h.surface.rgb,diffuse==0.);
         let view=-ray;
         if !DIRECT_STUDIO && cfg.ao>0. && diffuse==0.{weight*=ambient_shading(origin,outward);}
+        if cfg.fast_refinement>0. && diffuse>=bounce_limit && all(cfg.sky==vec3f(0.)){break;}
         let lobe=diffuse_lobe(outward,view,h.surface.w);
         ray=diffuse_direction(lobe,vec2f(random(),random()));
-        if REUSE==3u && cfg.reconnect>0. && i==0u && !scatter {
+        if PER_PIXEL && i==0u && reuse_depth>0. && (u32(cfg.sample_id)&1u)==0u {
+            direct_light=light;
+            current_receiver=Receiver(origin,outward,view,h.surface.w);
+        }
+        if (RECONNECT || (PER_PIXEL && strategy==INDIRECT)) && cfg.reconnect>0. && i==0u && !scatter {
             selected_path=resample_diffuse(origin,outward,view,h.surface.w,ray,seed);
             ray=selected_path.direction;
             seed=selected_path.key;
@@ -1136,6 +1201,13 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
         if diffuse>=bounce_limit{
             light+=weight*mis(previous_pdf,sky_pdf(ray))*environment(ray)*visibility(origin,ray,1000.,false);
             break;
+        }
+        // Keep the first four previews intact. Share a shuffled continuation
+        // across the dispatch so lanes stay together and compensate only its tail.
+        if cfg.fast_refinement>0. && diffuse==1. && cfg.sample_id>=4.{
+            let sample_id=u32(cfg.sample_id);
+            if sample_id%4u!=path_hash(sample_id/4u)%4u{break;}
+            weight*=4.;
         }
         diffuse+=1.;
     }
@@ -1168,13 +1240,154 @@ fn place_pixel(pos:vec2u,group:vec2u,size:vec2u,bucket:u32){
     let dest=select(pos.xy,base+offset+slot,all(base+ORDER_TILE<=size));
     if all(pos.xy<size){textureStore(order_out,dest,vec4u(index));}
 }
+fn local_estimate(pixel:vec2u)->vec4f{
+    let geometry=textureLoad(old_paths,pixel,CACHE_LAYER,0);
+    if bitcast<f32>(geometry.x)<=0.{return vec4f(0.);}
+    let rgb=textureLoad(old_paths,pixel,CACHE_LAYER+1,0);
+    return nearby_light(pixel,bitcast<f32>(geometry.x),unpack_unit(geometry.y),rgb.y>>16u);
+}
+
+var<private> decision:u32;
+fn route(index:u32,pixel:vec2u,pass_id:u32,running:f32)->vec3f{
+    var c=vec3f(0.);
+    if PER_PIXEL && cfg.sensor.x>0.{
+        let width=u32(cfg.grid_width);
+        if atomicLoad(&flux[width*width+index])!=0u{strategy=CAUSTIC;}
+    }
+    if SELECTIVE && cfg.reconnect>0. && (pass_id&1u)==1u && pass_id<8u && strategy!=CAUSTIC{
+        if PER_PIXEL && pass_id>=3u && textureLoad(old_paths,pixel,6,0).x==bitcast<u32>(-1.) && running<1e-10{
+            strategy=STABLE;
+            return history[index].rgb;
+        }
+        let neighbours=local_estimate(pixel);
+        if neighbours.w>=3.{
+            strategy=NEARBY;
+            if PER_PIXEL{
+                let prev=history[index];
+                let mean=length(prev.rgb);
+                let guide=textureLoad(old_paths,pixel,8,0);
+                let fraction=bitcast<f32>(guide.y);
+                let packed=textureLoad(old_paths,pixel,7,0);
+                let last=vec3f(unpack2x16float(packed.x),unpack2x16float(packed.y).x);
+                let variation=length(last-neighbours.rgb/neighbours.w);
+                if prev.w>=3. && running<.0025*max(.0001,mean*mean)*prev.w*(prev.w-1.) && variation<.08*max(.01,mean){
+                    strategy=STABLE;
+                    return prev.rgb;
+                }
+                if fraction>.55 && mean>.03 && variation<mean && textureLoad(old_paths,pixel,0,0).y!=0u{strategy=INDIRECT;}
+                else if mean>.35 && variation<.15*mean{strategy=FRESH;}
+            }
+            c=neighbours.rgb/neighbours.w;
+        }
+    }
+    return c;
+}
+
+@group(0) @binding(21) var<storage,read_write> counters:array<atomic<u32>,2>;
+@compute @workgroup_size(ORDER_TILE,ORDER_TILE)
+fn classify(@builtin(global_invocation_id) pos:vec3u,@builtin(local_invocation_index) lane:u32){
+    let size=textureDimensions(order_out);
+    var item=0xffffffffu;
+    var side=1u;
+    if all(pos.xy<size){
+        let index=pos.y*size.x+pos.x;
+        var running=0.;
+        if PER_PIXEL{running=bitcast<f32>(textureLoad(old_paths,pos.xy,8,0).x);}
+        let colour=route(index,pos.xy,u32(cfg.sample_id),running);
+        let width=u32(cfg.grid_width);
+        let is_projected=cfg.sensor.x>0. && atomicLoad(&flux[width*width+index])!=0u;
+        let is_finished=strategy==STABLE || (strategy==NEARBY && !is_projected);
+
+        if is_finished {
+            if strategy==NEARBY {
+                let prev=history[index];
+                let count=prev.w+1.;
+                let value=mix(prev.rgb,colour,1./count);
+                history[index]=vec4f(value,count);
+                running+=max(0.,dot(colour-prev.rgb,colour-value));
+            }
+            if PER_PIXEL {textureStore(new_paths,pos.xy,0,vec4u(bitcast<u32>(running),strategy,0u,0u));}
+        }else{
+            item=index|(strategy<<28u);
+            side=0u;
+        }
+    }
+    var rank=0u;
+    if all(pos.xy<size){rank=atomicAdd(&bins[side],1u);}
+    workgroupBarrier();
+    if lane<2u{
+        let start=atomicAdd(&counters[lane],atomicLoad(&bins[lane]));
+        atomicStore(&bins[2u+lane],start);
+    }
+    workgroupBarrier();
+    if any(pos.xy>=size){return;}
+    let at=atomicLoad(&bins[2u+side])+rank;
+    let slot=select(at,size.x*size.y-1u-at,side==1u);
+    textureStore(order_out,vec2u(slot%size.x,slot/size.x),vec4u(item));
+}
+
+const PRIORITY=GUIDE+select(0,3,GUIDED);
+
+// A loop over these three layers slows even non-guided ray queries on RADV.
+fn carry_guides(pixel:vec2u){
+    if GUIDED {
+        textureStore(new_paths,pixel,GUIDE,textureLoad(old_paths,pixel,GUIDE,0));
+        textureStore(new_paths,pixel,GUIDE+1,textureLoad(old_paths,pixel,GUIDE+1,0));
+        textureStore(new_paths,pixel,GUIDE+2,textureLoad(old_paths,pixel,GUIDE+2,0));
+    }
+}
+
+// Ping-pong state must also advance for the untraced half of each pair.
+fn skip_sparse(pixel:vec2u,pass_id:u32){
+    carry_guides(pixel);
+    textureStore(new_paths,pixel,PRIORITY,textureLoad(old_paths,pixel,PRIORITY,0));
+    let odd=(pass_id&1u)==1u;
+    if SELECTIVE && !PER_PIXEL && odd {textureStore(new_paths,pixel,0,vec4u(0u));}
+    if SELECTIVE && !odd {
+        textureStore(new_paths,pixel,CACHE_LAYER,vec4u(0u));
+        if PER_PIXEL {textureStore(new_paths,pixel,0,vec4u(0u));}
+    }
+    if PER_PIXEL {
+        let running=textureLoad(old_paths,pixel,select(0,8,odd),0).x;
+        textureStore(new_paths,pixel,select(8,0,odd),vec4u(running,0u,0u,0u));
+    }
+}
+
 @compute @workgroup_size(TILE_WIDTH,CAMERA_HEIGHT)
 fn main(@builtin(global_invocation_id) pos:vec3u,@builtin(local_invocation_index) idx:u32){
     media_lane=idx;
     let size=textureDimensions(output);
     let pixel=pos.xy+vec2u(0u,cfg.camera_row);
     if any(pixel>=size){return;}
-    let index=textureLoad(pixel_order,pixel,0).x;
+    // Spatial order keeps neighbouring cache misses in the same workgroup.
+    let is_spatial=cfg.fast_refinement>0. || (SELECTIVE && !GROUPED && cfg.sample_id<8. && (u32(cfg.sample_id)&1u)==1u);
+    var index=select(textureLoad(pixel_order,pixel,0).x,pixel.x+pixel.y*size.x,is_spatial);
+    if BUDGET && cfg.sample_id>=2.{
+        // Each row pairs its two halves by a cyclic shift. No two lanes can update the same pixel.
+        let half_width=size.x/2u;
+        if pixel.x>=half_width{
+            if pixel.x>half_width || size.x%2u==0u{return;}
+            index=(pixel.y+1u)*size.x-1u;
+        }else{
+            let pass_id=u32(cfg.sample_id);
+            let shift=path_hash(pass_id*7919u+pixel.y)%half_width;
+            let other=vec2u(half_width+(pixel.x+shift)%half_width,pixel.y);
+            let a=bitcast<f32>(textureLoad(old_paths,pixel,PRIORITY,0).x);
+            let b=bitcast<f32>(textureLoad(old_paths,other,PRIORITY,0).x);
+            let u=f32(path_hash(pixel.y*size.x+pixel.x+pass_id*104729u)>>8u)/16777216.;
+            let n=history[pixel.y*size.x+pixel.x].w;
+            let m=history[other.y*size.x+other.x].w;
+            let is_first=u<a*m*m/(a*m*m+b*n*n);
+            let chosen=select(other,pixel,is_first);
+            skip_sparse(select(pixel,other,is_first),pass_id);
+            index=chosen.y*size.x+chosen.x;
+        }
+    }
+    if GROUPED && (u32(cfg.sample_id)&1u)==1u{
+        if index==0xffffffffu{return;}
+        decision=index>>28u;
+        index&=0x0fffffffu;
+    }
     if cfg.adaptive>0. && cfg.sample_id>=32.{
         let last=history[index];
         let n=adaptive_count(last.w);
@@ -1195,8 +1408,14 @@ fn adaptive_m2(packed:f32)->f32{
 }
 fn camera_pixel(index:u32,size:vec2u){
     let id=vec3u(index%size.x,index/size.x,0u);
-    seed=index+u32(cfg.sample_id)*79219u;
-    let primary=primary_sample(index,u32(cfg.sample_id));
+    // Sparse passes must advance each pixel through consecutive low-discrepancy samples.
+    var sample_id=u32(cfg.sample_id);
+    if BUDGET {
+        if sample_id>=2u{sample_id=u32(history[index].w);}
+        budget_sample=sample_id;
+    }
+    seed=index+sample_id*79219u;
+    let primary=primary_sample(index,sample_id);
     first_dimension=primary.z;
     sky_pixel=index;
     let uv=(vec2f(id.xy)+primary.xy-.5*vec2f(size))/f32(size.y);
@@ -1206,7 +1425,7 @@ fn camera_pixel(index:u32,size:vec2u){
     var origin=cfg.camera.xyz+cfg.camera.w*shift;
     if cfg.pupil_radius>0. {
         // Replay the same pupil sample when a queued path resumes.
-        let key=path_hash(index^path_hash(u32(cfg.sample_id)+0x85ebca6bu));
+        let key=path_hash(index^path_hash(sample_id+0x85ebca6bu));
         let u=vec2f(vec2u(key,path_hash(key^0xc2b2ae35u))>>vec2u(8))/16777216.;
         let angle=6.283185307*u.y;
         let offset=cfg.pupil_radius*sqrt(u.x)*(cos(angle)*normalize(cfg.right)+sin(angle)*normalize(cfg.up));
@@ -1217,10 +1436,38 @@ fn camera_pixel(index:u32,size:vec2u){
     }
     var c=vec3f(0.);
     let pass_id=u32(cfg.sample_id);
-    let candidates=select(1u,3u,REUSE>0u && REUSE!=3u && pass_id%8u!=0u);
+    var running=0.;
+    let is_odd=(pass_id&1u)==1u;
+    if BUDGET && pass_id>=2u{
+        textureStore(new_paths,id.xy,PRIORITY,textureLoad(old_paths,id.xy,PRIORITY,0));
+    }
+    if PER_PIXEL && pass_id>0u{
+        running=bitcast<f32>(textureLoad(old_paths,id.xy,select(0,8,is_odd),0).x);
+    }
+    if PER_PIXEL || SELECTIVE {
+        if GROUPED && is_odd {
+            strategy=decision;
+            if strategy==NEARBY{
+                let estimate=local_estimate(id.xy);
+                c=estimate.rgb/estimate.w;
+            }
+        }else{
+            c=route(index,id.xy,pass_id,running);
+            if strategy==STABLE{
+                carry_guides(id.xy);
+                textureStore(new_paths,id.xy,0,vec4u(bitcast<u32>(running),strategy,0u,0u));
+                return;
+            }
+        }
+    }
+    if SELECTIVE && !PER_PIXEL && !GROUPED && is_odd {
+        textureStore(new_paths,id.xy,0,vec4u(0u,strategy,0u,0u));
+    }
+    let is_reused=strategy==NEARBY;
+    let candidates=select(1u,3u,REPLAY && pass_id%8u!=0u);
     var reservoir=PathReservoir(0u,0.,0.);
     var choice=path_hash(index^path_hash(pass_id+8427u));
-    for(var k=0u;k<candidates;k++){
+    for(var k=0u;k<candidates && !is_reused;k++){
         var key=path_hash(index+pass_id*size.x*size.y);
         var correction=1.;
         if k>0u{
@@ -1233,7 +1480,7 @@ fn camera_pixel(index:u32,size:vec2u){
             key=old.x;
             correction=bitcast<f32>(old.y);
         }
-        if REUSE>0u{
+        if REPLAY || RECONNECT{
             seed=key;
             first_dimension=primary.z;
             is_sky_sampled=false;
@@ -1241,18 +1488,26 @@ fn camera_pixel(index:u32,size:vec2u){
         }
         let contribution=radiance(origin,ray,backdrop);
         if QUEUED && is_pending{return;}
-        if REUSE==0u || REUSE==3u{c=contribution;break;}
+        if !REPLAY{c=contribution;break;}
         let share=1./f32(candidates);
         c+=contribution*(correction*share);
         choice=path_hash(choice+1u);
         update_path(&reservoir,key,contribution,correction*share,f32(choice>>8u)/16777216.);
     }
-    if REUSE==3u{
+    if RECONNECT || (PER_PIXEL && !is_odd){
         store_diffuse(id.xy,c);
-    }else if REUSE>0u{
+    }else if REPLAY{
         textureStore(new_paths,id.xy,0,vec4u(reservoir.key,bitcast<u32>(reservoir.total/reservoir.score),0u,0u));
     }
-    if REUSE==2u && cfg.sensor.x>0.{c+=sensor_light(index);}
+    // Keep sensor photons out of the cache. Each pass projects its own glass lighting.
+    if SELECTIVE && pass_id<8u && (pass_id&1u)==0u{
+        // Strong highlights otherwise spread into crosses. Zero depth invalidates this entry.
+        let depth=select(0.,reuse_depth,all(abs(c)<vec3f(4.)));
+        textureStore(new_paths,id.xy,CACHE_LAYER,vec4u(bitcast<u32>(depth),reuse_normal,0u,0u));
+        textureStore(new_paths,id.xy,CACHE_LAYER+1,vec4u(pack2x16float(c.xy),pack2x16float(vec2f(c.z,0.))|(reuse_id<<16u),0u,0u));
+    }
+    let indirect_share=length(c-direct_light)/max(.00001,length(c));
+    if BIDIRECTIONAL && cfg.sensor.x>0. && (!PER_PIXEL || strategy==CAUSTIC){c+=sensor_light(index);}
     // A single non-finite path must never contaminate later samples.
     var previous=vec4f(0.);
     if cfg.sample_id>0.{previous=history[index];}
@@ -1266,6 +1521,7 @@ fn camera_pixel(index:u32,size:vec2u){
         count+=1.;
         let sample=max(c,vec3f(0.));
         c=mix(previous.rgb,sample,1./count);
+        if PER_PIXEL{running+=max(0.,dot(sample-previous.rgb,sample-c));}
         if cfg.adaptive>0.{m2+=max(0.,dot(sample-previous.rgb,sample-c));}
     }else{c=previous.rgb;}
     if cfg.adaptive>0.{
@@ -1273,6 +1529,29 @@ fn camera_pixel(index:u32,size:vec2u){
         // normal f32 values. The lower half stores sqrt(Welford M2) as f16.
         let deviation=pack2x16float(vec2f(min(65504.,sqrt(m2)),0.));
         count=bitcast<f32>(((u32(count)+256u)<<16u)|deviation);
+    }
+    if PER_PIXEL{
+        textureStore(new_paths,id.xy,select(8,0,is_odd),vec4u(bitcast<u32>(running),select(bitcast<u32>(indirect_share),strategy,is_odd),0u,0u));
+    }
+    if BUDGET && pass_id==1u{
+        let delta=length(c-previous.rgb);
+        let priority=.1+min(1.,delta/(.1+length(c)));
+        textureStore(new_paths,id.xy,PRIORITY,vec4u(bitcast<u32>(priority),0u,0u,0u));
+    }
+    if GUIDED {
+        var variance=0.;
+        if pass_id>0u {
+            let old=bitcast<f32>(textureLoad(old_paths,id.xy,GUIDE+2,0).x);
+            variance=old+dot(c-previous.rgb,c-previous.rgb)*count*(count-1.);
+        }
+        if is_reused {
+            textureStore(new_paths,id.xy,GUIDE,textureLoad(old_paths,id.xy,GUIDE,0));
+            textureStore(new_paths,id.xy,GUIDE+1,textureLoad(old_paths,id.xy,GUIDE+1,0));
+        }else{
+            textureStore(new_paths,id.xy,GUIDE,vec4u(guide_normal,bitcast<u32>(guide_depth),0u,0u));
+            textureStore(new_paths,id.xy,GUIDE+1,vec4u(guide_id,pack2x16float(vec2f(guide_roughness,min(guide_distance,1000.))),0u,0u));
+        }
+        textureStore(new_paths,id.xy,GUIDE+2,vec4u(bitcast<u32>(variance),0u,0u,0u));
     }
     history[index]=vec4f(c,count);
     if QUEUED && cfg.sample_id==0. {

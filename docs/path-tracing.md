@@ -1,0 +1,96 @@
+# Path tracing experiment log
+
+- **Fast** prioritizes time to a usable preview. Keep Standard, split traversal and Guided.
+- **Accurate** prioritizes quality at equal samples. Keep BDPT and the smooth-glass offset.
+- **128 spp** is the default. Lower counts are useful for drafts.
+- Compare both **time to settle** and **time between updates** before changing either preset.
+
+## Fast ray budget · 2026-12-24
+
+**Keep the first two diffuse surfaces at full rate.** For the stationary native Fast viewport with Guided, trace every camera sample. Starting at sample index 4, pick one continuation per four passes after the second diffuse surface. Hash the block number to vary the chosen pass. Multiply only the surviving tail by four. The first four samples keep their original energy. At 128 spp, 35 passes can take this deeper path. Glass and mirror events do not consume diffuse depth.
+
+Keep neighbouring pixels together and skip terminal sky visibility when the sky is black. Switching between Fast and full tracing restarts history so PNG export cannot inherit preview samples. Accurate, motion, direct light and other denoisers use their previous budgets.
+
+| Size | Scene | Trace before → after | Saved | With Guided before → after | M camera samples/s¹ |
+|---|---|---:|---:|---:|---:|
+| 640 × 360 | Studio | 103.7 → 92.0 ms | 11.2% | 103.9 → 88.6 ms | 320 |
+| 640 × 360 | Area light | 81.7 → 67.6 ms | 17.3% | 84.7 → 70.4 ms | 436 |
+| 640 × 360 | Glass stress | 124.2 → 103.4 ms | 16.7% | 127.9 → 106.8 ms | 285 |
+| 1280 × 720 | Studio | 254.3 → 215.4 ms | 15.3% | 257.7 → 220.6 ms | 548 |
+| 1280 × 720 | Area light | 221.8 → 184.3 ms | 16.9% | 228.8 → 189.4 ms | 640 |
+| 1280 × 720 | Glass stress | 335.6 → 283.9 ms | 15.4% | 351.2 → 292.8 ms | 415 |
+
+¹ Release build on RX 9070 XT, RADV Vulkan, split traversal, default depth 2, 128 spp, fixed sample indices 0–127, study shapes and comparison scenes with photon grids disabled. A temporary harness measured 128 undisplayed passes with one final GPU wait. This includes CPU submission, guide writes and accumulation. It excludes readback, filtering, tone mapping and presentation. Throughput divides pixels × 128 by that time. Guided uses the existing adaptive display schedule and GPU waits. Both omit the window. The two timings are separate trials. Studio timings fell during warm-up, so use the last two of five repetitions in each order (AB and BA), median of four per cell.
+
+| 640 × 360 | Raw linear RMSE | Guided linear RMSE | Guided display RMSE |
+|---|---:|---:|---:|
+| Studio | 0.018807 → 0.019162 | 0.018244 → 0.018342 | 0.007166 → 0.007199 |
+| Area light | 0.015457 → 0.015477 | 0.014866 → 0.014870 | 0.020889 → 0.020915 |
+| Glass stress | 1.074574 → 1.074581 | 1.070157 → 1.070154 | 0.021483 → 0.021506 |
+
+Same Mitsuba references and curve as below. Display error rose by 0.000023–0.000034. Guided before/after display RMSE at 720p was 0.00069–0.00101. We had no matched 720p Mitsuba reference. Sharing one choice across the image can cause correlated noise, especially with short, incomplete groups or scenes lit primarily by indirect light. Test interiors and independent seeds before extending this to other modes.
+
+### Alternatives screened at 360p
+
+- Deferred triangle normals, opaque shadow shortcuts, branch consolidation and leaf loops preserved raw pixels. Gains stayed under 2% and some loops slowed down.
+- Spatial order plus skipping black sky alone saved up to 9% with identical raw pixels on these scenes.
+- Zero diffuse bounces saved 19–39% but raised Studio display RMSE from 0.00717 to 0.01817. One bounce produced 0.00816. Mixing depths still biased brightness.
+- A throughput cutoff of 0.08 discarded real energy. Reweighting retained paths kept mean RGB within 0.001% of baseline in the final three 360p images.
+- Continuing half the first diffuse paths with spatial order was faster (97/63/98 ms in the initial screen), but nearly doubled the area-light image change. Keeping half instead of one quarter after the second surface was gentler and slower.
+- The release GPU check below verifies scheduling, first-four equivalence and export isolation. It does not regenerate the temporary variant sweep.
+
+## Fast viewport refinement · 2026-12-24
+
+**Decision.** Keep every camera estimate and skip reconstruction and tone mapping between visible updates. Present the first pass after each edit. Then target 12 ms of work per update using the previous group’s elapsed time. Grow by at most 2×, cap at eight passes, and stop at the requested sample count. The 12 ms target is a heuristic. A single pass can take longer.
+
+Only stationary native Fast with Guided uses this schedule. Motion previews, Accurate, direct lighting, other filters and PNG export retain their previous paths. Fewer intermediate frames are visible. The renderer still updates variance and surface guides on every pass.
+
+| Size | Scene | Every pass | 8 ms target¹ | 12 ms target | Time saved | Updates |
+|---|---|---:|---:|---:|---:|---:|
+| 640 × 360 | Studio | 122.9 ms | 103.2 ms | 102.9 ms | 16.3% | 19 |
+| 640 × 360 | Area light | 103.5 ms | 85.2 ms | 84.6 ms | 18.2% | 19 |
+| 640 × 360 | Glass stress | 152.9 ms | 128.3 ms | 127.7 ms | 16.5% | 19 |
+| 1280 × 720 | Studio | 287.4 ms | 263.3 ms | 256.7 ms | 10.7% | 25 |
+| 1280 × 720 | Area light | 259.3 ms | 232.0 ms | 229.0 ms | 11.7% | 24 |
+| 1280 × 720 | Glass stress | 395.9 ms | 366.0 ms | 351.3 ms | 11.3% | 34 |
+
+¹ The 8 ms column comes from an earlier sweep. Savings compare the selected 12 ms schedule with every-pass display in the same run. Updates count filtered outputs for the selected schedule. Both sweeps used an AMD RX 9070 XT with RADV and the native release profile.
+
+**Why 12 ms?** The 8 ms target took 65 updates in 720p glass stress versus 34 at 12 ms. Fixed groups of 16 finished in 340.3 ms versus 351.3 ms for adaptive, but only gave nine updates. We chose more feedback during refinement. At 360p the fixed schedule saved less than 2 ms in every scene. All 432 runs across both sweeps matched their respective final filtered baselines exactly.
+
+### Reproduce the schedule comparison
+
+Run on a Vulkan ray-query GPU with the project’s release toolchain.
+
+```sh
+cargo test --locked --release --bin light-studio fast_refinement_matches_every_pass -- --ignored --nocapture
+```
+
+Each output row lists width, scene, round, schedule, milliseconds and displayed updates. Schedule 0 is adaptive. The other numbers are fixed group sizes following the first single pass. Discard round 0 for timing and take the median of rounds 1–5. Order rotates every round. Each run checks 128 estimates at every pixel, finite values and equality of the filtered floating-point buffers against the first run for that scene and size.
+
+This headless test includes reconstruction, tone mapping and a GPU wait at each update. The real editor also blits, presents and handles input. Its update rate depends on the display and driver. Earlier throughput sweeps waited only at the end of a batch. Compare timings within the same experiment. The schedule test repeats one deterministic sequence to isolate the effect of scheduling.
+
+## Earlier decisions · 2026-12-24
+
+The following results used an RX 9070 XT at 640 × 360. The larger sweeps used temporary research builds. The in-tree matrix check covers the original 32 configurations and uses an internal reference. It does not reproduce the later Mitsuba scores.
+
+| Experiment | What happened | Decision |
+|---|---|---|
+| 32 combinations | Crossed Standard, Unified, Selective and five-way routing with traversal, sparse sampling and filtering. Full hardware traversal often cost more for nearly identical images. | Use split traversal on supported hardware. |
+| 38 entries at 32 ms | Selective + Guided led Studio on display error. Standard + Guided led area light and glass stress. Enhanced + Unified increased display error by 0.9–2.4% versus Unified. | Keep fusion experimental. |
+| 74 entries at 16 and 24 ms | Fast beat Accurate on display error at both budgets in all three scenes. BDPT did better at eight estimates per pixel. | Offer Fast and Accurate separately. |
+| Wider Guided filter | Doubling the noise standard deviation term from 2 to 4 reduced eight-sample display error for both presets in all scenes. | Use the wider tolerance. Watch fine detail at high counts. |
+| 8 versus 128 spp | Fast display RMSE fell 25% in Studio, 32% under area lighting and 9% in glass stress. | Keep 128 as the default. Investigate glass separately. |
+| 74 entries at 128 spp | Unfiltered Standard took 130 ms in glass stress versus 139 ms for Fast. Turning off the filter raised area-light display RMSE from 0.02080 to 0.02353. Fusion took 549 ms for a 0.7% display improvement over Fast on glass. | Avoid a blanket filter cutoff or adding fusion to Fast. |
+| Four Accurate variants | Moving the ray origin along the outgoing direction after smooth refraction reduced mean glass linear RMSE from 0.7883 to 0.6685 at similar cost. Display error fell only 0.08%. Adding separate subpixel jitter helped glass linear error further but raised area-light linear error by 11%. | Keep only the ray offset, retaining normal clearance at grazing angles. |
+
+### Scoring and glass caveats
+
+- Time-limited tests varied whole pass counts. At 128 spp, 44 configurations sampled every pixel uniformly. The other 30 redistributed or skipped samples. Equal camera counts can still mean different ray counts.
+- Use display RGB RMSE for the visible image, linear RGB RMSE for radiance and crops for local detail. Lower is better. RMSE is not a percentage. The previous display curve was `(x / (x + 0.54))^(1/2.2)` per channel.
+- The independent reference averaged two 4,096 spp Mitsuba renders per scene. Materials, horizon, glass absorption and path limits were approximate. The three scenes were Studio, area light with mirror and glass, and the same optics under sun, sky and spotlight.
+- In glass stress, ten pixels contributed 78% of Accurate’s squared linear error. The worst pixel (423, 318) sees the sun through glass and a mirror. A separate 32,768 spp crop changed its red reference from 471 to 545. The ray offset improved crop linear RMSE by 11.7% on average but won only two of four sequences.
+
+### What to measure next
+
+Check input latency and time to settle during actual window presentation at larger viewport sizes. For future changes record the build, hardware, scenes, sample count, seeds, timing boundaries, reference and reason for keeping or rejecting the change.

@@ -14,6 +14,8 @@ pub enum Mode {
     Transport,
     CameraCheck,
     Enhanced(bool),
+    Routing,
+    Matrix,
     Optix,
     Trace,
 }
@@ -59,6 +61,8 @@ impl Launch {
                     | "--transport-check"
                     | "--camera-check"
                     | "--enhanced-check"
+                    | "--routing-check"
+                    | "--matrix-check"
                     | "--trace-check"
             ) {
                 anyhow::ensure!(
@@ -73,6 +77,8 @@ impl Launch {
                 "--camera-check" => mode = Mode::CameraCheck,
                 "--transport-check" => mode = Mode::Transport,
                 "--reuse-check" => mode = Mode::Reuse,
+                "--matrix-check" => mode = Mode::Matrix,
+                "--routing-check" => mode = Mode::Routing,
                 "--enhanced-check" => mode = Mode::Enhanced(false),
                 "--optix-check" => is_optix_check = true,
                 "--trace-check" => {
@@ -112,6 +118,7 @@ impl Launch {
                 "--restir-pt" => settings.reuse = Reuse::Path,
                 "--restir-bdpt" => settings.reuse = Reuse::Bidirectional,
                 "--restir-pt-enhanced" => settings.reuse = Reuse::Enhanced,
+                "--unified" => settings.reuse = Reuse::Unified,
                 option => {
                     let Some(preset) = poses::PRESETS.iter().find(|(name, _)| {
                         option
@@ -151,6 +158,8 @@ impl Launch {
             mode = match mode {
                 Mode::Benchmark | Mode::Headless => Mode::Headless,
                 Mode::Enhanced(_)
+                | Mode::Routing
+                | Mode::Matrix
                 | Mode::Optix
                 | Mode::Trace
                 | Mode::Transport
@@ -301,6 +310,8 @@ mod tests {
                 shapes::STUDY.len(),
             ),
             (vec!["--capture", "pose.png", "--seated"], Mode::Editor, 0),
+            (vec!["--headless", "--matrix-check"], Mode::Matrix, 0),
+            (vec!["--headless", "--routing-check"], Mode::Routing, 0),
             (vec!["--headless", "--benchmark"], Mode::Headless, 0),
             (vec!["--transport-check", "--benchmark"], Mode::Headless, 0),
             (
@@ -326,6 +337,8 @@ mod tests {
             vec!["--profile-still", "31"],
             vec!["--headless"],
             vec!["--enhanced-check", "--benchmark"],
+            vec!["--routing-check", "--enhanced-check"],
+            vec!["--routing-check", "--matrix-check"],
             vec!["--profile-still", "32", "--benchmark"],
             vec!["--optix-check", "--reuse-check"],
             vec!["--benchmark", "--capture", "out.png"],
