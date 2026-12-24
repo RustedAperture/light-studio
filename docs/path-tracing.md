@@ -5,6 +5,33 @@
 - **128 spp** is the default. Lower counts are useful for drafts.
 - Compare both **time to settle** and **time between updates** before changing either preset.
 
+## Seven switches and all 128 combinations · 2026-12-24
+
+- **Best balance for Fast** was adaptive Russian roulette after the first diffuse bounce. It reduced mean 720p time by 5.3% and raised Guided display RMSE by at most 0.22% relative on the matched 360p scenes.
+- **Fastest confirmed** was roulette with temporal radiance caching. It saved another 3.5 ms at 720p but raised Studio display RMSE by 5.4% at 360p.
+- **Adopt ID 32 only** for stationary Fast previews with Guided. The first four samples, Accurate and export keep their existing budgets. The sweep used `a91728f` as its baseline. Independent seeds and dim interiors remain untested.
+
+| ID | Switch | 360p recheck ms | 720p ms | Faster pairs out of 64¹ |
+|---:|---|---:|---:|---:|
+| 0 | Current Fast | 70.16 | 195.16 | — |
+| 1 | Near-first traversal with explicit stack | 108.32 | — | 0 |
+| 2 | Four-way tree | 72.08 | 198.54 | 46 |
+| 4 | Outward-rounded 16-bit bounds | 74.78 | — | 5 |
+| 8 | First secondary rays sorted by octant in 8 × 8 tiles | 106.08 | — | 0 |
+| 16 | Rebuild secondary tree from posed vertices | 69.96 | 194.03 | 33 |
+| 32 | Adaptive Russian roulette | 66.02 | 184.88 | 63 |
+| 64 | Reuse indirect radiance on alternate passes | 69.89 | 192.17 | 57 |
+| 48 | Rebuild + roulette | 66.07 | 184.29 | — |
+| 96 | Roulette + cache | 65.65 | 181.36 | — |
+| 127 | All seven | 129.12 | — | — |
+
+¹ For each switch, compare all pairs holding the other six fixed in the initial sweep. Wins include small timing differences. Four-way nodes helped many slower stack configurations but lost against Fast alone. IDs add together. The initial leader was 48 at 65.76 ms. Studio warm-up affected the first control, so use the recheck for decisions.
+
+- Temporary release harness, RX 9070 XT on RADV, 128 spp, fixed seeds, depth two, photon grids off. All 128 masks ran at 640 × 360 on Studio, area and glass. Rechecked 13 in a different order, then nine at 1280 × 720 and on seated glass at 640 × 360. Mean of scene medians using the last three of five trials in the sweep and six in follow-ups.
+- Timing includes submission, guides, one final Guided reconstruction and tone map, and a GPU wait. Excludes initial tree preparation, shader compilation, readback and presentation. On seated glass, 48 took 91.67 ms versus 105.48 for 32. CPU rebuild alone added 13.68 ms before upload. A rebuild barely broke even for a single settled image.
+- Compare 360p Guided output against the same two-render Mitsuba references below. Fast, 32 and 96 scored mean display RMSE of 0.016540, 0.016551 and 0.016756. The other resolutions and poses have no independent reference. These are implementation results. Sorting changes group size, the new tree uses separate storage, and near-first uses a stack.
+- Roulette starts at sample index four. Survive with probability clamped to [0.25, 1] from 1.5 times the maximum weight channel, then divide surviving weight by that probability. Cache hits require matching ID, depth within 1% and normal dot product above 0.98. Caching can correlate noise.
+
 ## Mesh traversal and ray coherence · 2026-12-24
 
 **Candidate for the shared mesh builder.** Replace longest-axis median splits with 12 centroid bins per axis. Minimize the sum of child box surface area times triangle count. Require at least 1/16 of the triangles on each side and fall back to the median for degenerate clusters. Keep four triangles per leaf and the current 8 × 4 pixel grouping.
@@ -28,7 +55,7 @@
 
 ## Fast ray budget · 2026-12-24
 
-**Keep the first two diffuse surfaces at full rate.** For the stationary native Fast viewport with Guided, trace every camera sample. Starting at sample index 4, pick one continuation per four passes after the second diffuse surface. Hash the block number to vary the chosen pass. Multiply only the surviving tail by four. The first four samples keep their original energy. At 128 spp, 35 passes can take this deeper path. Glass and mirror events do not consume diffuse depth.
+**Earlier baseline before ID 32.** For the stationary native Fast viewport with Guided, trace every camera sample. Starting at sample index 4, pick one continuation per four passes after the second diffuse surface. Hash the block number to vary the chosen pass. Multiply only the surviving tail by four. The first four samples keep their original energy. At 128 spp, 35 passes can take this deeper path. Glass and mirror events do not consume diffuse depth.
 
 Keep neighbouring pixels together and skip terminal sky visibility when the sky is black. Switching between Fast and full tracing restarts history so PNG export cannot inherit preview samples. Accurate, motion, direct light and other denoisers use their previous budgets.
 

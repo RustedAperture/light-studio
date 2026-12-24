@@ -1202,12 +1202,19 @@ fn radiance(start:vec3f,dir:vec3f,backdrop:vec3f)->vec3f{
             light+=weight*mis(previous_pdf,sky_pdf(ray))*environment(ray)*visibility(origin,ray,1000.,false);
             break;
         }
-        // Keep the first four previews intact. Share a shuffled continuation
-        // across the dispatch so lanes stay together and compensate only its tail.
-        if cfg.fast_refinement>0. && diffuse==1. && cfg.sample_id>=4.{
+        if cfg.fast_refinement>0. && cfg.sample_id>=4.{
             let sample_id=u32(cfg.sample_id);
-            if sample_id%4u!=path_hash(sample_id/4u)%4u{break;}
-            weight*=4.;
+            if diffuse==0.{
+                // Use a separate draw so roulette leaves the path's random sequence intact.
+                let survival=clamp(max(weight.x,max(weight.y,weight.z))*1.5,.25,1.);
+                let key=path_hash(sky_pixel^path_hash(sample_id+92821u));
+                if f32(key>>8u)/16777216.>=survival{break;}
+                weight/=survival;
+            }else if diffuse==1.{
+                // Share one continuation per four passes to keep GPU lanes together.
+                if sample_id%4u!=path_hash(sample_id/4u)%4u{break;}
+                weight*=4.;
+            }
         }
         diffuse+=1.;
     }
