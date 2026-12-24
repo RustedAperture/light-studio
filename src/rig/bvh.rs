@@ -16,6 +16,88 @@ fn bounds(points: impl Iterator<Item = Vec3>) -> (Vec3, Vec3) {
     })
 }
 
+#[derive(Clone, Copy)]
+struct Bin {
+    lo: Vec3,
+    hi: Vec3,
+    count: usize,
+}
+
+impl Bin {
+    const EMPTY: Self = Self {
+        lo: Vec3::INFINITY,
+        hi: Vec3::NEG_INFINITY,
+        count: 0,
+    };
+
+    fn include(&mut self, other: Self) {
+        self.lo = self.lo.min(other.lo);
+        self.hi = self.hi.max(other.hi);
+        self.count += other.count;
+    }
+
+    fn cost(self) -> f32 {
+        let d = self.hi - self.lo;
+        (d.x * d.y + d.x * d.z + d.y * d.z) * self.count as f32
+    }
+}
+
+// Binned surface-area heuristic. The common factors in triangle centroids
+// and box areas cancel when ranking cuts.
+fn split(tris: &mut [Triangle], extent: Vec3) -> usize {
+    const N: usize = 12;
+    let center = |t: &Triangle| t[0].pos + t[1].pos + t[2].pos;
+    let (lo, hi) = bounds(tris.iter().map(center));
+    let scale = N as f32 / (hi - lo).max(Vec3::splat(N as f32 * f32::MIN_POSITIVE));
+    let bin = |c: Vec3, axis: usize| (((c[axis] - lo[axis]) * scale[axis]) as usize).min(N - 1);
+    let mut bins = [[Bin::EMPTY; N]; 3];
+    for t in tris.iter() {
+        let c = center(t);
+        let (lo, hi) = bounds(t.iter().map(|v| v.pos));
+        for (axis, row) in bins.iter_mut().enumerate() {
+            row[bin(c, axis)].include(Bin { lo, hi, count: 1 });
+        }
+    }
+    // Keep pathological inputs from producing deep chains during build and pose refits.
+    let minimum = tris.len().div_ceil(16);
+    let mut best = f32::INFINITY;
+    let mut cut = None;
+    for (axis, row) in bins.iter().enumerate() {
+        let mut right = [Bin::EMPTY; N];
+        right[N - 1] = row[N - 1];
+        for i in (1..N - 1).rev() {
+            right[i] = right[i + 1];
+            right[i].include(row[i]);
+        }
+        let mut left = Bin::EMPTY;
+        for i in 1..N {
+            left.include(row[i - 1]);
+            if left.count < minimum || right[i].count < minimum {
+                continue;
+            }
+            let cost = left.cost() + right[i].cost();
+            if cost < best {
+                best = cost;
+                cut = Some((axis, i));
+            }
+        }
+    }
+    if let Some((axis, boundary)) = cut {
+        let mut mid = 0;
+        for i in 0..tris.len() {
+            if bin(center(&tris[i]), axis) < boundary {
+                tris.swap(i, mid);
+                mid += 1;
+            }
+        }
+        return mid;
+    }
+    let axis = extent.max_position();
+    let mid = tris.len() / 2;
+    tris.select_nth_unstable_by(mid, |a, b| center(a)[axis].total_cmp(&center(b)[axis]));
+    mid
+}
+
 // Escape indices point past each subtree in the combined GPU buffer.
 pub fn build(tris: &mut [Triangle], offset: usize, out: &mut Vec<Record>) {
     let (lo, hi) = bounds(tris.iter().flatten().map(|v| v.pos));
@@ -29,10 +111,7 @@ pub fn build(tris: &mut [Triangle], offset: usize, out: &mut Vec<Record>) {
             out.push(v.normal.extend(0.).to_array());
         }
     } else {
-        let axis = (hi - lo).max_position();
-        let mid = tris.len() / 2;
-        let center = |t: &Triangle| t[0].pos[axis] + t[1].pos[axis] + t[2].pos[axis];
-        tris.select_nth_unstable_by(mid, |a, b| center(a).total_cmp(&center(b)));
+        let mid = split(tris, hi - lo);
         let (left, right) = tris.split_at_mut(mid);
         build(left, offset, out);
         build(right, offset, out);
@@ -239,4 +318,26 @@ f 4 5 6
 ";
     let records = load(&mut &src[..], 0).unwrap();
     assert_eq!(records[1], [0.53, 2.12, 0., 1.]);
+}
+
+#[test]
+fn separated_clusters_keep_hits_on_both_sides_of_the_split() {
+    let mut tris = Vec::new();
+    for (index, x) in [20., 0., 1., 2., 3., 4., 5., 21.].into_iter().enumerate() {
+        tris.push([Vec3::ZERO, Vec3::X, Vec3::Y].map(|p| Vertex {
+            pos: p + Vec3::X * x,
+            normal: Vec3::Z,
+            index,
+        }));
+    }
+    let mut records = Vec::new();
+    build(&mut tris, 100, &mut records);
+    let right = records[2][3] as usize - 100;
+    assert_eq!(records[right + 1][3], 2.);
+    for (x, distance) in [(0.25, Some(2.)), (12., None), (21.25, Some(2.))] {
+        assert_eq!(
+            hit_mesh(&records, 100, Vec3::new(x, 0.25, 2.), Vec3::NEG_Z),
+            distance
+        );
+    }
 }

@@ -5,6 +5,27 @@
 - **128 spp** is the default. Lower counts are useful for drafts.
 - Compare both **time to settle** and **time between updates** before changing either preset.
 
+## Mesh traversal and ray coherence · 2026-12-24
+
+**Candidate for the shared mesh builder.** Replace longest-axis median splits with 12 centroid bins per axis. Minimize the sum of child box surface area times triangle count. Require at least 1/16 of the triangles on each side and fall back to the median for degenerate clusters. Keep four triangles per leaf and the current 8 × 4 pixel grouping.
+
+| Scene | Main | 12 bins | Saved | 12 bins + 32 × 1 | Full search |
+|---|---:|---:|---:|---:|---:|
+| Studio 360p | 87.5 | 77.5 | 11.5% | 77.0 | 74.3 |
+| Area light 360p | 69.2 | 56.6 | 18.1% | 55.9 | 55.4 |
+| Glass 360p | 104.8 | 86.7 | 17.2% | 84.6 | 84.3 |
+| Studio 720p | 219.1 | 182.9 | 16.5% | 188.5 | 179.3 |
+| Area light 720p | 184.6 | 157.9 | 14.5% | 165.4 | 155.3 |
+| Glass 720p | 284.0 | 241.3 | 15.0% | 253.0 | 236.8 |
+| Seated 360p | 170.8 | 115.8 | 32.2% | 104.4 | 112.8 |
+| Two figures 360p | 182.8 | 136.8 | 25.1% | 145.3 | 134.4 |
+
+- Milliseconds for 128 Fast passes, RX 9070 XT, Vulkan release, main at `5781a64`. Same sampling and trace timing boundaries as the ray budget test below. Temporary harness, median of the last four of seven runs per cell. The full centroid search at 360p for the three original scenes came from the first screen. Timings exclude mesh construction. Seated and two-figure cases use the glass scene with a posed BodyChan and optionally a second BodyKun.
+- Across 3,916,800 pixels in eight raw RGB comparisons, six pixels differed. Peak absolute channel change after the display curve was 0.00219 or less. Triangle order can affect ties. This measures agreement with main. No new Mitsuba reference was generated.
+- Median BodyChan load including tree construction across nine runs was 9.83 ms on main, 18.87 ms with bins and 61.95 ms for full search. Bins increased mesh records from 213,516 to 220,012 (+3%). Seated pose update took 0.69 → 0.75 ms. Large imported models may cost more to open.
+- The 32 × 1 layout helped some small images but regressed every 720p scene with bins. The 4 × 8, 16 × 2 and 2 × 16 alternatives, sample sorting, sign-based slab tests and smaller leaves offered no compelling general win. Keep the simpler current layout.
+- Only Fast was timed. The builder is shared by other modes. Check large imported scenes, overlapping triangles and other GPUs before drawing broader conclusions.
+
 ## Fast ray budget · 2026-12-24
 
 **Keep the first two diffuse surfaces at full rate.** For the stationary native Fast viewport with Guided, trace every camera sample. Starting at sample index 4, pick one continuation per four passes after the second diffuse surface. Hash the block number to vary the chosen pass. Multiply only the surviving tail by four. The first four samples keep their original energy. At 128 spp, 35 passes can take this deeper path. Glass and mirror events do not consume diffuse depth.
