@@ -465,12 +465,24 @@ impl Studio {
         limits: [f32; 2],
         cx: &mut Context<Self>,
     ) -> Div {
+        self.axis_fields(field, v, [limits; 3], cx)
+    }
+    pub fn axis_fields(
+        &self,
+        field: fn(usize) -> Field,
+        v: glam::Vec3,
+        limits: [[f32; 2]; 3],
+        cx: &mut Context<Self>,
+    ) -> Div {
         self.fields(
-            &[
-                ("X", field(0), v.x, limits),
-                ("Y", field(1), v.y, limits),
-                ("Z", field(2), v.z, limits),
-            ],
+            &handles::XYZ.map(|i| {
+                (
+                    handles::AXES[i].0,
+                    field(i),
+                    handles::axis_value(i, v[i]),
+                    handles::axis_limits(i, limits[i]),
+                )
+            }),
             cx,
         )
     }

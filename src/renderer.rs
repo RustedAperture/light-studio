@@ -923,6 +923,7 @@ impl Renderer {
                 !old.is_visible
                     || old.model != figure.model
                     || old.pose().angles != pose.angles
+                    || old.pose().bones != pose.bones
                     || old.pose().translation != pose.translation
             }) || self
                 .last

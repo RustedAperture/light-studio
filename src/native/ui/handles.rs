@@ -2,10 +2,24 @@ use super::*;
 use camera::Ring;
 use emath::{Pos2, Rect};
 
-pub const AXES: [(&str, u32); 3] = [("X", 0xff6e67), ("Y", 0x6be196), ("Z", 0x5fafff)];
+// Keep field IDs and hit tests in renderer order. The editor basis is (X, -Z, Y).
+pub const XYZ: [usize; 3] = [0, 2, 1];
+pub const AXES: [(&str, u32); 3] = [("X", 0xff6e67), ("Z", 0x5fafff), ("Y", 0x6be196)];
+pub const SIGN: [f32; 3] = [1., 1., -1.];
+
+pub fn axis_value(axis: usize, value: f32) -> f32 {
+    if value == 0. { 0. } else { SIGN[axis] * value }
+}
+pub fn axis_limits(axis: usize, [lo, hi]: [f32; 2]) -> [f32; 2] {
+    if SIGN[axis] < 0. {
+        [-hi, -lo]
+    } else {
+        [lo, hi]
+    }
+}
 
 pub struct Handles {
-    pub(super) joints: Vec<(usize, Pos2)>,
+    pub(super) joints: Vec<(usize, Pos2, String)>,
     pub(super) rings: Vec<(Ring, Vec<Pos2>)>,
 }
 
@@ -244,9 +258,21 @@ impl App {
     }
 }
 impl App {
-    pub fn rotate_selected(&mut self, initial: glam::Vec3, normal: glam::Vec3, delta: f32) -> f32 {
-        let degrees = if self.tab == Tab::Builder {
-            self.s.room.snap_angle(delta)
+    pub fn rotate_selected(
+        &mut self,
+        initial: glam::Vec3,
+        normal: glam::Vec3,
+        delta: f32,
+        is_ctrl: bool,
+    ) -> f32 {
+        let builder = self.tab == Tab::Builder;
+        let degrees = if (builder && self.s.room.is_snapping) != is_ctrl {
+            let step = if builder { self.s.room.angle } else { 5. };
+            if step > 0. {
+                (delta / step).round() * step
+            } else {
+                delta
+            }
         } else {
             delta
         };
@@ -288,13 +314,19 @@ impl Studio {
         }
         let r = a.r.rig_for(&f.model)?;
         r.restore(f.pose());
+        let names = r.joint_names(self.desk.is_hand_posing);
+        if !names.iter().any(|(i, _)| *i == self.desk.joint) {
+            self.desk.joint = names.first()?.0;
+        }
         r.selected = self.desk.joint;
         let camera = a.s.camera;
-        let world = |i| f.position + f.scale * r.position(i);
-        let joints = (0..rig::NAMES.len())
-            .filter_map(|i| {
+        let positions = r.joint_positions();
+        let world = |i: usize| f.position + f.scale * positions[i];
+        let joints = names
+            .into_iter()
+            .filter_map(|(i, name)| {
                 let (p, _) = camera.project(view, world(i))?;
-                view.contains(p).then_some((i, p))
+                view.contains(p).then_some((i, p, name))
             })
             .collect();
         let pivot = world(r.selected);
@@ -323,7 +355,7 @@ impl Handles {
     pub fn joint_at(&self, p: Pos2) -> Option<usize> {
         self.joints
             .iter()
-            .map(|(i, q)| (*i, p.distance(*q)))
+            .map(|(i, q, _)| (*i, p.distance(*q)))
             .filter(|(_, d)| *d < 8.)
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(i, _)| i)
@@ -339,7 +371,10 @@ impl Handles {
     }
     pub fn draw(self, selected: usize, drag: Option<&Drag>) -> Div {
         let opacity = match drag {
-            Some(Drag::Rotate { axis, .. } | Drag::Joint(_, axis, ..)) => {
+            Some(Drag::Rotate(r)) => {
+                std::array::from_fn(|i| if r.axis() == Some(i) { 255 } else { 65 })
+            }
+            Some(Drag::Joint(_, axis, ..)) => {
                 let mut values = [65; 3];
                 values[*axis] = 255;
                 values
@@ -369,7 +404,7 @@ impl Handles {
             .absolute()
             .size_full(),
         );
-        for (i, p) in self.joints {
+        for (i, p, name) in self.joints {
             layer = layer.child(
                 div()
                     .id(("joint-handle", i))
@@ -384,7 +419,7 @@ impl Handles {
                     .cursor_pointer()
                     .hover(|d| d.bg(rgb(accent())))
                     .tooltip(move |w, cx| {
-                        gpui::component::tooltip::Tooltip::new(rig::NAMES[i]).build(w, cx)
+                        gpui::component::tooltip::Tooltip::new(name.clone()).build(w, cx)
                     }),
             );
         }
@@ -401,10 +436,15 @@ fn builder_ring_snaps_world_rotation_and_undo_restores_orientation() {
     a.choose(Some(Item::Shape(0)), false);
     let old = a.editor().shapes()[0].rotation;
     a.s.room.angle = 15.;
-    for (is_snapping, expected) in [(true, 15.), (false, 21.)] {
+    for (is_snapping, is_ctrl, expected) in [
+        (true, false, 15.),
+        (false, false, 21.),
+        (true, true, 21.),
+        (false, true, 15.),
+    ] {
         a.s.room.is_snapping = is_snapping;
         a.begin_edit();
-        let degrees = a.rotate_selected(glam::Vec3::ZERO, glam::Vec3::Y, 21.);
+        let degrees = a.rotate_selected(glam::Vec3::ZERO, glam::Vec3::Y, 21., is_ctrl);
         assert_eq!(degrees, expected);
         a.finish_edit();
         let rotation = a.editor().shapes()[0].rotation;

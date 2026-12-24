@@ -198,6 +198,7 @@ impl Scene {
         previous.display = other.display;
         previous.is_greyscale = other.is_greyscale;
         previous.camera.orbit_point = other.camera.orbit_point;
+        previous.camera.is_orbit_selection = other.camera.is_orbit_selection;
         if let (Some(a), Some(b)) = (&mut previous.camera.lens, other.camera.lens)
             && (other.camera.is_ortho || (!a.is_enabled && !b.is_enabled))
         {

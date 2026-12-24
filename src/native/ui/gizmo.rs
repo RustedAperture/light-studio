@@ -3,17 +3,21 @@ use camera::Ring;
 use emath::{Pos2, Rect, Vec2, pos2, vec2};
 use glam::Vec3;
 use handles::{AXES, Handles};
+use movement::{Constraint, Movement, Plane};
+use rotation::{Kind as RotationKind, RADIUS, Rotation};
 
 #[derive(Default, Clone, Copy, PartialEq)]
 pub enum Mode {
-    #[default]
     All,
+    #[default]
     Move,
     Rotate,
     Scale,
 }
 #[derive(Default)]
 pub struct Toolbar {
+    pub hovered: Option<Constraint>,
+    pub is_trackball_hovered: bool,
     pub mode: Mode,
     pub position: Option<Pos2>,
 }
@@ -37,11 +41,29 @@ impl Sizing {
         a.adjust(self.size.field, value.clamp(lo, hi));
     }
 }
+fn move_dirs(camera: camera::Camera) -> [Vec2; 3] {
+    let x = camera.axis(0);
+    let up = camera.axis(1);
+    let depth = vec2(-camera.right().z, camera.up().z);
+    let mut y = depth.normalized();
+    // A head-on or overlapping depth arrow needs a separate hit target.
+    if depth.length() < 0.15 || y.dot(x) > 0.85 || y.dot(up) > 0.85 {
+        y = vec2(-x.x.signum(), -1.).normalized();
+        if y.dot(up) > 0.85 || y.dot(x) > 0.85 {
+            y.y = -y.y;
+        }
+    }
+    [x, up, y]
+}
+
 pub struct Gizmo {
+    pivot: Vec3,
+    planes: [Option<Plane>; 3],
     center: Pos2,
     scale: f32,
     dirs: [Vec2; 3],
     scale_dirs: [Vec2; 3],
+    is_rotate: bool,
     rings: Handles,
     initial: Vec3,
     sizes: [Option<Size>; 3],
@@ -171,7 +193,35 @@ impl App {
                 None
             }
         });
-        let dirs = std::array::from_fn(|i| camera.axis(i));
+        let fallback = move_dirs(camera);
+        let (_, ray) = camera.ray(view, center);
+        let project_axis = |axis: Vec3| {
+            let v = if camera.is_ortho {
+                axis
+            } else {
+                axis - ray * (axis.dot(camera.forward()) / ray.dot(camera.forward()))
+            };
+            vec2(v.dot(camera.right()), -v.dot(camera.up()))
+        };
+        let projected = std::array::from_fn(|i| project_axis(Vec3::AXES[i] * handles::SIGN[i]));
+        let planes = std::array::from_fn(|i| {
+            if mode == Mode::Move {
+                Plane::new(center, projected, i)
+            } else {
+                None
+            }
+        });
+        let dirs = if mode == Mode::Move {
+            projected.map(|v| {
+                if v.length() < 0.26 {
+                    Vec2::ZERO
+                } else {
+                    v.normalized() * v.length().min(1.)
+                }
+            })
+        } else {
+            fallback
+        };
         let local = if self.tab == Tab::Lights {
             if let Inspect::Lamp(i) = self.lights.selected
                 && matches!(self.s.lighting.lamps[i].emitter, Emitter::Area { .. })
@@ -186,30 +236,25 @@ impl App {
             None
         };
         let scale_dirs = if let Some((x, y)) = local {
-            let (_, ray) = camera.ray(view, center);
-            [x, y, x.cross(y)].map(|axis| {
-                let projected = if camera.is_ortho {
-                    axis
-                } else {
-                    axis - ray * (axis.dot(camera.forward()) / ray.dot(camera.forward()))
-                };
-                vec2(projected.dot(camera.right()), -projected.dot(camera.up())).normalized()
-            })
+            [x, y, -x.cross(y)].map(|axis| project_axis(axis).normalized())
         } else {
-            dirs
+            fallback
         };
         let scale_dirs = std::array::from_fn(|i| {
             if scale_dirs[i].length_sq() > 0. {
                 scale_dirs[i]
             } else {
-                dirs[i]
+                fallback[i]
             }
         });
         Some(Gizmo {
+            pivot,
+            planes,
             center,
             scale,
             dirs,
             scale_dirs,
+            is_rotate: mode == Mode::Rotate,
             rings: Handles {
                 rings,
                 joints: vec![],
@@ -284,7 +329,45 @@ impl Gizmo {
     fn square(&self, i: usize) -> Pos2 {
         self.center + self.scale_dirs[i] * if self.is_moving { SQUARE } else { TIP }
     }
-    pub fn press(&self, p: Pos2) -> Option<Drag> {
+    pub fn movement_at(&self, p: Pos2) -> Option<Constraint> {
+        if !self.is_moving {
+            return None;
+        }
+        if p.distance(self.center) <= 15. {
+            return Some(Constraint::View);
+        }
+        for (i, plane) in self.planes.iter().enumerate() {
+            if plane.is_some_and(|face| face.contains(p)) {
+                return Some(Constraint::Plane(i));
+            }
+        }
+        self.dirs
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.length_sq() > 0.)
+            .map(|(i, d)| {
+                (
+                    i,
+                    selection::segment(
+                        p,
+                        self.center + d.normalized() * 18.,
+                        self.center + *d * TIP,
+                    ),
+                )
+            })
+            .filter(|(_, distance)| *distance < 7.)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| Constraint::Axis(i))
+    }
+    pub fn trackball_at(&self, p: Pos2) -> bool {
+        self.is_rotate && p.distance(self.center) < RADIUS - 6. && self.rings.ring_at(p).is_none()
+    }
+    pub fn press(&self, p: Pos2, is_shift: bool) -> Option<Drag> {
+        if self.is_moving && (is_shift || p.distance(self.center) <= 15.) {
+            return self
+                .movement_at(p)
+                .map(|c| Drag::Move(Movement::new(c, self.pivot, p, is_shift)));
+        }
         for (i, &size) in self.sizes.iter().enumerate() {
             if let Some(size) = size
                 && self.square(i).distance(p) < 9.
@@ -298,35 +381,110 @@ impl Gizmo {
                 }));
             }
         }
-        if let Some((axis, ring)) = self.rings.ring_at(p) {
-            return Some(Drag::Rotate {
-                axis,
-                ring,
-                start: p,
-                initial: self.initial,
-                degrees: 0.,
-            });
-        }
-        if self.is_moving {
-            for (i, d) in self.dirs.iter().enumerate() {
-                if selection::segment(p, self.center + *d * 20., self.center + *d * TIP) < 6. {
-                    return Some(Drag::Move(p, self.scale, i, Vec3::ZERO));
-                }
-            }
-        }
-        None
+        let distance = p.distance(self.center);
+        let kind = if let Some((axis, ring)) = self.rings.ring_at(p) {
+            RotationKind::Axis(axis, ring)
+        } else if self.is_rotate && (distance - RADIUS).abs() <= 6. {
+            RotationKind::View
+        } else if self.is_rotate && distance < RADIUS {
+            RotationKind::Trackball
+        } else {
+            return self
+                .movement_at(p)
+                .map(|c| Drag::Move(Movement::new(c, self.pivot, p, is_shift)));
+        };
+        Some(Drag::Rotate(Rotation::new(
+            kind,
+            self.initial,
+            self.center,
+            p,
+        )))
     }
-    pub fn draw(self, drag: Option<&Drag>) -> Div {
+    pub fn draw(self, drag: Option<&Drag>, pointer: Pos2) -> Div {
+        let movement = match drag {
+            Some(Drag::Move(m)) => Some(m.constraint),
+            None => self.movement_at(pointer),
+            _ => None,
+        };
         let active = match drag {
-            Some(Drag::Move(_, _, i, _)) => Some(*i),
+            Some(Drag::Move(m)) => match m.constraint {
+                Constraint::Axis(i) => Some(i),
+                _ => None,
+            },
             Some(Drag::Scale(s)) => Some(s.axis),
             _ => None,
         };
-        let rotating = matches!(drag, Some(Drag::Rotate { .. }));
+        let rotating = matches!(drag, Some(Drag::Rotate(_)));
         let squares = std::array::from_fn::<_, 3, _>(|i| self.square(i));
-        let mut layer = self.rings.draw(0, drag);
-        if let Some(Drag::Rotate { axis, degrees, .. }) = drag {
-            let (name, color) = AXES[*axis];
+        let mut layer = div().absolute().size_full();
+        if self.is_rotate {
+            let is_trackball = match drag {
+                Some(Drag::Rotate(r)) => matches!(r.kind, RotationKind::Trackball),
+                None => self.trackball_at(pointer),
+                _ => false,
+            };
+            layer = layer.child(
+                div()
+                    .absolute()
+                    .left(px(self.center.x - RADIUS))
+                    .top(px(self.center.y - RADIUS))
+                    .size(px(2. * RADIUS))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(rgba(0xffffffdd))
+                    .bg(rgba(if is_trackball { 0xffffff28 } else { 0 })),
+            );
+        }
+        layer = layer.child(self.rings.draw(0, drag));
+        if let Some(Drag::Move(m)) = drag {
+            for (i, (_, color)) in AXES.into_iter().enumerate() {
+                let show = match m.constraint {
+                    Constraint::Axis(axis) => i == axis,
+                    Constraint::Plane(axis) => i != axis,
+                    Constraint::View => false,
+                };
+                if show && self.dirs[i] != Vec2::ZERO {
+                    let extent = self.dirs[i].normalized() * 4000.;
+                    layer = layer.child(room_tools::line(
+                        self.center - extent,
+                        self.center + extent,
+                        (color << 8) | 145,
+                        false,
+                    ));
+                }
+            }
+        }
+        if self.is_moving {
+            for (i, plane) in self.planes.iter().enumerate() {
+                if let Some(face) = plane {
+                    layer =
+                        layer.child(face.draw(AXES[i].1, movement == Some(Constraint::Plane(i))));
+                }
+            }
+            layer = layer.child(
+                div()
+                    .absolute()
+                    .left(px(self.center.x - 14.))
+                    .top(px(self.center.y - 14.))
+                    .size(px(28.))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(rgb(0xffffff))
+                    .bg(rgba(if movement == Some(Constraint::View) {
+                        0xffffff66
+                    } else {
+                        0x11111124
+                    })),
+            );
+        }
+        if let Some(Drag::Rotate(r)) = drag {
+            let (name, color, degrees) = match r.kind {
+                RotationKind::Axis(i, _) => {
+                    (AXES[i].0, AXES[i].1, handles::axis_value(i, r.degrees))
+                }
+                RotationKind::View => ("View", 0xffffff, r.degrees),
+                RotationKind::Trackball => ("Trackball", 0xffffff, r.degrees),
+            };
             layer = layer.child(
                 row()
                     .absolute()
@@ -345,7 +503,11 @@ impl Gizmo {
             } else {
                 self.scale_dirs[i]
             };
-            let start = self.center + d * 20.;
+            if d == Vec2::ZERO {
+                continue;
+            }
+            let direction = d.normalized();
+            let start = self.center + direction * 17.;
             let end = self.center + d * TIP;
             let square = squares[i];
             let scale_start = self.center + self.scale_dirs[i] * 20.;
@@ -370,16 +532,20 @@ impl Gizmo {
                                 path.move_to(point(scale_start));
                                 path.line_to(point(square));
                             }
-                            let tint = rgba((color << 8) | opacity);
+                            let tint = if movement == Some(Constraint::Axis(i)) {
+                                rgb(0xffffff)
+                            } else {
+                                rgba((color << 8) | opacity)
+                            };
                             if let Ok(path) = path.build() {
                                 w.paint_path(path, tint)
                             }
                             if is_move {
-                                let side = vec2(-d.y, d.x) * 5.;
+                                let side = vec2(-direction.y, direction.x) * 5.5;
                                 let mut tip = gpui::PathBuilder::fill();
                                 tip.move_to(point(end));
-                                tip.line_to(point(end - d * 15. + side));
-                                tip.line_to(point(end - d * 15. - side));
+                                tip.line_to(point(end - direction * 15. + side));
+                                tip.line_to(point(end - direction * 15. - side));
                                 tip.close();
                                 if let Ok(path) = tip.build() {
                                     w.paint_path(path, tint)
@@ -484,6 +650,67 @@ impl Studio {
 mod tests {
     use super::*;
     #[test]
+    fn rotate_disc_and_outer_ring_leave_axis_handles_pickable() {
+        let app = App::new().unwrap();
+        let view = Rect::from_min_size(Pos2::ZERO, vec2(1200., 800.));
+        let g = app.gizmo(view, Mode::Rotate).unwrap();
+        for (offset, mode) in [
+            (vec2(RADIUS, 0.), "view"),
+            (vec2(22., 22.), "trackball"),
+            (vec2(0., 42.), "axis"),
+        ] {
+            let Some(Drag::Rotate(r)) = g.press(g.center + offset, false) else {
+                panic!("missed {mode}")
+            };
+            assert_eq!(
+                match r.kind {
+                    RotationKind::View => "view",
+                    RotationKind::Trackball => "trackball",
+                    RotationKind::Axis(..) => "axis",
+                },
+                mode
+            );
+        }
+    }
+    #[test]
+    fn z_up_arrows_match_position_fields_and_plane_handles() {
+        let mut app = App::new().unwrap();
+        let expected = [Vec3::X, Vec3::NEG_Z, Vec3::Y];
+        let mut origin = app.s.figures[0].position;
+        for (i, (label, unit)) in handles::XYZ
+            .into_iter()
+            .zip(["X", "Y", "Z"].into_iter().zip(expected))
+        {
+            assert_eq!(AXES[i].0, label);
+            app.adjust(Field::Position(i), 1.);
+            assert!((app.s.figures[0].position - origin).abs_diff_eq(unit, 1e-5));
+            origin = app.s.figures[0].position;
+            let view = Rect::from_min_size(Pos2::ZERO, vec2(1200., 800.));
+            let pivot = app.handle_pivot().unwrap();
+            app.s.camera.yaw = 0.65;
+            app.s.camera.pitch = -0.45;
+            app.s.camera.position = pivot - app.s.camera.forward() * 5.;
+            let gizmo = app.gizmo(view, Mode::Move).unwrap();
+            let end = app.s.camera.project(view, pivot + unit * 0.2).unwrap().0;
+            assert!(
+                (end - gizmo.center)
+                    .normalized()
+                    .dot(gizmo.dirs[i].normalized())
+                    > 0.999
+            );
+            let arrow = gizmo.center + gizmo.dirs[i] * TIP;
+            assert!(
+                matches!(gizmo.press(arrow,false),Some(Drag::Move(m)) if m.constraint==Constraint::Axis(i))
+            );
+            assert!(
+                matches!(gizmo.press(arrow,true),Some(Drag::Move(m)) if m.constraint==Constraint::Plane(i))
+            );
+            let plane = gizmo.planes[i].unwrap();
+            assert_eq!(gizmo.movement_at(plane.center), Some(Constraint::Plane(i)));
+        }
+    }
+
+    #[test]
     fn shared_transform_handles_and_resets() {
         let mut a = App::new().unwrap();
         a.s.is_study = true;
@@ -503,13 +730,13 @@ mod tests {
         for tab in [Tab::Scene, Tab::Builder] {
             a.tab = tab;
             let g = a.gizmo(view, Mode::All).unwrap();
-            assert!(g.press(g.center).is_none());
+            assert!(matches!(g.press(g.center, false), Some(Drag::Move(_))));
             for i in 0..3 {
                 assert!(
-                    matches!(g.press(g.center+g.dirs[i]*TIP),Some(Drag::Move(_,_,axis,_)) if axis==i)
+                    matches!(g.press(g.center+g.dirs[i]*TIP,false),Some(Drag::Move(m)) if m.constraint==Constraint::Axis(i))
                 );
                 let p = g.square(i);
-                let Some(Drag::Scale(size)) = g.press(p) else {
+                let Some(Drag::Scale(size)) = g.press(p, false) else {
                     panic!("missed scale handle")
                 };
                 let initial = a.editor().shapes()[0].size;
@@ -523,7 +750,7 @@ mod tests {
         shape.kind = Kind::Plane;
         shape.rotation = Vec3::X * 90.;
         let plane = a.gizmo(view, Mode::Scale).unwrap();
-        assert!(plane.scale_dirs[1].dot(plane.dirs[2]) > 0.999);
+        assert!(plane.scale_dirs[1].dot(-plane.dirs[2]) > 0.999);
         assert!(plane.sizes[2].is_none());
         let shape = &mut a.editor_mut().objects.items[0];
         shape.kind = Kind::Block;
@@ -576,7 +803,7 @@ fn light_handles_respect_aim_and_emitter_type() {
     let angles = a.transform_rotation().unwrap();
     let pos = a.s.lighting.lamps[0].position;
     let initial = a.s.lighting.lamps[0].target - pos;
-    a.rotate_selected(angles, Vec3::Y, 30.);
+    a.rotate_selected(angles, Vec3::Y, 30., false);
     let rotated = a.s.lighting.lamps[0].target - pos;
     assert!(rotated.distance(glam::Quat::from_rotation_y(30f32.to_radians()) * initial) < 1e-4);
     a.s.lighting.lamps[0] = Lamp::point();

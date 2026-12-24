@@ -16,7 +16,12 @@ pub const STATIC: [(&str, &str); 2] = [
 ];
 
 pub type StaticMeshes = HashMap<Figure, std::sync::Arc<[[f32; 4]]>>;
+pub fn is_imported(name: &str) -> bool {
+    name.starts_with("FBX · ") || name.starts_with("OBJ · ")
+}
+
 pub struct Models {
+    pub static_sources: BTreeMap<String, SavedRig>,
     pub static_meshes: StaticMeshes,
     pub data: Vec<u8>,
     pub rigs: HashMap<Figure, Rig>,
@@ -24,6 +29,42 @@ pub struct Models {
 }
 
 impl Models {
+    fn add_rig(
+        &mut self,
+        name: &str,
+        mut rig: Rig,
+        state: Option<&SavedRig>,
+        limit: usize,
+    ) -> Result<(), String> {
+        let offset = self.data.len() / 16;
+        if self.data.len() + rig.records().len() * 16 > limit {
+            return Err("Models exceed GPU buffer limit".into());
+        }
+        if let Some(state) = state {
+            rig.restore(&state.pose);
+        }
+        self.data
+            .extend_from_slice(bytemuck::cast_slice(rig.records()));
+        let figure = Figure::Local(offset as u32);
+        self.rigs.insert(figure, rig);
+        self.labels.push((name.to_owned(), figure));
+        Ok(())
+    }
+    fn add_static(
+        &mut self,
+        name: &str,
+        records: Vec<[f32; 4]>,
+        limit: usize,
+    ) -> Result<(), String> {
+        if self.data.len() + records.len() * 16 > limit {
+            return Err(format!("{name} exceeds GPU buffer limit"));
+        }
+        let id = Figure::Static((self.data.len() / 16) as u32);
+        self.data.extend_from_slice(bytemuck::cast_slice(&records));
+        self.static_meshes.insert(id, records.into());
+        self.labels.push((name.into(), id));
+        Ok(())
+    }
     pub fn stride(&self) -> usize {
         self.rigs
             .values()
@@ -39,6 +80,7 @@ impl Models {
 
     pub fn build(saved: Option<&BTreeMap<String, SavedRig>>, limit: usize) -> Result<Self, String> {
         let mut bank = Self {
+            static_sources: BTreeMap::new(),
             data: Vec::new(),
             rigs: HashMap::new(),
             static_meshes: HashMap::new(),
@@ -51,22 +93,31 @@ impl Models {
                 .transpose()
                 .map_err(|_| format!("Invalid embedded {name} model"))?;
             let offset = bank.data.len() / 16;
-            let mut rig = Rig::human(
+            let rig = Rig::human(
                 embedded.as_deref().unwrap_or(asset),
                 offset,
                 name == "BodyChan",
             )?;
-            if bank.data.len() + rig.records().len() * 16 > limit {
-                return Err("Models exceed GPU buffer limit".into());
+            bank.add_rig(name, rig, state, limit)?;
+        }
+        for (name, state) in saved.into_iter().flatten().filter(|(n, _)| is_imported(n)) {
+            use crate::rig::{bvh, fbx};
+            let bytes = BASE64_STANDARD
+                .decode(state.human.as_bytes())
+                .map_err(|_| format!("Invalid embedded {name} model"))?;
+            let offset = bank.data.len() / 16;
+            let imported = if name.starts_with("OBJ · ") {
+                fbx::Imported::Static(bvh::load_obj(&mut bytes.as_slice(), offset, false)?)
+            } else {
+                fbx::load(&bytes, offset)?
+            };
+            match imported {
+                fbx::Imported::Rigged(rig) => bank.add_rig(name, *rig, Some(state), limit)?,
+                fbx::Imported::Static(records) => {
+                    bank.add_static(name, records, limit)?;
+                    bank.static_sources.insert(name.to_string(), state.clone());
+                }
             }
-            if let Some(state) = state {
-                rig.restore(&state.pose);
-            }
-            bank.data
-                .extend_from_slice(bytemuck::cast_slice(rig.records()));
-            let figure = Figure::Local(offset as u32);
-            bank.rigs.insert(figure, rig);
-            bank.labels.push((name.to_owned(), figure));
         }
         for (name, path) in STATIC {
             let offset = bank.data.len() / 16;
@@ -85,15 +136,9 @@ impl Models {
                     continue;
                 }
             };
-            if bank.data.len() + records.len() * 16 > limit {
-                eprintln!("{name} exceeds GPU buffer limit");
-                continue;
+            if let Err(e) = bank.add_static(name, records, limit) {
+                eprintln!("{e}");
             }
-            bank.data.extend_from_slice(bytemuck::cast_slice(&records));
-            bank.static_meshes
-                .insert(Figure::Static(offset as u32), records.into());
-            bank.labels
-                .push((name.into(), Figure::Static(offset as u32)));
         }
         Ok(bank)
     }

@@ -324,14 +324,7 @@ impl Studio {
             cx,
         );
         let a = angles(l);
-        let rotation = self.fields(
-            &[
-                ("X", Angles(0), a.x, [-90., 90.]),
-                ("Y", Angles(1), a.y, [-180., 180.]),
-                ("Z", Angles(2), a.z, [-180., 180.]),
-            ],
-            cx,
-        );
+        let rotation = self.axis_fields(Angles, a, [[-90., 90.], [-180., 180.], [-180., 180.]], cx);
         let aim = body
             .child(
                 self.desk

@@ -60,7 +60,7 @@ impl App {
             f.constrain_ground(Some(r));
         }
     }
-    fn add_object(&mut self, name: &str, kind: Option<Kind>, at: Option<glam::Vec2>) {
+    pub(crate) fn add_object(&mut self, name: &str, kind: Option<Kind>, at: Option<glam::Vec2>) {
         let item = if let Some(kind) = kind {
             let i = self.editor().shapes().len();
             self.editor_mut().add(kind, at);
@@ -70,6 +70,9 @@ impl App {
                 return;
             }
             let mut f = Mannequin::new(name);
+            if self.r.static_sources.contains_key(name) {
+                f.scale = 1. / scene::STANDING_METRES;
+            }
             if let Some(p) = at {
                 f.position.x = p.x;
                 f.position.z = p.y;
@@ -137,7 +140,12 @@ impl Studio {
                     }),
             );
         }
-        menu
+        let studio = studio.clone();
+        menu.item(
+            PopupMenuItem::new("Import object…").on_click(move |_, _, cx| {
+                let _ = studio.update(cx, |s, cx| s.import(files::Import::Object, cx));
+            }),
+        )
     }
     pub(super) fn pane_list(&self, body: Div, cx: &mut Context<Self>) -> Div {
         if self.app.s.room.panes().next().is_none() {
@@ -299,7 +307,14 @@ impl Studio {
             );
             list = self.pane_list(list, cx);
         }
-        body.child(list)
+        body.child(list).when(key == Panel::Scene, |body| {
+            body.child(
+                action("Import object…")
+                    .w_full()
+                    .tooltip("Import an OBJ or FBX file")
+                    .on_click(cx.listener(|s, _, _, cx| s.import(files::Import::Object, cx))),
+            )
+        })
     }
     pub fn open_object_menu(&mut self, item: Item, at: emath::Pos2, cx: &mut Context<Self>) {
         self.app.choose(Some(item), false);
@@ -543,8 +558,27 @@ impl Studio {
                     ));
                     if self.desk.is_posing {
                         is_pose = true;
-                        body = body.child(self.pose_list(cx));
-                        let joints = self.joint_controls(*f.pose(), w, cx);
+                        let pose = f.pose().clone();
+                        let rig = self.app.r.rig_for(&f.model).unwrap();
+                        let names = rig.joint_names(self.desk.is_hand_posing);
+                        let is_imported = rig.is_imported();
+                        if !is_imported {
+                            body = body.child(self.pose_list(cx));
+                        } else if rig.joint_names(true).len() != rig.joint_names(false).len() {
+                            body =
+                                body.child(row().child(div().flex_1().child("Hand posing")).child(
+                                    controls::toggle(
+                                        "hand-posing",
+                                        "Hand posing",
+                                        self.desk.is_hand_posing,
+                                        cx.listener(|s, v: &bool, _, cx| {
+                                            s.desk.is_hand_posing = *v;
+                                            cx.notify();
+                                        }),
+                                    ),
+                                ));
+                        }
+                        let joints = self.joint_controls(pose, names, is_imported, w, cx);
                         body =
                             body.child(self.desk.group("joints", "Joint", false, true, joints, cx));
                     }

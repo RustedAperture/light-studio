@@ -93,6 +93,7 @@ pub struct Desk {
     pub text: Option<(Entry, Entity<gpui::component::input::InputState>)>,
     pub folds: HashMap<&'static str, bool>,
     pub is_posing: bool,
+    pub is_hand_posing: bool,
     pub joint: usize,
     pub(super) pose_target: Option<(usize, String)>,
     pub pose_draft: Option<pose_panel::Draft>,

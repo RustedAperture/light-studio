@@ -248,30 +248,28 @@ impl Studio {
             .desk
             .group("projection-group", "Projection", true, true, body, cx);
         let mut body = stack();
+        let view = c.frame(input::rect(w));
         let orbit = segments(
             "orbit",
             [
-                ("Selection", c.orbit_point.is_none()),
+                ("Surface", c.orbit_point.is_none() && !c.is_orbit_selection),
+                ("Selection", c.orbit_point.is_none() && c.is_orbit_selection),
                 ("Point", c.orbit_point.is_some()),
             ],
             cx,
-            |s, i, cx| {
-                s.app.s.camera.orbit_point = (i == 1).then(|| {
-                    s.app
-                        .s
-                        .camera
-                        .orbit_point
-                        .unwrap_or_else(|| s.app.orbit_selection())
-                });
+            move |s, i, cx| {
+                let point = (i == 2).then(|| s.app.orbit_target(view));
+                s.app.s.camera.orbit_point = point;
+                s.app.s.camera.is_orbit_selection = i == 1;
                 cx.notify();
             },
         )
         .disabled(is_locked);
         body = body.child(with_help(
-            row().child(div().flex_1().min_w_0().child(orbit)).child(
+            stack().child(orbit).child(
                 action("Aim")
                     .disabled(is_locked)
-                    .tooltip("Centre the orbit target")
+                    .tooltip("Centre the fixed point or selected object")
                     .on_click(cx.listener(|s, _, _, cx| {
                         s.app.aim_camera();
                         s.submit(false);

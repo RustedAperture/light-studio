@@ -1,5 +1,6 @@
 pub(crate) mod bvh;
 use crate::material::Material;
+pub(crate) mod fbx;
 mod human;
 use glam::{Vec3, vec3};
 type Record = [f32; 4];
@@ -38,11 +39,13 @@ pub struct SavedRig {
     pub pose: Pose,
 }
 
-#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Pose {
     #[serde(default = "Material::original_figure")]
     pub material: Material,
     pub angles: [Vec3; N],
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bones: Vec<Vec3>,
     pub translation: Vec3,
     pub limits: bool,
 }
@@ -51,20 +54,28 @@ impl Default for Pose {
         Self {
             material: Material::FIGURE,
             angles: std::array::from_fn(rest_angle),
+            bones: vec![],
             translation: Vec3::ZERO,
             limits: true,
         }
     }
 }
 impl Pose {
+    pub fn angle(&self, i: usize) -> Vec3 {
+        if i < N {
+            self.angles[i]
+        } else {
+            self.bones.get(i - N).copied().unwrap_or_default()
+        }
+    }
     pub fn editable_range(&self, joint: usize, axis: usize) -> [f32; 2] {
         // Re-enabling limits must still let an exaggerated pose move back into range.
         let (lo, hi) = self.range(joint, axis);
-        let old = self.angles[joint][axis];
+        let old = self.angle(joint)[axis];
         [lo.min(old), hi.max(old)]
     }
     fn range(&self, joint: usize, axis: usize) -> (f32, f32) {
-        if !self.limits {
+        if !self.limits || joint >= N {
             return (-180., 180.);
         }
         if matches!(joint, 5 | 11) && axis != 1 {
@@ -97,11 +108,13 @@ impl Pose {
         }
     }
     pub fn is_valid(&self) -> bool {
-        self.material.is_valid()
+        self.bones.len() <= 4096
+            && self.material.is_valid()
             && self.translation.is_finite()
             && self
                 .angles
                 .iter()
+                .chain(&self.bones)
                 .all(|v| v.is_finite() && v.abs().max_element() <= 180.)
     }
 }
@@ -112,6 +125,8 @@ pub struct Rig {
     pivots: [Vec3; N],
     pub angles: [Vec3; N],
     pub limits: bool,
+    bones: Vec<Vec3>,
+    applied_bones: Vec<Vec3>,
     pub selected: usize,
     pub axis: usize,
     #[cfg(feature = "legacy")]
@@ -137,6 +152,7 @@ impl Rig {
         Pose {
             material: self.material,
             angles: self.angles,
+            bones: self.bones.clone(),
             translation: self.translation,
             limits: self.limits,
         }
@@ -144,6 +160,9 @@ impl Rig {
     pub fn restore(&mut self, state: &Pose) {
         self.material = state.material;
         self.angles = state.angles;
+        for (i, a) in self.bones.iter_mut().enumerate() {
+            *a = state.angle(N + i);
+        }
         self.translation = state.translation;
         self.limits = state.limits;
     }
@@ -158,6 +177,8 @@ impl Rig {
         let angles = std::array::from_fn(rest_angle);
         Self {
             material: Material::FIGURE,
+            bones: vec![Vec3::ZERO; surface.imported.as_ref().map_or(0, |s| s.joints.len())],
+            applied_bones: vec![],
             surface,
             is_female,
             pivots,
@@ -184,10 +205,15 @@ impl Rig {
         &self.original
     }
     pub fn reset_joint(&mut self, i: usize) {
-        self.angles[i] = rest_angle(i);
+        if i < N {
+            self.angles[i] = rest_angle(i);
+        } else if let Some(a) = self.bones.get_mut(i - N) {
+            *a = Vec3::ZERO;
+        }
     }
     pub fn reset_pose(&mut self) {
         self.translation = Vec3::ZERO;
+        self.bones.fill(Vec3::ZERO);
         for i in 0..N {
             self.reset_joint(i);
         }
@@ -339,10 +365,28 @@ impl Rig {
     }
     pub fn set_angle(&mut self, angle: f32) {
         let [lo, hi] = self.pose().editable_range(self.selected, self.axis);
-        self.angles[self.selected][self.axis] = angle.clamp(lo, hi);
+        let value = angle.clamp(lo, hi);
+        if self.selected < N {
+            self.angles[self.selected][self.axis] = value;
+        } else if let Some(a) = self.bones.get_mut(self.selected - N) {
+            a[self.axis] = value;
+        }
     }
     pub fn rotation_axes(&self) -> [Vec3; 3] {
         let i = self.selected;
+        if let Some(s) = &self.surface.imported {
+            let orientation = |angles: &[Vec3]| {
+                let t = s.transforms(angles, self.angles[0], self.translation)[i - N];
+                glam::Quat::from_mat3a(&t.matrix3)
+            };
+            let start = orientation(&self.bones);
+            return std::array::from_fn(|axis| {
+                let mut angles = self.bones.clone();
+                angles[i - N][axis] += 1.;
+                let change = orientation(&angles) * start.inverse();
+                (change.xyz() * change.w.signum()).normalize()
+            });
+        }
         // The shoulder, elbow and wrist have different bind frames. Derive each
         // axis from the same joint transform that actually moves the mesh.
         let orientation = |angles: &[Vec3; N]| {
@@ -360,20 +404,39 @@ impl Rig {
         })
     }
 
+    #[cfg(any(test, feature = "legacy"))]
     pub fn position(&self, i: usize) -> Vec3 {
+        if let Some(s) = &self.surface.imported {
+            let Some(j) = i.checked_sub(N).and_then(|k| s.joints.get(k)) else {
+                return self.translation;
+            };
+            return s.transforms(&self.bones, self.angles[0], self.translation)[i - N]
+                .transform_point3(j.pivot);
+        }
         self.surface
             .transforms(&self.pivots, &self.angles, self.translation)[i]
             .transform_point3(self.pivots[i])
     }
     pub fn update(&mut self) -> Option<&[Record]> {
-        if self.applied == self.angles && self.applied_translation == self.translation {
+        if self.applied_bones == self.bones
+            && self.applied == self.angles
+            && self.applied_translation == self.translation
+        {
             return None;
         }
-        self.surface
-            .pose(&self.pivots, &self.angles, self.translation);
-        refit(0, self.offset, &self.original, &mut self.posed, &|i| {
-            self.surface.posed[self.original[i][3] as usize]
-        });
+        if let Some(s) = &self.surface.imported {
+            let transforms = s.transforms(&self.bones, self.angles[0], self.translation);
+            refit(0, self.offset, &self.original, &mut self.posed, &|i| {
+                s.deform(&transforms, self.original[i], self.original[i + 1])
+            });
+            self.applied_bones.clone_from(&self.bones);
+        } else {
+            self.surface
+                .pose(&self.pivots, &self.angles, self.translation);
+            refit(0, self.offset, &self.original, &mut self.posed, &|i| {
+                self.surface.posed[self.original[i][3] as usize]
+            });
+        }
         self.applied = self.angles;
         self.applied_translation = self.translation;
         Some(&self.posed)

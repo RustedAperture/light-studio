@@ -17,9 +17,9 @@ pub fn position(p: Point<Pixels>) -> Pos2 {
 pub enum Drag {
     Orbit {
         last: Pos2,
-        pivot: Vec3,
+        pivot: Option<Vec3>,
+        click: Option<Option<Item>>,
         is_dragged: bool,
-        build_view: Option<Rect>,
         is_orbit_enabled: bool,
     },
     Look {
@@ -28,19 +28,13 @@ pub enum Drag {
         is_descending: bool,
     },
     Pivot(Pos2, f32),
-    Move(Pos2, f32, usize, Vec3),
+    Move(ui::movement::Movement),
     Scale(ui::gizmo::Sizing),
     Toolbar(Vec2),
     Joint(usize, usize, camera::Ring, Pos2),
-    Rotate {
-        axis: usize,
-        ring: camera::Ring,
-        initial: Vec3,
-        start: Pos2,
-        degrees: f32,
-    },
+    Rotate(ui::rotation::Rotation),
     Slider,
-    Build(ui::room_tools::Handle),
+    Build(Pos2, ui::room_tools::Handle),
     Opening(ui::wall::OpeningDrag),
     Panel(ui::PanelDrag),
     Scrub(ui::Scrub),
@@ -108,7 +102,19 @@ impl App {
     }
 }
 impl Studio {
+    fn cancel_transform(&mut self, cx: &mut Context<Self>) {
+        self.drag = None;
+        self.app.cancel_edit();
+        self.submit(false);
+        cx.notify();
+    }
     pub fn press(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if e.button == MouseButton::Right
+            && matches!(self.drag, Some(Drag::Move(_) | Drag::Rotate(_)))
+        {
+            self.cancel_transform(cx);
+            return;
+        }
         if self.is_prompting || self.drag.is_some() {
             return;
         }
@@ -116,6 +122,19 @@ impl Studio {
         let p = position(e.position);
         let view = self.app.s.camera.frame(rect(w));
         if !view.contains(p) {
+            return;
+        }
+        if e.button == MouseButton::Left
+            && (e.modifiers.shift || e.modifiers.control)
+            && !e.modifiers.alt
+            && self.desk.build.detail.is_none()
+            && self.pose_handles(view).is_none()
+            && let Some(gizmo) = self.app.gizmo(view, self.desk.gizmo.mode)
+            && let Some(drag @ (Drag::Move(_) | Drag::Rotate(_))) =
+                gizmo.press(p, e.modifiers.shift)
+        {
+            self.drag = Some(drag);
+            cx.notify();
             return;
         }
         if e.button == MouseButton::Left
@@ -135,7 +154,11 @@ impl Studio {
             }
             return;
         }
-        if self.app.tab == Tab::Builder && !e.modifiers.alt && self.build_press(e, view, cx) {
+        if self.app.tab == Tab::Builder
+            && e.button != MouseButton::Middle
+            && !e.modifiers.alt
+            && self.build_press(e, view, cx)
+        {
             return;
         }
         let is_posing = if e.button == MouseButton::Left
@@ -161,7 +184,7 @@ impl Studio {
             && !e.modifiers.control
             && !is_posing
             && let Some(gizmo) = self.app.gizmo(view, self.desk.gizmo.mode)
-            && let Some(drag) = gizmo.press(p)
+            && let Some(drag) = gizmo.press(p, false)
         {
             self.drag = Some(drag);
             cx.notify();
@@ -201,16 +224,11 @@ impl Studio {
         }
         let a = &mut self.app;
         let camera = a.s.camera;
-        let pivot = if a.tab == Tab::Builder {
-            let c = room::centroid(&a.s.room.outline);
-            Vec3::new(c.x, 0., c.y)
-        } else {
-            camera.orbit_point.unwrap_or_else(|| a.orbit_selection())
-        };
         match e.button {
-            MouseButton::Left => {
+            MouseButton::Left | MouseButton::Middle => {
+                let is_orbit = e.modifiers.alt || e.button == MouseButton::Middle;
                 if matches!(a.tab, Tab::Materials | Tab::Lights)
-                    && !e.modifiers.alt
+                    && !is_orbit
                     && a.s.room.panes().next().is_some()
                     && let Some(id) =
                         a.s.room
@@ -227,13 +245,13 @@ impl Studio {
                         self.desk.build.tool,
                         ui::room_tools::Tool::Floor | ui::room_tools::Tool::Wall
                     );
-                let hit = if is_drawing {
+                let hit = if is_drawing || is_orbit {
                     None
                 } else {
                     a.pick_object(view, p)
                 };
                 if let Some(item) = hit
-                    && !e.modifiers.alt
+                    && (a.tab == Tab::Builder || a.nav.is_locked || e.modifiers.control)
                 {
                     if a.tab == Tab::Builder {
                         self.desk.build = Default::default();
@@ -247,15 +265,19 @@ impl Studio {
                 } else if !a.nav.is_locked || a.tab == Tab::Builder {
                     self.drag = Some(Drag::Orbit {
                         last: p,
-                        pivot,
+                        pivot: (a.tab == Tab::Builder).then(|| {
+                            let c = room::centroid(&a.s.room.outline);
+                            Vec3::new(c.x, 0., c.y)
+                        }),
+                        click: (!is_orbit).then_some(hit),
                         is_dragged: false,
-                        build_view: (a.tab == Tab::Builder && !e.modifiers.alt).then_some(view),
-                        is_orbit_enabled: a.tab != Tab::Builder
+                        is_orbit_enabled: is_orbit
+                            || a.tab != Tab::Builder
                             || (self.desk.build.is_idle()
                                 && a.selection.is_empty()
                                 && hit.is_none()),
                     });
-                } else {
+                } else if !is_orbit {
                     a.choose(None, false);
                 }
             }
@@ -277,7 +299,43 @@ impl Studio {
         } else {
             self.building_cursor(e, w, cx);
         }
+        if matches!(self.drag, Some(Drag::Build(..))) {
+            self.build_pointer(
+                rect(w),
+                position(e.position),
+                e.pressed_button.is_none(),
+                cx,
+            );
+            if e.pressed_button.is_none() {
+                self.release(cx);
+            }
+            return;
+        }
         let Some(drag) = self.drag.as_mut() else {
+            let toolbar = &mut self.desk.gizmo;
+            if toolbar.mode == ui::gizmo::Mode::Rotate {
+                let active = self
+                    .app
+                    .gizmo(self.app.s.camera.frame(rect(w)), toolbar.mode)
+                    .is_some_and(|g| g.trackball_at(position(e.position)));
+                if active != toolbar.is_trackball_hovered {
+                    toolbar.is_trackball_hovered = active;
+                    cx.notify();
+                }
+            }
+            let hovered = if matches!(toolbar.mode, ui::gizmo::Mode::Move | ui::gizmo::Mode::All)
+                && self.desk.build.detail.is_none()
+            {
+                self.app
+                    .gizmo(self.app.s.camera.frame(rect(w)), toolbar.mode)
+                    .and_then(|g| g.movement_at(position(e.position)))
+            } else {
+                None
+            };
+            if hovered != toolbar.hovered {
+                toolbar.hovered = hovered;
+                cx.notify();
+            }
             return;
         };
         if matches!(drag, Drag::Slider) {
@@ -291,21 +349,8 @@ impl Studio {
         let a = &mut self.app;
         let view = a.s.camera.frame(rect(w));
         match drag {
-            Drag::Build(handle) => {
-                a.begin_edit();
-                handle.change(a, view, p);
-            }
-            Drag::Rotate {
-                ring,
-                initial,
-                start,
-                degrees,
-                ..
-            } => {
-                let delta = ring.delta(a.s.camera, view, *start, p).to_degrees();
-                a.begin_edit();
-                *degrees = a.rotate_selected(*initial, ring.normal, delta);
-            }
+            Drag::Build(..) => return,
+            Drag::Rotate(r) => r.change(a, view, p, e.modifiers.shift, e.modifiers.control),
             Drag::Joint(joint, axis, ring, last) => {
                 let delta = ring.delta(a.s.camera, view, *last, p).to_degrees();
                 *last = p;
@@ -316,29 +361,10 @@ impl Studio {
                 a.edit_pose(|rig| {
                     rig.selected = *joint;
                     rig.axis = *axis;
-                    rig.set_angle(rig.angles[*joint][*axis] + delta);
+                    rig.set_angle(rig.pose().angle(*joint)[*axis] + delta);
                 });
             }
-            Drag::Move(last, scale, axis, remainder) => {
-                let delta = p - *last;
-                if delta.length() < 1. {
-                    return;
-                }
-                *last = p;
-                a.begin_edit();
-                let motion = Vec3::AXES[*axis] * (delta.dot(a.s.camera.axis(*axis)) / *scale);
-                if a.tab == Tab::Builder {
-                    let mut delta = motion;
-                    if a.s.room.is_snapping {
-                        *remainder += delta;
-                        delta = (*remainder / a.s.room.grid).round() * a.s.room.grid;
-                        *remainder -= delta;
-                    }
-                    a.translate(delta);
-                } else {
-                    a.translate(motion);
-                }
-            }
+            Drag::Move(m) => m.change(a, view, p, e.modifiers.shift, e.modifiers.control),
             Drag::Orbit {
                 last,
                 pivot,
@@ -360,7 +386,8 @@ impl Studio {
                         - a.s.camera.pitch)
                         / 0.005;
                 }
-                a.s.camera.orbit(*pivot, delta);
+                let target = *pivot.get_or_insert_with(|| a.orbit_target(view));
+                a.s.camera.orbit(target, delta);
                 *last = p;
             }
             Drag::Pivot(last, scale) => {
@@ -437,22 +464,25 @@ impl Studio {
             }
         }
         if let Some(Drag::Orbit {
-            last,
             is_dragged: false,
-            build_view,
+            click: Some(click),
             ..
         }) = drag
         {
-            self.app.choose(None, false);
-            if let Some(view) = build_view {
-                self.build_click(view, last, cx);
+            if !click.is_some_and(|item| self.app.selection.contains(&item))
+                || !matches!(self.app.tab, Tab::Scene | Tab::Materials | Tab::Builder)
+            {
+                self.app.choose(click, false);
+            }
+            if self.app.tab == Tab::Builder {
+                self.desk.build = ui::room_tools::Building::idle();
             }
         }
         if matches!(
             drag,
             Some(
-                Drag::Build(_)
-                    | Drag::Rotate { .. }
+                Drag::Build(..)
+                    | Drag::Rotate(_)
                     | Drag::Joint(..)
                     | Drag::Move(..)
                     | Drag::Scale(..)
@@ -536,9 +566,27 @@ impl Studio {
     pub fn modifiers(
         &mut self,
         e: &gpui::ModifiersChangedEvent,
-        _: &mut Window,
-        _: &mut Context<Self>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
     ) {
+        if let Some(Drag::Rotate(r)) = &mut self.drag {
+            let view = self.app.s.camera.frame(rect(w));
+            r.change(
+                &mut self.app,
+                view,
+                r.last,
+                e.modifiers.shift,
+                e.modifiers.control,
+            );
+            self.submit(true);
+            cx.notify();
+        }
+        if let Some(Drag::Move(m)) = &mut self.drag {
+            let view = self.app.s.camera.frame(rect(w));
+            m.modifiers(&mut self.app, view, e.modifiers);
+            self.submit(true);
+            cx.notify();
+        }
         if let Some(Drag::Look { is_descending, .. }) = &mut self.drag {
             *is_descending = e.modifiers.control;
         }
@@ -593,6 +641,36 @@ impl Studio {
             return;
         }
         let key = e.keystroke.key.as_str();
+        if key == "escape" && matches!(self.drag, Some(Drag::Build(..))) {
+            self.desk.build.start = None;
+            self.cancel_transform(cx);
+            return;
+        }
+        if key == "escape" && self.desk.build.start.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if matches!(self.drag, Some(Drag::Rotate(_))) {
+            match key {
+                "escape" => self.cancel_transform(cx),
+                "enter" => self.release(cx),
+                _ => {}
+            }
+            return;
+        }
+        if let Some(Drag::Move(m)) = &mut self.drag {
+            if key == "escape" {
+                self.cancel_transform(cx);
+            } else if key == "enter" {
+                self.release(cx);
+            } else if !e.is_held && m.lock(key, e.keystroke.modifiers.shift) {
+                let view = self.app.s.camera.frame(rect(w));
+                m.modifiers(&mut self.app, view, e.keystroke.modifiers);
+                self.submit(true);
+                cx.notify();
+            }
+            return;
+        }
         let is_naming_view = self
             .desk
             .view_name

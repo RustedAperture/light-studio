@@ -2,32 +2,6 @@ use crate::{App, scene::Figure};
 use emath::{Pos2, Rect};
 use glam::{Vec3, Vec3Swizzles};
 
-fn mesh_hit(records: &[[f32; 4]], o: Vec3, d: Vec3, mut best: f32) -> f32 {
-    let mut cursor = 0;
-    while cursor < records.len() {
-        let count = records[cursor + 1][3] as usize;
-        cursor += 2;
-        for tri in records[cursor..cursor + count * 6].chunks_exact(6) {
-            let [a, b, c] = [0, 2, 4].map(|i| Vec3::from_slice(&tri[i]));
-            let (e, f) = (b - a, c - a);
-            let p = d.cross(f);
-            let det = e.dot(p);
-            if det.abs() < 1e-12 {
-                continue;
-            }
-            let q = (o - a).cross(e);
-            let u = (o - a).dot(p) / det;
-            let v = d.dot(q) / det;
-            let t = f.dot(q) / det;
-            if u >= 0. && v >= 0. && u + v <= 1. && t > 0. {
-                best = best.min(t);
-            }
-        }
-        cursor += count * 6;
-    }
-    best
-}
-
 // Match study.wgsl slab intersections, including rays starting between the caps.
 fn slab_hit(outline: &[glam::Vec2], bottom: f32, o: Vec3, d: Vec3, mut best: f32) -> f32 {
     let top = bottom + crate::room::THICKNESS;
@@ -71,7 +45,27 @@ fn slab_hit(outline: &[glam::Vec2], bottom: f32, o: Vec3, d: Vec3, mut best: f32
 }
 
 impl App {
-    pub fn focus_at(&mut self, view: Rect, p: Pos2) -> Option<f32> {
+    #[cfg(feature = "native")]
+    pub fn orbit_target(&mut self, view: Rect) -> Vec3 {
+        let camera = self.s.camera;
+        if let Some(point) = camera.orbit_point {
+            return point;
+        }
+        if camera.is_orbit_selection {
+            return self.orbit_selection();
+        }
+        let (origin, ray) = camera.ray(view, view.center());
+        let distance = self
+            .surface_distance(view, view.center())
+            .filter(|t| *t > 0.001)
+            .unwrap_or_else(|| {
+                let depth = (self.orbit_selection() - origin).dot(ray);
+                if depth > 0.01 { depth } else { 5. }
+            });
+        origin + ray * distance
+    }
+
+    fn surface_distance(&mut self, view: Rect, p: Pos2) -> Option<f32> {
         let camera = self.s.camera;
         let (o, d) = camera.ray(view, p);
         let room = &self.s.room;
@@ -101,17 +95,32 @@ impl App {
                 .models
                 .iter()
                 .find(|(name, _)| name == &figure.model)?;
-            let records = match id {
-                Figure::Local(_) => self.r.rigs.get_mut(id)?.posed_records(figure.pose()),
-                Figure::Static(_) => self.r.static_meshes.get(id)?.as_ref(),
+            let origin = (o - figure.position) / figure.scale;
+            let hit = match *id {
+                Figure::Local(offset) => crate::rig::bvh::hit_mesh(
+                    self.r.rigs.get_mut(id)?.posed_records(figure.pose()),
+                    offset as usize,
+                    origin,
+                    d,
+                ),
+                Figure::Static(offset) => crate::rig::bvh::hit_static(
+                    self.r.static_meshes.get(id)?,
+                    offset as usize,
+                    figure.pose().angles[0],
+                    origin,
+                    d,
+                ),
             };
-            best = mesh_hit(
-                records,
-                (o - figure.position) / figure.scale,
-                d,
-                best / figure.scale,
-            ) * figure.scale;
+            if let Some(t) = hit {
+                best = best.min(t * figure.scale);
+            }
         }
+        best.is_finite().then_some(best)
+    }
+    pub fn focus_at(&mut self, view: Rect, p: Pos2) -> Option<f32> {
+        let camera = self.s.camera;
+        let (_, d) = camera.ray(view, p);
+        let best = self.surface_distance(view, p)?;
         let depth = camera.focus_depth(d, best);
         (0.001..=10000.).contains(&depth).then_some(depth)
     }
@@ -161,5 +170,44 @@ fn physical_camera_focus_slab_faces() {
                 "{y} {hit}"
             );
         }
+    }
+}
+
+#[cfg(feature = "native")]
+#[test]
+fn orbit_follows_the_center_surface_in_both_projections_and_respects_overrides() {
+    use crate::shapes::{Kind, Shape};
+    let mut a = App::new().unwrap();
+    a.s.is_figure_visible = false;
+    let view = Rect::from_min_size(Pos2::ZERO, emath::vec2(960., 600.));
+    let mut block = Shape::new(Kind::Block, 0);
+    block.center = Vec3::new(0., 1., 0.);
+    block.size = Vec3::splat(2.);
+    a.editor_mut().objects.items = vec![block];
+    for is_ortho in [false, true] {
+        a.s.camera = crate::camera::Camera {
+            is_ortho,
+            position: Vec3::new(0., 1., 5.),
+            ..Default::default()
+        };
+        let pivot = a.orbit_target(view);
+        assert!(pivot.abs_diff_eq(Vec3::new(0., 1., 1.), 1e-5));
+        a.s.camera.orbit(pivot, emath::vec2(40., -20.));
+        assert!(
+            a.s.camera
+                .project(view, pivot)
+                .unwrap()
+                .0
+                .distance(view.center())
+                < 0.001
+        );
+        assert!(a.orbit_target(view).abs_diff_eq(pivot, 1e-5));
+        a.s.camera.position = Vec3::new(0., 1., 2.);
+        a.s.camera.pitch = -1.25;
+        assert!(a.orbit_target(view).y.abs() < 1e-5);
+        a.s.camera.is_orbit_selection = true;
+        assert_eq!(a.orbit_target(view), a.orbit_selection());
+        a.s.camera.orbit_point = Some(Vec3::X);
+        assert_eq!(a.orbit_target(view), Vec3::X);
     }
 }

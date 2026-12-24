@@ -133,6 +133,11 @@ impl Project {
                 })
             })
             .collect();
+        #[cfg(feature = "native")]
+        let rigs = rigs
+            .into_iter()
+            .chain(app.r.static_sources.clone())
+            .collect();
         Self {
             version: VERSION,
             scene: app.s.clone(),
@@ -151,15 +156,12 @@ impl Project {
         if !(1..=VERSION).contains(&self.version) {
             return Err(format!("Unsupported project version {}.", self.version));
         }
-        if self
-            .rigs
-            .keys()
-            .any(|n| !crate::models::BUNDLED.iter().any(|(name, _)| name == n))
-            || self.active_model.as_ref().is_some_and(|n| {
-                !self.rigs.contains_key(n)
-                    && !crate::models::STATIC.iter().any(|(label, _)| label == n)
-            })
-            || self.rigs.values().any(|r| !r.pose.is_valid())
+        if self.rigs.keys().any(|n| {
+            !crate::models::BUNDLED.iter().any(|(name, _)| name == n)
+                && !crate::models::is_imported(n)
+        }) || self.active_model.as_ref().is_some_and(|n| {
+            !self.rigs.contains_key(n) && !crate::models::STATIC.iter().any(|(label, _)| label == n)
+        }) || self.rigs.values().any(|r| !r.pose.is_valid())
             || self.scene.figures.len() > crate::scene::MAX_FIGURES
             || self.scene.figures.iter().any(|f| {
                 !f.position.is_finite()
@@ -385,7 +387,51 @@ impl Project {
         Ok(project)
     }
 
-    pub fn write(&self, path: &Path) -> Result<(), String> {
+    #[cfg(feature = "native")]
+    pub fn with_object(mut self, path: &Path, limit: usize) -> Result<(String, Models), String> {
+        use base64::{Engine, prelude::BASE64_STANDARD};
+        let stem = path
+            .file_stem()
+            .ok_or("Missing FBX filename.")?
+            .to_string_lossy();
+        let format = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_ascii_uppercase();
+        if !matches!(format.as_str(), "OBJ" | "FBX") {
+            return Err("Choose an OBJ or FBX file.".into());
+        }
+        let label = format!("{format} · {stem}");
+        let mut name = label.clone();
+        let mut index = 2;
+        while self.rigs.contains_key(&name) {
+            name = format!("{label} ({index})");
+            index += 1;
+        }
+        let mut source = vec![];
+        std::fs::File::open(path)
+            .and_then(|f| f.take(MAX_BYTES + 1).read_to_end(&mut source))
+            .map_err(|e| e.to_string())?;
+        if source.len() as u64 > MAX_BYTES {
+            return Err("Object exceeds project size limit.".into());
+        }
+        self.rigs.insert(
+            name.clone(),
+            SavedRig {
+                human: BASE64_STANDARD.encode(source).into(),
+                pose: Default::default(),
+            },
+        );
+        self.scene.figures.push(Mannequin::new(&name));
+        self.encoded()?;
+        let models = Models::build(Some(&self.rigs), limit)?;
+        if self.scene.figures.len() > models.capacity(limit) {
+            return Err("Not enough GPU model space for another figure.".into());
+        }
+        Ok((name, models))
+    }
+    fn encoded(&self) -> Result<Vec<u8>, String> {
         self.validate()?;
         let mut data = serde_json::to_value(self).map_err(|e| e.to_string())?;
         data["length_unit"] = "cm".into();
@@ -394,6 +440,10 @@ impl Project {
         if bytes.len() as u64 > MAX_BYTES {
             return Err("Project exceeds 64 MiB.".into());
         }
+        Ok(bytes)
+    }
+    pub fn write(&self, path: &Path) -> Result<(), String> {
+        let bytes = self.encoded()?;
         let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))
             .map_err(|e| e.to_string())?;
         file.write_all(&bytes)
@@ -404,6 +454,16 @@ impl Project {
     }
 
     pub fn apply(mut self, app: &mut App) -> Result<(), String> {
+        #[cfg(not(feature = "native"))]
+        if self
+            .rigs
+            .keys()
+            .any(|name| crate::models::is_imported(name))
+        {
+            return Err(
+                "Open projects with imported objects in the native Light Studio editor.".into(),
+            );
+        }
         let limit = app.r.model_limit;
         let models = Models::build(Some(&self.rigs), limit)?;
         if self.scene.figures.is_empty() && self.scene.is_figure_visible {
@@ -501,6 +561,7 @@ mod tests {
                     ..Material::new([0.3; 3])
                 },
                 angles,
+                bones: vec![],
                 translation: vec3(0.06, -0.45, 0.2),
                 limits: false,
             },

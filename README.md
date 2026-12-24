@@ -19,8 +19,8 @@ cargo run --locked --release
 - Choose a starting workspace with `--workspace scene`, `pose`, `build`, `lighting`, `materials`, `camera` or `project`.
 - Try `-- --workspace pose --model bodykun --seated` for a new scene. An existing project supplies its own model, pose and lighting.
 - Use `--compute` to start in compute mode or `--ray-query` to require hardware ray queries. The renderer prefers a GPU over software Vulkan.
-- Drag empty space to orbit. Hold Alt to orbit over an object. Right-drag to look, use WASD to fly and scroll to zoom.
-- Click a figure or shape to select it. Ctrl-click extends the selection. Drag an arrow to move, a coloured arc to rotate or a square to scale. Drag the grip to reposition the tool bar. Its reset icon offers **Move**, **Rotation** and **Scale** independently.
+- Drag over a surface or empty space to orbit. Middle-drag or Alt-drag to orbit over handles. Right-drag to look, use WASD to fly and scroll to zoom.
+- Click a figure or shape to select it. Ctrl-click extends the selection. Choose **Move** for arrows, plane squares and the white center circle. Choose **Rotate** for axis arcs, the white view ring and free trackball inside. Hold Shift for precision or Ctrl to toggle snapping. Choose **Scale** for size handles. Drag the grip to reposition the tool bar. Its reset icon offers **Move**, **Rotation** and **Scale** independently.
 - Drag a window by its title bar or resize it from an edge. Both gestures snap to nearby windows. Pin it to keep it in place across workspaces. Click the active workspace icon to reopen closed windows.
 - Select a numbered light and drag its arrows to move it. In **Lighting**, double-click a local light to rename it. Use **Detach** for independent rotation. In **Emission**, the last colour or Kelvin edit wins. Drag a number to adjust it or click to type.
 - In **Scene**, switch a rigged figure to **Pose**, select a joint dot and drag a coloured ring or adjust the matching axis. Locked axes become available when you switch off **Joint limits**. Use **Move** for position, ground collision and floor placement. Select a 2D plane to import an image.
@@ -67,7 +67,7 @@ BodyChan and BodyKun travel with the project, including both meshes and their cr
 
 - Open **Builder**. Clear the selection and tool, then left-drag empty space to orbit around the floor’s area centroid. **Scene** restores the camera.
 - Choose **Floor → New outline** and click each corner. The moving node follows Snap. Edge labels show metres and a dotted guide previews closure. Close it on the first corner. Drag a corner or an edge midpoint to reshape it. Right-click a corner to remove it.
-- Drag each **Wall** separately. Right-click the wall to edit it, add windows or doors, or remove it. Use **Wall colour** for the side facing the camera. Orbit to edit the other side. In Wall detail, drag across the wall to cut an opening, then drag its corners to resize it.
+- Choose **Wall** and drag between two points or click each end. Drag the wall face or centre handle to move the wall. Drag an endpoint to resize it. Escape cancels a pending wall or an active drag. Middle-drag to orbit while drawing. Right-click the wall to edit it, add windows or doors, or remove it. Use **Wall colour** for the side facing the camera. Orbit to edit the other side. In Wall detail, drag across the wall to cut an opening, then drag its corners to resize it.
 - **Outdoor** hides walls and the ceiling. Switching back to Indoor restores them.
 - In **Object**, right-click the grid to add an item. Drag arrows to move, arcs to rotate and squares to scale. Right-click a selection for size controls.
 - **Snap** shares grid spacing across floor, wall and placement tools. Choose a separate rotation increment in the same menu.
@@ -76,8 +76,10 @@ BodyChan and BodyKun travel with the project, including both meshes and their cr
 
 - Older files with two object lists can switch between them in **Project**. Both lists are saved together.
 - Use **Objects → +** to add a Box, Sphere, Cylinder, 2D plane, BodyChan or BodyKun.
-- Click a shape or use the object list. Drag its surface to move across the view. Drag the red X, green Y or blue Z arrowhead for one axis. The blue arrow controls world depth.
-- Drag or type the position and size values. The coloured axis labels show which dimensions change together. A sphere shares one diameter across X, Y and Z. A cylinder shares X and Z, with Y for height. Resizing keeps the base at its current height. Check **Ignore ground collision** to lower a shape through the floor. This is also available under **Move**. The floor stays visible.
+- Click a shape or use the object list. Drag the white center circle to move across the view. Drag the red X, green Y or blue Z arrowhead for one axis. The native editor uses Blender-style Z-up. From the front, +X points right, +Y points away and +Z points up. Existing projects keep their positions and orientations.
+- In **Move**, drag a coloured square to move on the other two axes. The blue square keeps height fixed. Hold Shift before dragging an arrow for the same plane constraint. Handles facing directly into the view can disappear. Orbit to see them.
+- During a drag, hold Shift for fine movement or Ctrl to toggle grid snapping. Press X, Y or Z to constrain the move, or Shift with the axis key to exclude that axis. Release or press Enter to confirm. Escape or right-click cancels.
+- Drag or type the position and size values. The coloured axis labels show which dimensions change together. A sphere shares one diameter across X, Y and Z. A cylinder shares X and Y, with Z for height. Resizing keeps the base at its current height. Check **Ignore ground collision** to lower a shape through the floor. This is also available under **Move**. The floor stays visible.
 - Use the swatch to edit colour or tint. Click empty space to hide the arrows.
 - **Undo** (Ctrl+Z) and **Redo** (Ctrl+Shift+Z or Ctrl+Y) cover objects, figures, poses, materials, lights, masks, bounce settings and saved view edits. Each drag takes one step. History keeps the last 100 edits. Flying and recalling views stay out of history.
 - Turn on **Ground plane** in **Builder** to hide the boundary. Turn it off to restore the previous outline. Right-click the floor in Floor mode to change its colour.
@@ -116,7 +118,7 @@ Older projects load with their active base colour or optical tint and roughness.
 - **Point** shines in every direction and has no aim target. Set position, colour, intensity, source visibility and radius. A larger radius softens shadows. Increasing **Sharpness** concentrates the glow toward the centre of the sphere from every viewing angle. A radius of zero gives a point source with hard shadows.
 - Choose a mannequin or shape under **Light Aim → Target** to keep a spot or area light pointed at it as it moves. Projects remember the link. Deleting the target leaves the light pointed at the last position.
 - Select **Manual point**, drag the **Show aim handle** crosshair or edit the target coordinates to stop following. **Reset aim** points back to the centre of the figure’s starting position.
-- For spots and area lights, **Orbit around aim target** moves the light while keeping it pointed at the target. **Distance** sets the radius in scene units. **Altitude** tilts the orbit from −90° below to +90° overhead. **Azimuth** turns around the target from +Z at 0° toward +X at 90°. Dragging the light or target updates these values.
+- For spots and area lights, **Orbit around aim target** moves the light while keeping it pointed at the target. **Distance** sets the radius in scene units. **Altitude** tilts the orbit from −90° below to +90° overhead. **Azimuth** turns around the target from −Y at 0° toward +X at 90°. Dragging the light or target updates these values.
 - Set the spot’s full cone angle with **Spread**. **Source radius** controls the visible disc, its reflection and shadow softness. At zero the light still illuminates the scene as a point source with no visible disc. Increase **Sharpness** for a crisper cone edge.
 - Set an area light’s width, height and roll. **Sharpness** narrows its beam toward a straight projection. **Edge falloff** starts at 0.50 and dims the edges of the panel to mimic a softbox. At fixed flux, the centre brightens to offset the dimmer edges.
 - Turn on **Ring stencil** for a circular emitter. **Diameter** shares the panel width. **Ring width** sets the lit fraction of the radius. Falloff feathers both edges. High sharpness makes the ring pattern clearer on a nearby surface.
@@ -127,7 +129,7 @@ Output uses the source-specific units in [Engine validation](#engine-validation)
 
 ## Frame a reference
 
-- Left-drag empty space to orbit the selected object. With no primitive selected, the camera orbits the active visible mannequin or a default point one unit above the origin. Dragging a primitive in Environment still moves it.
+- **Camera → Orbit → Surface** circles the nearest surface at the centre of the view. Each drag picks a fresh pivot and keeps it fixed until release. When looking at empty sky, the camera uses the selection depth if available. **Selection** circles the selected object instead.
 - Choose **Camera → Orbit → Point** to place a pivot. Drag its gold crosshair or edit X, Y and Z. **Aim** centres the target. Orbit preserves the framing and distance in both projections. Saved views and projects remember custom points.
 - Point inside the viewport. Hold right-click to look and release it to edit. **WASD** follows your horizontal heading. **Space** rises and **Ctrl** descends. You can fly through objects.
 - Adjust **Fly speed** for fine positioning or faster travel. Scroll over the viewport to change perspective field of view or orthographic height.
@@ -207,6 +209,18 @@ BodyChan and BodyKun are built into the app. Each figure keeps its own pose, joi
 - Choose **Model** and adjust **Height** in metres. The standing height scales the whole figure regardless of pose.
 - Enable **Move** in Object Properties to drag an axis arrow. You can also enter X, Y and Z offsets or reset its position. The placement stays the same when switching models or poses.
 
+### Import an OBJ or FBX
+
+- In the native editor, click **Import object…** below the Scene object list or drop an OBJ or FBX onto the window.
+- OBJ files and FBX files without a skin load as static objects. All mesh parts move together. Export OBJ with Y up. The importer keeps that file convention and the editor displays Z up. Objects start at 1 m tall. Adjust **Height**, position, rotation and the shared material in Object Properties.
+- Imported objects use the same eight slots as figures. External materials and texture files are not loaded. Skinned FBX files open in Pose mode.
+- In **Object Properties → Pose**, pick a dot or choose the original bone name from **Joint**. Rotate the rings or edit the three angles. **Reset pose** restores the bind pose.
+- **Hand posing** shows recognized Mixamo fingers on both hands. Hiding them keeps their rotations. Mixamo collarbones follow arm elevation and can also be rotated directly.
+
+The project embeds the entire source file, including hidden skeleton nodes and animation data. Consider what the FBX contains before sharing a project. Deleting a figure leaves its model in the project’s model picker. The 64 MiB project limit includes the encoded source files.
+
+The editor renders skinned meshes with the figure material and supports direct bone rotation. It does not run rig scripts, solve IK, play animation clips or apply the bundled human pose library and limits to imported bones. Use a single skin per mesh with weights on every vertex. The import limit is 500,000 triangles and 4,096 skeleton nodes, subject to GPU capacity.
+
 ### Optional CGTrader mannequins
 
 Download either or both models and save the OBJ files at the paths below.
@@ -235,7 +249,7 @@ Choose **T-pose**, **Wave**, **Seated**, **Balance** or **Spear** under **Object
 - [**Spear**](https://www.posemaniacs.com/tools/viewer/poses/01HM418K96514ZRAKKEJQN7NFP) checks the staggered stance and raised arms. Hands have fixed fingers and there is no spear prop.
 
 1. Choose **Pose** and select a dot or choose a joint by name.
-2. Drag the red X, green Y or blue Z ring around the joint. Each ring follows its joint axis. Drag along the line when a ring appears edge-on. Use the matching slider for precise angles. The elbow’s Y control turns the palm around the forearm axis.
+2. Drag the red X, green Y or blue Z ring around the joint. Each ring follows its joint axis. Drag along the line when a ring appears edge-on. Use the matching slider for precise angles. The elbow’s Z control turns the palm around the forearm axis.
 3. Use **Reset joint** for one joint or **Reset pose** to return to the supplied stance.
 4. Choose **Move** to hide the handles while keeping the pose.
 

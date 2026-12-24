@@ -329,6 +329,7 @@ mod tests {
                 height: 2.5,
                 is_ortho,
                 orbit_point: None,
+                is_orbit_selection: false,
             };
             let light = vec3(0.5, 1.8, 1.5);
             let (pixel, scale) = c.project(view, light).unwrap();

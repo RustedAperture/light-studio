@@ -75,6 +75,7 @@ use light_state::{LightEditor, Selection as Inspect};
 use ui::{Desk, Tab};
 
 struct Assets {
+    static_sources: std::collections::BTreeMap<String, rig::SavedRig>,
     static_meshes: models::StaticMeshes,
     rigs: HashMap<Figure, rig::Rig>,
     models: Vec<(String, Figure)>,
@@ -85,6 +86,7 @@ struct Assets {
 impl Assets {
     fn install(&mut self, models: Models) {
         self.capacity = models.capacity(self.model_limit);
+        self.static_sources = models.static_sources.clone();
         self.static_meshes = models.static_meshes.clone();
         self.rigs = models.rigs.clone();
         self.models = models.labels.clone();
@@ -117,6 +119,7 @@ impl App {
     fn load(path: Option<&std::path::Path>) -> Result<Self, String> {
         let model_limit = wgpu::Limits::default().max_storage_buffer_binding_size as usize;
         let r = Assets {
+            static_sources: Default::default(),
             static_meshes: Default::default(),
             model_limit,
             capacity: 0,

@@ -22,7 +22,7 @@ Lock — Prevent accidental camera movement and reframing while editing the scen
 Home — Return the camera to its starting view without moving scene objects.
 
 [Navigation | Existing]
-Orbit target — Choose what the camera circles when you drag empty space.
+Orbit target — Drag to orbit. Surface uses the nearest surface at the centre of the view when the drag starts.
 Selection — Orbit around the selected subject. Selecting something else changes the pivot.
 Point — Orbit around a fixed point even when the selection changes.
 Pivot X / Y / Z (cm) — Move the fixed orbit point along the scene axes or drag its crosshair.

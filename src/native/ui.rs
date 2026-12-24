@@ -5,11 +5,7 @@ use gpui::component::{
     button::{Button, ButtonVariants},
     menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
 };
-use gpui::{
-    Div, MouseButton,
-    component::slider::SliderEvent,
-    div, rgba,
-};
+use gpui::{Div, MouseButton, component::slider::SliderEvent, div, rgba};
 use shapes::Kind;
 
 thread_local! { static ACCENT: std::cell::Cell<u32> = const { std::cell::Cell::new(0xd6d6d9) }; }
@@ -89,6 +85,16 @@ pub enum Field {
 impl App {
     pub fn adjust(&mut self, field: Field, value: f32) {
         use Field::*;
+        let value = match field {
+            Position(i)
+            | Rotation(i)
+            | Pivot(i)
+            | LightPos(i)
+            | Target(i)
+            | Angles(i)
+            | Joint(_, i) => handles::axis_value(i, value),
+            _ => value,
+        };
         let which = self.lights.selected;
         match field {
             Position(axis) => {
@@ -246,12 +252,16 @@ mod handles;
 mod layout;
 #[path = "ui/lights.rs"]
 mod lights;
+#[path = "ui/movement.rs"]
+pub mod movement;
 #[path = "ui/pose.rs"]
 mod pose_panel;
 #[path = "ui/rendering.rs"]
 mod rendering;
 #[path = "ui/room_tools.rs"]
 pub mod room_tools;
+#[path = "ui/rotation.rs"]
+pub mod rotation;
 #[path = "ui/scene.rs"]
 mod scene_panel;
 #[path = "ui/surfaces.rs"]
@@ -317,6 +327,17 @@ impl Render for Studio {
                         {
                             return;
                         }
+                        if matches!(s.drag, Some(Drag::Build(..) | Drag::Opening(_))) {
+                            if e.button != MouseButton::Left {
+                                return;
+                            }
+                            let p = input::position(e.position);
+                            if matches!(s.drag, Some(Drag::Opening(_))) {
+                                s.wall_cursor(input::rect(w), p, cx);
+                            } else {
+                                s.build_pointer(input::rect(w), p, true, cx);
+                            }
+                        }
                         if let Some(Drag::Scrub(d)) = &s.drag
                             && !d.is_dragged
                         {
@@ -365,6 +386,7 @@ impl Render for Studio {
                     .absolute()
                     .size_full()
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
+                    .on_mouse_down(MouseButton::Middle, cx.listener(Self::press))
                     .on_mouse_down(MouseButton::Right, cx.listener(Self::press))
                     .on_scroll(cx.listener(Self::zoom))
                     .context_menu(move |menu, w, cx| {
@@ -439,7 +461,7 @@ impl Render for Studio {
         } else if self.desk.build.detail.is_none()
             && let Some(gizmo) = self.app.gizmo(rect, self.desk.gizmo.mode)
         {
-            root = root.child(gizmo.draw(self.drag.as_ref()));
+            root = root.child(gizmo.draw(self.drag.as_ref(), input::position(w.mouse_position())));
             root = self.transform_bar(root, rect, cx);
         }
         root = self.app.guides(root, rect);
@@ -569,6 +591,25 @@ impl Render for Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn z_up_numeric_edits_preserve_renderer_coordinates_and_joint_limits() {
+        let mut app = App::new().unwrap();
+        let [_, y, z] = handles::XYZ;
+        app.s.camera.orbit_point = Some(glam::Vec3::ZERO);
+        app.adjust(Field::Pivot(y), 2.);
+        app.adjust(Field::Pivot(z), 3.);
+        assert_eq!(app.s.camera.orbit_point, Some(glam::vec3(0., 3., -2.)));
+        app.adjust(Field::Rotation(z), 30.);
+        app.adjust(Field::Rotation(y), 12.);
+        assert_eq!(app.s.figures[0].pose().angles[0], glam::vec3(0., 30., -12.));
+        let pose = app.s.figures[0].pose();
+        assert_eq!(
+            handles::axis_limits(y, pose.editable_range(3, y)),
+            [-165., 15.]
+        );
+        app.adjust(Field::Joint(3, y), -120.);
+        assert_eq!(app.s.figures[0].pose().angle(3).z, 120.);
+    }
     #[test]
     fn native_drag_is_one_undo_step_and_round_trips_with_lighting() {
         let mut app = App::new().unwrap();

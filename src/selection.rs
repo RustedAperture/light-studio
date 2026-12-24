@@ -93,10 +93,11 @@ impl App {
         {
             if let Some(rig) = self.r.rig_for(&f.model) {
                 rig.restore(f.pose());
-                for (j, parent) in crate::rig::PARENT.iter().enumerate().skip(1) {
-                    let point = |k| camera.project(view, f.position + rig.position(k) * f.scale);
-                    if let (Some((a, scale)), Some((b, _))) = (point(j), point(*parent)) {
-                        let t = (f.position + rig.position(j) * f.scale - origin).dot(dir);
+                let positions = rig.joint_positions();
+                for (j, parent) in rig.segments() {
+                    let point = |k| camera.project(view, f.position + positions[k] * f.scale);
+                    if let (Some((a, scale)), Some((b, _))) = (point(j), point(parent)) {
+                        let t = (f.position + positions[j] * f.scale - origin).dot(dir);
                         if t < best
                             && segment(p, a, b)
                                 < (scale * f.scale * if j <= 2 { 0.16 } else { 0.075 }).max(6.)

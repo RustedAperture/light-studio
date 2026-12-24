@@ -30,21 +30,27 @@ pub enum Paint {
     Wall(usize, usize),
 }
 pub enum Handle {
-    Corner(usize),
+    Place,
+    Corner(usize, Vec2),
     Insert(usize),
     Wall {
         index: usize,
         end: usize,
-        start: Vec2,
         a: Vec2,
         b: Vec2,
     },
 }
-fn world(scene: &Scene, view: Rect, p: Pos2) -> Vec2 {
+fn drag_position(origin: Pos2, p: Pos2) -> Pos2 {
+    if origin.distance(p) < 4. { origin } else { p }
+}
+fn ground(scene: &Scene, view: Rect, p: Pos2) -> Vec2 {
     let (o, d) = scene.camera.ray(view, p);
+    (o - d * (o.y / d.y)).xz()
+}
+fn world(scene: &Scene, view: Rect, p: Pos2) -> Vec2 {
     scene
         .room
-        .snap((o - d * (o.y / d.y)).xz())
+        .snap(ground(scene, view, p))
         .clamp(Vec2::splat(-100.), Vec2::splat(100.))
 }
 fn project(camera: camera::Camera, view: Rect, p: Vec2, y: f32) -> Pos2 {
@@ -145,6 +151,57 @@ fn on_floor(points: &[Vec2], p: Vec2) -> bool {
     is_inside
 }
 impl Building {
+    fn begin_wall(&mut self, scene: &Scene, view: Rect, p: Pos2) -> Option<Handle> {
+        let at = world(scene, view, p);
+        if self.start.is_none() {
+            if let Some(handle) = self.wall_handle(scene, view, p) {
+                self.cursor = None;
+                return Some(handle);
+            }
+            if !on_floor(&scene.room.outline, at) {
+                return None;
+            }
+            self.wall = None;
+            self.start = Some(at);
+        }
+        self.cursor = Some(at);
+        Some(Handle::Place)
+    }
+    fn finish_wall(&mut self, end: Vec2, count: usize) -> Option<room::Wall> {
+        let start = self.start?;
+        if start.distance(end) <= 0.01 || count >= 128 {
+            return None;
+        }
+        self.start = None;
+        self.wall = Some(count);
+        self.cursor = None;
+        Some(room::Wall {
+            start,
+            end,
+            openings: vec![],
+            colours: [[0.68; 3]; 2],
+        })
+    }
+    fn wall_handle(&mut self, scene: &Scene, view: Rect, p: Pos2) -> Option<Handle> {
+        let walls = &scene.room.walls;
+        let handle = self.wall.and_then(|i| {
+            let w = walls.get(i)?;
+            [w.start, w.end, (w.start + w.end) * 0.5]
+                .into_iter()
+                .position(|q| project(scene.camera, view, q, 0.).distance(p) < 11.)
+                .map(|end| (i, end))
+        });
+        let (index, end) = handle.or_else(|| hit_wall(scene, view, p).map(|(i, _)| (i, 2)))?;
+        let w = &walls[index];
+        self.wall = Some(index);
+        Some(Handle::Wall {
+            index,
+            end,
+            a: w.start,
+            b: w.end,
+        })
+    }
+
     pub fn is_idle(&self) -> bool {
         self.tool == Tool::Idle && self.wall.is_none() && self.detail.is_none()
     }
@@ -162,7 +219,10 @@ impl Studio {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.app.tab != Tab::Builder || matches!(self.desk.build.tool, Tool::Object | Tool::Idle)
+        let b = &self.desk.build;
+        if self.app.tab != Tab::Builder
+            || (b.tool != Tool::Wall && b.draft.is_none())
+            || !matches!(self.drag, None | Some(Drag::Build(_, Handle::Place)))
         {
             return;
         }
@@ -246,10 +306,15 @@ impl Studio {
                 self.delete_part(cx);
                 return true;
             }
-            if e.button == MouseButton::Left && b.draft.is_none() {
+            if e.button == MouseButton::Left && b.draft.is_some() {
+                self.drag = Some(Drag::Build(p, Handle::Place));
+                return true;
+            }
+            if e.button == MouseButton::Left {
                 if let Some(i) = hit {
                     b.corner = hit;
-                    self.drag = Some(Drag::Build(Handle::Corner(i)));
+                    self.drag = Some(Drag::Build(p, Handle::Corner(i, points[i])));
+                    cx.notify();
                     return true;
                 }
                 if points.len() < room::MAX_CORNERS
@@ -258,7 +323,7 @@ impl Studio {
                             < 11.
                     })
                 {
-                    self.drag = Some(Drag::Build(Handle::Insert(i + 1)));
+                    self.drag = Some(Drag::Build(p, Handle::Insert(i + 1)));
                     return true;
                 }
             }
@@ -294,27 +359,31 @@ impl Studio {
         if b.tool != Tool::Wall {
             return false;
         }
-        if let Some(i) = b.wall
-            && let Some(wall) = scene.room.walls.get(i)
-        {
-            let (a, c) = (wall.start, wall.end);
-            if let Some(end) = [a, c, (a + c) * 0.5]
-                .iter()
-                .position(|q| project(*q).distance(p) < 11.)
-            {
-                self.drag = Some(Drag::Build(Handle::Wall {
-                    index: i,
-                    end,
-                    start: at,
-                    a,
-                    b: c,
-                }));
-                return true;
-            }
-        }
-        false
+        let Some(handle) = b.begin_wall(scene, view, p) else {
+            return false;
+        };
+        self.drag = Some(Drag::Build(p, handle));
+        cx.notify();
+        true
     }
-    pub fn build_click(&mut self, view: Rect, p: Pos2, cx: &mut Context<Self>) {
+
+    pub fn build_pointer(&mut self, view: Rect, p: Pos2, is_release: bool, cx: &mut Context<Self>) {
+        let Some(Drag::Build(origin, handle)) = &mut self.drag else {
+            return;
+        };
+        let p = drag_position(*origin, p);
+        if matches!(handle, Handle::Place) {
+            if is_release {
+                self.drag = None;
+                self.build_click(view, p, cx);
+                cx.notify();
+            }
+        } else if handle.change(&mut self.app, view, *origin, p) {
+            self.submit(true);
+            cx.notify();
+        }
+    }
+    fn build_click(&mut self, view: Rect, p: Pos2, cx: &mut Context<Self>) {
         let scene = &self.app.s;
         let at = world(scene, view, p);
         let b = &mut self.desk.build;
@@ -330,30 +399,8 @@ impl Studio {
 
             return;
         }
-        if b.tool != Tool::Wall {
-            *b = Building::idle();
-            return;
-        }
-        if let Some(start) = b.start {
-            if at.distance(start) > 0.01 && scene.room.walls.len() < 128 {
-                b.start = None;
-                b.wall = Some(scene.room.walls.len());
-                self.edit(cx, |a| {
-                    a.s.room.walls.push(room::Wall {
-                        start,
-                        end: at,
-                        openings: vec![],
-                        colours: [[0.68; 3]; 2],
-                    })
-                });
-            }
-        } else if let Some((i, _)) = hit_wall(scene, view, p) {
-            b.wall = Some(i);
-        } else if b.wall.is_none() && on_floor(&scene.room.outline, at) {
-            b.wall = None;
-            b.start = Some(at);
-        } else {
-            *b = Building::idle();
+        if let Some(wall) = b.finish_wall(at, scene.room.walls.len()) {
+            self.edit(cx, |a| a.s.room.walls.push(wall));
         }
     }
     pub fn build_bar(&self, mut root: Div, view: Rect, cx: &mut Context<Self>) -> Div {
@@ -417,7 +464,9 @@ impl Studio {
                 }
                 root = root.child(marker(p, b.corner == Some(i)));
             }
-            if let Some(cursor) = b.cursor {
+            if b.draft.is_some()
+                && let Some(cursor) = b.cursor
+            {
                 let node = at(cursor);
                 if let Some(pts) = &b.draft
                     && let Some(&last) = pts.last()
@@ -448,7 +497,11 @@ impl Studio {
                     .child(line(a, z, accent() << 8 | 0xff, false))
                     .child(marker(a, false))
                     .child(marker(z, false))
-                    .child(marker(a.lerp(z, 0.5), true));
+                    .child(marker(a.lerp(z, 0.5), true))
+                    .child(label(
+                        a.lerp(z, 0.5) - vec2(0., 20.),
+                        format!("{:.2} m", wall.start.distance(wall.end) * M),
+                    ));
             }
             if let Some(p) = b.cursor {
                 root = root.child(marker(at(p), true));
@@ -569,41 +622,63 @@ impl Studio {
     }
 }
 impl Handle {
-    pub fn change(&mut self, a: &mut App, view: Rect, p: Pos2) {
-        let q = world(&a.s, view, p);
-        let room = &mut a.s.room;
+    fn change(&mut self, app: &mut App, view: Rect, origin: Pos2, p: Pos2) -> bool {
+        let scene = &app.s;
+        let room = &scene.room;
+        let delta = ground(scene, view, p) - ground(scene, view, origin);
         match *self {
-            Self::Corner(i) | Self::Insert(i) => {
-                let mut points = room.outline.clone();
-                if matches!(self, Self::Insert(_)) && i <= points.len() {
-                    points.insert(i, q);
-                } else if i < points.len() {
-                    points[i] = q;
-                }
-                if room::simple(&points) {
-                    room.outline = points;
-                    *self = Self::Corner(i);
-                }
-            }
-            Self::Wall {
-                index,
-                end,
-                start,
-                a,
-                b,
-            } => {
-                let (from, to) = match end {
-                    0 => (q, b),
-                    1 => (a, q),
-                    _ => (a + q - start, b + q - start),
+            Self::Place => false,
+            Self::Corner(i, _) | Self::Insert(i) => {
+                let anchor = match *self {
+                    Self::Corner(_, initial) => initial,
+                    _ => ground(scene, view, origin),
                 };
-                if let Some(wall) = room.walls.get_mut(index)
-                    && from.distance(to) > 0.01
-                    && from.abs().max(to.abs()).max_element() <= 100.
-                {
-                    wall.start = from;
-                    wall.end = to;
+                let q = if origin == p {
+                    anchor
+                } else {
+                    room.snap(anchor + delta)
+                        .clamp(Vec2::splat(-100.), Vec2::splat(100.))
+                };
+                let mut points = room.outline.clone();
+                if matches!(self, Self::Insert(_)) {
+                    if origin == p || i > points.len() {
+                        return false;
+                    }
+                    points.insert(i, q);
+                } else if i < points.len() && points[i] != q {
+                    points[i] = q;
+                } else {
+                    return false;
                 }
+                if !room::simple(&points) {
+                    return false;
+                }
+                app.begin_edit();
+                app.s.room.outline = points;
+                *self = Self::Corner(i, anchor);
+                true
+            }
+            Self::Wall { index, end, a, b } => {
+                let shift = room.snap(delta);
+                let (from, to) = match end {
+                    0 if origin != p => (room.snap(a + delta), b),
+                    1 if origin != p => (a, room.snap(b + delta)),
+                    _ => (a + shift, b + shift),
+                };
+                let Some(wall) = room.walls.get(index) else {
+                    return false;
+                };
+                if (wall.start, wall.end) == (from, to)
+                    || from.distance(to) <= 0.01
+                    || from.abs().max(to.abs()).max_element() > 100.
+                {
+                    return false;
+                }
+                app.begin_edit();
+                let wall = &mut app.s.room.walls[index];
+                wall.start = from;
+                wall.end = to;
+                true
             }
         }
     }
@@ -612,6 +687,75 @@ impl Handle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn drag_and_two_click_wall_placement_survive_jitter_and_keep_the_tool_ready() {
+        let mut scene = Scene::new_studio();
+        scene.camera = scene_panel::builder_camera(&scene);
+        let view = Rect::from_min_size(Pos2::ZERO, vec2(960., 540.));
+        let grid = scene.room.grid;
+        let at = |p| project(scene.camera, view, p, 0.);
+        for two_clicks in [false, true] {
+            let mut b = Building {
+                tool: Tool::Wall,
+                ..Default::default()
+            };
+            let start = at(-Vec2::X * grid);
+            let end = at(Vec2::X * grid);
+            assert!(matches!(
+                b.begin_wall(&scene, view, start),
+                Some(Handle::Place)
+            ));
+            if two_clicks {
+                let p = drag_position(start, start + vec2(3., 0.));
+                assert_eq!(p, start);
+                assert!(b.finish_wall(world(&scene, view, p), 0).is_none());
+                assert!(matches!(
+                    b.begin_wall(&scene, view, end),
+                    Some(Handle::Place)
+                ));
+            }
+            let wall = b.finish_wall(world(&scene, view, end), 0).unwrap();
+            assert_eq!((wall.start, wall.end), (-Vec2::X * grid, Vec2::X * grid));
+            scene.room.walls.push(wall);
+            let next = at(Vec2::Y * grid * 2.);
+            assert!(matches!(
+                b.begin_wall(&scene, view, next),
+                Some(Handle::Place)
+            ));
+            assert_eq!(b.start, Some(Vec2::Y * grid * 2.));
+            scene.room.walls.clear();
+        }
+    }
+
+    #[test]
+    fn face_drag_preserves_length_skips_identical_frames_and_undoes_once() {
+        let mut app = App::new().unwrap();
+        app.s.camera = scene_panel::builder_camera(&app.s);
+        let view = Rect::from_min_size(Pos2::ZERO, vec2(960., 540.));
+        let grid = app.s.room.grid;
+        let wall = room::Wall {
+            start: -Vec2::X,
+            end: Vec2::X,
+            openings: vec![],
+            colours: [[0.68; 3]; 2],
+        };
+        app.s.room.walls.push(wall.clone());
+        let origin = project(app.s.camera, view, Vec2::ZERO, 1.);
+        let mut b = Building {
+            tool: Tool::Wall,
+            ..Default::default()
+        };
+        let mut handle = b.begin_wall(&app.s, view, origin).unwrap();
+        let target = project(app.s.camera, view, Vec2::Y * grid, 1.);
+        assert!(handle.change(&mut app, view, origin, target));
+        assert!(!handle.change(&mut app, view, origin, target + vec2(1., 0.)));
+        let moved = &app.s.room.walls[0];
+        assert_eq!(moved.start, wall.start + Vec2::Y * grid);
+        assert_eq!(moved.end, wall.end + Vec2::Y * grid);
+        app.finish_edit();
+        app.undo();
+        assert!(app.s.room.walls[0] == wall);
+    }
     #[test]
     fn object_menu_picks_only_objects_in_front_of_the_wall() {
         let mut app = App::new().unwrap();
@@ -675,8 +819,8 @@ mod tests {
         let crossing = point(Vec2::new(0., 3.));
         let mut handle = Handle::Insert(1);
         app.begin_edit();
-        handle.change(&mut app, view, inserted);
-        handle.change(&mut app, view, crossing);
+        handle.change(&mut app, view, Pos2::ZERO, inserted);
+        handle.change(&mut app, view, Pos2::ZERO, crossing);
         app.finish_edit();
         assert_eq!(app.s.room.outline[1], Vec2::new(0., -2.5));
         assert_eq!(app.s.room.outline.len(), 5);

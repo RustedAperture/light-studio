@@ -110,6 +110,12 @@ impl App {
             self.history.before = Some(Edit::capture(self));
         }
     }
+    #[cfg(feature = "native")]
+    pub fn cancel_edit(&mut self) {
+        if let Some(before) = self.history.before.take() {
+            before.apply(self);
+        }
+    }
     pub fn finish_edit(&mut self) {
         if self.history.before.is_some() {
             self.history.finish(&Edit::capture(self));

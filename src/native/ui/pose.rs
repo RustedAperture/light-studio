@@ -24,6 +24,8 @@ impl Studio {
                 self.desk.pose_draft = None;
                 self.poses.selected = None;
             }
+            self.desk.is_hand_posing = false;
+            self.desk.joint = 3;
             self.desk.pose_target = target.map(|(i, model)| (i, model.to_owned()));
         }
     }
@@ -177,7 +179,11 @@ impl Studio {
             );
         }
         if !self.poses.error.is_empty() {
-            body = body.child(div().text_color(rgb(accent())).child(self.poses.error.clone()));
+            body = body.child(
+                div()
+                    .text_color(rgb(accent()))
+                    .child(self.poses.error.clone()),
+            );
         }
         body
     }
@@ -185,33 +191,37 @@ impl Studio {
     pub(super) fn joint_controls(
         &mut self,
         pose: rig::Pose,
+        names: Vec<(usize, String)>,
+        is_imported: bool,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let j = self.desk.joint;
-        let mut body = stack().child(
-            row().child("Joint").child(
-                div().flex_1().child(dropdown(
-                    selector("Joint", rig::NAMES[j]),
-                    rig::NAMES
-                        .iter()
-                        .enumerate()
-                        .map(|(i, name)| (name.to_string(), i == j, i)),
-                    cx,
-                    |s, i, _, cx| {
-                        s.desk.joint = i;
-                        cx.notify();
-                    },
-                )),
-            ),
-        );
-        for (axis, (label, color)) in handles::AXES.into_iter().enumerate() {
-            let [lo, hi] = pose.editable_range(j, axis);
+        let Some((j, label)) = names
+            .iter()
+            .find(|(i, _)| *i == self.desk.joint)
+            .or(names.first())
+            .cloned()
+        else {
+            return stack();
+        };
+        self.desk.joint = j;
+        let mut body = stack().child(row().child("Joint").child(div().flex_1().child(dropdown(
+            selector("Joint", label),
+            names.into_iter().map(|(i, name)| (name, i == j, i)),
+            cx,
+            |s, i, _, cx| {
+                s.desk.joint = i;
+                cx.notify();
+            },
+        ))));
+        for axis in handles::XYZ {
+            let (label, color) = handles::AXES[axis];
+            let [lo, hi] = handles::axis_limits(axis, pose.editable_range(j, axis));
             let line = if lo < hi {
                 self.control(
                     Field::Joint(j, axis),
                     label,
-                    pose.angles[j][axis],
+                    handles::axis_value(axis, pose.angle(j)[axis]),
                     [lo, hi],
                     w,
                     cx,
@@ -232,9 +242,11 @@ impl Studio {
             };
             body = body.child(line.text_color(rgb(color)));
         }
-        body.child(check("Joint limits", pose.limits, cx, |a, v| {
-            a.edit_pose(|r| r.limits = v)
-        }))
+        body.when(!is_imported, |body| {
+            body.child(check("Joint limits", pose.limits, cx, |a, v| {
+                a.edit_pose(|r| r.limits = v)
+            }))
+        })
         .child(
             row()
                 .child(

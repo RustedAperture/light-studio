@@ -6,6 +6,7 @@ use glam::{Affine3A, Quat, Vec3};
 
 #[derive(Clone)]
 pub(super) struct Human {
+    pub imported: Option<std::sync::Arc<super::fbx::Skeleton>>,
     pub asset: std::sync::Arc<str>,
     collarbones: [Vec3; 2],
     vertices: Vec<WeightedVertex>,
@@ -81,6 +82,7 @@ impl Rig {
         bvh::build(&mut triangles, offset, &mut records);
         use base64::Engine;
         let skin = Human {
+            imported: None,
             asset: base64::prelude::BASE64_STANDARD.encode(bytes).into(),
             collarbones: [joints[N], joints[N + 1]],
             vertices,
@@ -96,6 +98,15 @@ fn rotate_at(p: Vec3, q: Quat) -> Affine3A {
 }
 
 impl Human {
+    pub(super) fn imported(asset: std::sync::Arc<str>, skeleton: super::fbx::Skeleton) -> Self {
+        Self {
+            asset,
+            imported: Some(skeleton.into()),
+            collarbones: [Vec3::ZERO; 2],
+            vertices: vec![],
+            posed: vec![],
+        }
+    }
     pub fn transforms(
         &self,
         pivots: &[Vec3; N],

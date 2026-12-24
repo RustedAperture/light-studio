@@ -50,6 +50,10 @@ pub fn hit_static(
     let inverse = super::static_transform(rest, offset, angles).inverse();
     let origin = inverse.transform_point3(origin);
     let dir = inverse.transform_vector3(dir);
+    hit_mesh(rest, offset, origin, dir)
+}
+
+pub fn hit_mesh(rest: &[Record], offset: usize, origin: Vec3, dir: Vec3) -> Option<f32> {
     let mut best = f32::INFINITY;
     let mut i = 0;
     let point = |i: usize| Vec3::from_slice(&rest[i]);
@@ -100,16 +104,24 @@ pub fn hit_static(
 }
 
 pub fn load(reader: &mut impl BufRead, offset: usize) -> Result<Vec<Record>, String> {
+    load_obj(reader, offset, true)
+}
+
+pub fn load_obj(
+    reader: &mut impl BufRead,
+    offset: usize,
+    is_mannequin: bool,
+) -> Result<Vec<Record>, String> {
     let (models, _) =
         tobj::load_obj_buf(reader, &tobj::GPU_LOAD_OPTIONS, |_| Ok(Default::default()))
             .map_err(|e| e.to_string())?;
     let mut triangles = Vec::new();
     // The 3ds Max exports can include a backdrop many times the size of the figure.
     let mannequin = |m: &tobj::Model| m.name.to_ascii_lowercase().contains("mannequin");
-    if !models.iter().any(mannequin) && models.len() > 1 {
+    if is_mannequin && !models.iter().any(mannequin) && models.len() > 1 {
         return Err("Missing mannequin mesh".into());
     }
-    let is_named = models.len() > 1;
+    let is_named = is_mannequin && models.len() > 1;
     for model in models.into_iter().filter(|m| !is_named || mannequin(m)) {
         let mesh = model.mesh;
         if triangles.len() + mesh.indices.len() / 3 > 500_000 {
@@ -143,11 +155,19 @@ pub fn load(reader: &mut impl BufRead, offset: usize) -> Result<Vec<Record>, Str
             triangles.push(tri);
         }
     }
+    static_records(triangles, offset, is_mannequin)
+}
+
+pub(super) fn static_records(
+    mut triangles: Vec<Triangle>,
+    offset: usize,
+    is_mannequin: bool,
+) -> Result<Vec<Record>, String> {
     if triangles.is_empty() {
         return Err("No usable triangles".into());
     }
     let (lo, hi) = bounds(triangles.iter().flatten().map(|v| v.pos));
-    let z_up = hi.z - lo.z > hi.y - lo.y;
+    let z_up = is_mannequin && hi.z - lo.z > hi.y - lo.y;
     let orient = |p: Vec3| if z_up { Vec3::new(p.x, p.z, -p.y) } else { p };
     let center = (hi + lo) * 0.5;
     let height = orient(hi - lo).y;

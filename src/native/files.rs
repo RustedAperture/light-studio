@@ -343,6 +343,7 @@ impl Studio {
 
 #[derive(Clone, Copy)]
 pub enum Import {
+    Object,
     Plane,
     Sky,
     Stencil,
@@ -354,6 +355,7 @@ impl App {
     }
 }
 enum Asset {
+    Object(String, Box<Models>),
     Plane(picture::Picture),
     Sky(picture::Picture),
     Stencil(lighting::Stencil),
@@ -361,6 +363,7 @@ enum Asset {
 impl Asset {
     fn load(kind: Import, path: &std::path::Path) -> Result<Self, String> {
         match kind {
+            Import::Object => Err("Object import requires a project.".into()),
             Import::Sky => picture::Picture::import(path, true).map(Self::Sky),
             Import::Plane => picture::Picture::import(path, false).map(Self::Plane),
             Import::Stencil => lighting::Stencil::import(path).map(Self::Stencil),
@@ -368,6 +371,10 @@ impl Asset {
     }
     fn apply(self, app: &mut App) -> Result<(), String> {
         match self {
+            Self::Object(name, models) => {
+                app.r.install(*models);
+                app.add_object(&name, None, None);
+            }
             Self::Plane(img) => picture::set_plane_image(&mut app.editors, app.s.is_study, img)?,
             Self::Sky(img) => {
                 let lights = &mut app.s.lighting;
@@ -413,15 +420,16 @@ impl Studio {
             self.request(Action::Open(path), w, cx);
             return;
         }
-        let kind =
-            if self.app.tab != Tab::Lights && self.app.editor_mut().selected_plane().is_some() {
-                Import::Plane
-            } else if matches!(ext.as_str(), "hdr" | "exr") {
-                Import::Sky
-            } else {
-                Import::Stencil
-            };
-        self.load_image(kind, path, cx);
+        let kind = if matches!(ext.as_str(), "fbx" | "obj") {
+            Import::Object
+        } else if self.app.tab != Tab::Lights && self.app.editor_mut().selected_plane().is_some() {
+            Import::Plane
+        } else if matches!(ext.as_str(), "hdr" | "exr") {
+            Import::Sky
+        } else {
+            Import::Stencil
+        };
+        self.load_asset(kind, path, cx);
     }
     pub fn import(&mut self, kind: Import, cx: &mut Context<Self>) {
         if !self.can_start_file_job(cx) {
@@ -429,6 +437,7 @@ impl Studio {
         }
         self.is_prompting = true;
         let prompt = match kind {
+            Import::Object => "Import OBJ or FBX",
             Import::Plane => "Import plane image",
             Import::Sky => "Import HDR or EXR panorama",
             Import::Stencil => "Import PNG stencil",
@@ -446,7 +455,7 @@ impl Studio {
                 match result {
                     Ok(Ok(Some(mut paths))) => {
                         if let Some(path) = paths.pop() {
-                            s.load_image(kind, path, cx)
+                            s.load_asset(kind, path, cx)
                         }
                     }
                     Ok(Err(e)) => s.notice = Some(Notice::Error(e.to_string())),
@@ -457,16 +466,24 @@ impl Studio {
         })
         .detach();
     }
-    fn load_image(&mut self, kind: Import, path: PathBuf, cx: &mut Context<Self>) {
+    fn load_asset(&mut self, kind: Import, path: PathBuf, cx: &mut Context<Self>) {
         let target = (
             self.app.selection.last().copied(),
             self.app.lights.selected,
             self.revision,
         );
-        let task = cx
-            .background_executor()
-            .spawn(async move { Asset::load(kind, &path) });
-        self.notice = Some(Notice::Info("Loading image…".into()));
+        let project = matches!(kind, Import::Object).then(|| Project::capture(&self.app));
+        let limit = self.app.r.model_limit;
+        let task = cx.background_executor().spawn(async move {
+            if let Some(project) = project {
+                project
+                    .with_object(&path, limit)
+                    .map(|(name, models)| Asset::Object(name, Box::new(models)))
+            } else {
+                Asset::load(kind, &path)
+            }
+        });
+        self.notice = Some(Notice::Info("Importing…".into()));
         self.is_prompting = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -480,7 +497,7 @@ impl Studio {
                 );
                 if target != current {
                     s.notice = Some(Notice::Error(
-                        "Scene changed during import. Choose the image again.".into(),
+                        "Scene changed during import. Choose the file again.".into(),
                     ));
                     cx.notify();
                     return;
@@ -491,7 +508,16 @@ impl Studio {
                 match result {
                     Ok(()) => {
                         s.notice = Some(Notice::Dismiss);
-                        if !matches!(kind, Import::Plane) {
+                        if matches!(kind, Import::Object) {
+                            s.switch_tab(Tab::Scene, cx);
+                            s.desk.is_posing = s
+                                .app
+                                .s
+                                .figures
+                                .last()
+                                .is_some_and(|f| s.app.r.rig_for(&f.model).is_some());
+                            s.desk.folds.insert("transform", false);
+                        } else if !matches!(kind, Import::Plane) {
                             s.switch_tab(Tab::Lights, cx);
                         }
                         s.submit(false);
@@ -528,4 +554,127 @@ fn plane_import_preserves_base_and_can_be_undone() {
     assert_eq!(shape.image.as_ref().unwrap().name, "test.png");
     app.undo();
     assert!(app.editor().shapes()[0] == original);
+}
+
+#[test]
+#[ignore = "requires the external male.fbx sample in LIGHT_FBX"]
+fn fbx_mannequin_round_trip() {
+    let source = PathBuf::from(std::env::var_os("LIGHT_FBX").unwrap());
+    let mut app = App::new().unwrap();
+    app.s.figures.clear();
+    app.selection.clear();
+    let (name, models) = Project::capture(&app)
+        .with_object(&source, app.r.model_limit)
+        .unwrap();
+    Asset::Object(name.clone(), Box::new(models))
+        .apply(&mut app)
+        .unwrap();
+    let r = app.r.rig_for(&name).unwrap();
+    let names = r.joint_names(true);
+    assert_eq!(names.len(), 34);
+    assert_eq!(r.joint_names(false).len(), 22);
+    assert_eq!(r.segments().len(), 40);
+    for (i, _) in &names {
+        r.selected = *i;
+        r.axis = 1;
+        r.set_angle(10.);
+        assert_eq!(r.pose().angle(*i).y, 10.);
+        assert!(r.rotation_axes().iter().all(|v| v.is_normalized()));
+        r.reset_joint(*i);
+    }
+    let joint = |suffix: &str| names.iter().find(|(_, n)| n.ends_with(suffix)).unwrap().0;
+    let hand = joint("LeftHand");
+    let elbow = joint("LeftForeArm");
+    let finger = joint("LeftHandIndex1");
+    let original = r.position(hand);
+    assert!(original.y < r.position(elbow).y);
+    assert!(original.x > 0. && original.x < 1.);
+    r.selected = elbow;
+    assert!(r.rotation_axes().iter().all(|v| v.is_normalized()));
+    app.edit_pose(|r| {
+        r.selected = elbow;
+        r.axis = 0;
+        r.set_angle(-60.);
+        r.selected = finger;
+        r.set_angle(32.);
+    });
+    let moved = app.r.rig_for(&name).unwrap().position(hand);
+    assert!(moved.distance(original) > 0.1);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("male.lightstudy");
+    Project::capture(&app).write(&path).unwrap();
+    Project::read(&path).unwrap().apply(&mut app).unwrap();
+    let r = app.r.rig_for(&name).unwrap();
+    assert!(r.position(hand).distance(moved) < 1e-5);
+    assert_eq!(r.pose().angle(finger).x, 32.);
+    use base64::{Engine, prelude::BASE64_STANDARD};
+    assert!(
+        BASE64_STANDARD
+            .decode(r.snapshot().human.as_bytes())
+            .unwrap()
+            == std::fs::read(source).unwrap()
+    );
+}
+
+#[test]
+fn static_objects_keep_parts_transforms_and_materials_after_reopening() {
+    let obj =
+        "o panel\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\no back\nv 0 0 3\nv 1 0 3\nv 0 1 3\nf 4 5 6\n";
+    let fbx = r#"; FBX 7.4.0 project file
+Objects: {
+    Geometry: 1, "Geometry::Panel", "Mesh" {
+        Vertices: *9 { a: 0,0,0,1,0,0,0,1,0 }
+        PolygonVertexIndex: *3 { a: 0,1,-3 }
+    }
+    Model: 2, "Model::Front", "Mesh" {}
+    Model: 3, "Model::Back", "Mesh" {
+        Properties70: {
+            P: "Lcl Translation", "Lcl Translation", "", "A",0,0,3
+        }
+    }
+}
+Connections: {
+    C: "OO",1,2
+    C: "OO",1,3
+    C: "OO",2,0
+    C: "OO",3,0
+}
+"#;
+    let mut app = App::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for (file, source) in [("chair.OBJ", obj), ("table.fbx", fbx)] {
+        let path = dir.path().join(file);
+        std::fs::write(&path, source).unwrap();
+        let (name, models) = Project::capture(&app)
+            .with_object(&path, app.r.model_limit)
+            .unwrap();
+        Asset::Object(name, Box::new(models))
+            .apply(&mut app)
+            .unwrap();
+        std::fs::remove_file(path).unwrap();
+        let f = app.s.figures.last_mut().unwrap();
+        assert!((f.scale * scene::STANDING_METRES - 1.).abs() < 1e-5);
+        f.pose_mut().angles[0].y = 35.;
+        f.pose_mut().material.roughness = 0.55;
+        f.scale = 0.75;
+    }
+    let path = dir.path().join("furniture.lightstudy");
+    Project::capture(&app).write(&path).unwrap();
+    let mut reopened = App::new().unwrap();
+    Project::read(&path).unwrap().apply(&mut reopened).unwrap();
+    assert_eq!(reopened.s.figures.len(), 3);
+    for f in &reopened.s.figures[1..] {
+        let (_, id) = reopened
+            .r
+            .models
+            .iter()
+            .find(|(n, _)| n == &f.model)
+            .unwrap();
+        let mesh = &reopened.r.static_meshes[id];
+        assert_eq!(mesh[1][3], 2.);
+        assert!((mesh[1][2] - mesh[0][2] - 3. * 2.12).abs() < 1e-4);
+        assert_eq!(f.pose().angles[0].y, 35.);
+        assert_eq!(f.pose().material.roughness, 0.55);
+        assert_eq!(f.scale, 0.75);
+    }
 }

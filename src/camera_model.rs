@@ -56,6 +56,8 @@ pub struct Camera {
     pub(crate) is_ortho: bool,
     #[serde(default)]
     pub orbit_point: Option<Vec3>,
+    #[serde(default)]
+    pub is_orbit_selection: bool,
 }
 
 impl Default for Camera {
@@ -69,6 +71,7 @@ impl Default for Camera {
             height: 3.25,
             is_ortho: false,
             orbit_point: None,
+            is_orbit_selection: false,
         }
     }
 }
